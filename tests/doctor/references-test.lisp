@@ -18,19 +18,25 @@
      (if (equal kind "Pod") (values (pod) :present)
          (values object state)))))
 
+(defun faults (report)
+  "REPORT's findings less advisories: its Pod takes a Secret as an env var, which the
+catalog notes (container-secret-env), and these tests are about the reference."
+  (remove "advisory" (coerce (or (gethash "findings" report) #()) 'list)
+          :test #'equal :key (lambda (finding) (gethash "severity" finding))))
+
 (defun run-tests ()
   (let ((report (check nil :absent)))
     (assert (equal "findings" (gethash "status" report)))
-    (assert (= 1 (length (gethash "findings" report)))))
+    (assert (= 1 (length (faults report)))))
   (let ((report (check (json "{\"data\":{\"password\":\"DO-NOT-PRINT\"}}") :present)))
-    (assert (equal "no-findings" (gethash "status" report)))
+    (assert (null (faults report)))
     (assert (not (search "DO-NOT-PRINT" (com.inuoe.jzon:stringify report)))))
   (let ((report (check (json "{\"data\":{\"other\":\"DO-NOT-PRINT\"}}") :present)))
-    (assert (equal "missing-key" (gethash "code" (aref (gethash "findings" report) 0))))
+    (assert (equal "missing-key" (gethash "code" (first (faults report)))))
     (assert (search "password" (with-output-to-string (out) (gr8s-diagnose:print-report report out)))))
   (let ((report (check nil :unknown)))
     (assert (equal "incomplete" (gethash "status" report)))
-    (assert (zerop (length (gethash "findings" report)))))
+    (assert (zerop (length (faults report)))))
   ;; Optional references must neither be looked up nor diagnosed as missing.
   (let ((target (pod)))
     (setf (gethash "optional"
@@ -43,7 +49,7 @@
                                     (declare (ignore ns name))
                                     (assert (equal "Pod" kind))
                                     (values target :present)))))
-      (assert (equal "no-findings" (gethash "status" report)))))
+      (assert (null (faults report)))))
   ;; A replacement with the same name invalidates the earlier observations.
   (let ((calls 0))
     (let ((report (gr8s-diagnose:diagnose-pod
@@ -57,7 +63,7 @@
                            (values target :present))
                          (values nil :absent))))))
       (assert (equal "incomplete" (gethash "status" report)))
-      (assert (zerop (length (gethash "findings" report))))))
+      (assert (zerop (length (faults report))))))
   ;; binaryData keys are valid volume items but not configMapKeyRef env values.
   (let* ((target (pod))
          (value-from (gr8s-diagnose::field
@@ -73,7 +79,7 @@
                      (declare (ignore ns name))
                      (if (equal "Pod" kind) (values target :present)
                          (values (json "{\"binaryData\":{\"password\":\"eA==\"}}") :present))))))
-      (assert (= 1 (length (gethash "findings" report))))))
+      (assert (= 1 (length (faults report))))))
   ;; Shared keys must produce linear findings, not a Cartesian proof explosion.
   (let* ((target (pod))
          (container (aref (gr8s-diagnose::field target "spec" "containers") 0)))
@@ -86,7 +92,7 @@
                      (declare (ignore ns name))
                      (if (equal kind "Pod") (values target :present)
                          (values (json "{\"data\":{}}") :present))))))
-      (assert (= 32 (length (gethash "findings" report))))))
+      (assert (= 32 (length (faults report))))))
   (format t "Live diagnosis tests passed.~%"))
 
 (run-tests)

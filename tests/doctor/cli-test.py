@@ -79,21 +79,24 @@ else: sys.exit(1)
     assert not any('--kubeconfig' in json.loads(line) for line in log.read_text().splitlines())
     common = ['--kubeconfig', '/unused-test-config', '-n', 'test', '--json']
     report = json.loads(run(['checkup', *common], 1))
-    assert len(report['groups']) == 2, report
-    for group in report['groups']:
+    # The fixture Pods take a Secret as an env var, which is also noted (an advisory).
+    warnings = [group for group in report['groups'] if group['severity'] != 'advisory']
+    assert len(warnings) == 2, report
+    assert {g['rule'] for g in report['groups'] if g['severity'] == 'advisory'} == {'container-secret-env'}, report
+    for group in warnings:
         assert len(group['affectedTargets']) == 2, group
         assert len(group['evidence']) > 0
     requests = [json.loads(line) for line in log.read_text().splitlines()]
     assert all('get' in argv for argv in requests)
     assert not any(argv[argv.index('get')+1] == 'node' and '--ignore-not-found' not in argv for argv in requests)
     partial = json.loads(run(['checkup', *common], 2, malformed=True))
-    assert partial['status'] == 'incomplete' and len(partial['groups']) == 2, partial
+    assert partial['status'] == 'incomplete' and len([g for g in partial['groups'] if g['severity'] != 'advisory']) == 2, partial
     assert any(e['result'] == 'diagnosis-error' for r in partial['reports'] for e in r['evidence']), partial
     single = json.loads(run(['diagnose', 'pod/p1', *common], 1))
-    assert len(single['groups']) == 2
+    assert len([g for g in single['groups'] if g['severity'] != 'advisory']) == 2
     unknown = json.loads(run(['diagnose', 'pod/p1', *common], 2, forbidden=True))
     assert unknown['status'] == 'incomplete'
-    assert [g['rule'] for g in unknown['groups']] == ['node-Ready-False'], unknown
+    assert [g['rule'] for g in unknown['groups'] if g['severity'] != 'advisory'] == ['node-Ready-False'], unknown
     cluster = json.loads(run(['checkup', '--kubeconfig', '/unused-test-config', '--json'], 1))
     assert cluster['target'] == 'cluster'
     assert any('--all-namespaces' in json.loads(line) for line in log.read_text().splitlines())

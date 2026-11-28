@@ -1,7 +1,7 @@
 (require :asdf)
 (load (merge-pathnames "load.lisp" *load-truename*))
 (in-package #:gr8s-diagnose)
-(assert (= 150 (length (catalog-entries))))
+(assert (= 151 (length (catalog-entries))))
 ;; Every check must hold given its full evidence, and fail with any premise missing.
 (dolist (entry (catalog-entries))
   (destructuring-bind (id kind premises summary step) entry
@@ -56,7 +56,7 @@
     (assert (find "waiting-CrashLoopBackOff" findings :test #'equal :key (lambda (f) (gethash "code" f))))))
 (assert (null (catalog-findings (object "kind" "Pod") "Pod" "e1")))
 (assert (null (catalog-findings (object "kind" "Event" "reason" "FailedMount" "type" "Normal") "Event" "e1")))
-(format t "150 catalog rules: positive, missing-premise, wrong-kind and collector checks passed.~%")
+(format t "151 catalog rules: positive, missing-premise, wrong-kind and collector checks passed.~%")
 ;; Exercise every catalog premise through its actual API field projection.
 (defun fixture-for-rule (kind premises)
   (let ((resource (object "kind" kind "metadata" (object "name" "fixture")))
@@ -89,6 +89,11 @@
             ((equal path "derived.deleting-with-finalizers")
              (put-path '("metadata" "deletionTimestamp") "2026-01-01T00:00:00Z")
              (put-path '("metadata" "finalizers") #("example/finalizer")))
+            ((equal path "derived.secret-env")
+             (put-path '("spec" "containers")
+                       (vector (object "name" "api" "env"
+                                       (vector (object "name" "TOKEN" "valueFrom"
+                                                       (object "secretKeyRef" (object "name" "s" "key" "k"))))))))
             ((equal path "derived.current-container-error")
              (put-path '("status" "containerStatuses")
                        (vector (object "name" "api" "state" (object "terminated" (object "reason" "Error"))))))
@@ -131,8 +136,8 @@
            (findings (catalog-findings roundtrip kind "e42")))
       (assert (find id findings :test #'equal :key (lambda (f) (gethash "code" f))))
       (dolist (finding findings) (assert (equalp #("e42") (gethash "evidence" finding)))))))
-(assert (= 150 (length (remove-duplicates (mapcar #'first (catalog-entries)) :test #'equal))))
-(format t "All 150 rules also passed JSON-to-English collector fixtures.~%")
+(assert (= 151 (length (remove-duplicates (mapcar #'first (catalog-entries)) :test #'equal))))
+(format t "All 151 rules also passed JSON-to-English collector fixtures.~%")
 ;; A response from another namespace must not be attributed to our target.
 (assert (handler-case
             (progn (diagnose-resource "Deployment" "web" "prod"
@@ -188,3 +193,14 @@
     (assert (not (member "pod-Ready-False" (codes finished) :test #'equal)))
     (assert (not (member "pod-ContainersReady-False" (codes finished) :test #'equal)))))
 (format t "Finished Pods are not reported not ready.~%")
+
+;; A Secret mounted as a file, or an env var from a ConfigMap, isn't flagged; envFrom a Secret is.
+(flet ((codes (json) (mapcar (lambda (f) (gethash "code" f))
+                             (catalog-findings (com.inuoe.jzon:parse json) "Pod" "e7"))))
+  (assert (not (member "container-secret-env"
+                       (codes "{\"kind\":\"Pod\",\"metadata\":{\"name\":\"p\"},\"spec\":{\"containers\":[{\"name\":\"a\",\"env\":[{\"name\":\"X\",\"valueFrom\":{\"configMapKeyRef\":{\"name\":\"c\",\"key\":\"k\"}}}],\"volumeMounts\":[{\"name\":\"s\",\"mountPath\":\"/s\"}]}],\"volumes\":[{\"name\":\"s\",\"secret\":{\"secretName\":\"s\"}}]}}")
+                       :test #'equal)))
+  (assert (member "container-secret-env"
+                  (codes "{\"kind\":\"Pod\",\"metadata\":{\"name\":\"p\"},\"spec\":{\"containers\":[{\"name\":\"a\",\"envFrom\":[{\"secretRef\":{\"name\":\"s\"}}]}]}}")
+                  :test #'equal)))
+(format t "Secrets as env vars are flagged; Secret volumes are not.~%")
