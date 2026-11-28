@@ -87,6 +87,76 @@ Without `--existing`, the script creates a uniquely named smoke VM and removes
 it afterward. Use `--keep` to retain that newly created VM. An existing VM is
 never changed or deleted by the script.
 
+## On a multi-node cluster
+
+The lab HA cluster (two control-plane members and a laptop agent) runs the same
+v1.9.1 release with the KVM work kept on one node. Upstream's operator Deployment
+requires a node labeled `node-role.kubernetes.io/control-plane` or `master`, and
+gr8s doesn't label its members that way. Replace that requirement with the node
+you mean, rather than give a node a role label it doesn't have:
+
+```sh
+kubectl create -f kubevirt-operator.yaml
+kubectl -n kubevirt patch deployment virt-operator --type=json \
+  -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]'
+kubectl -n kubevirt patch deployment virt-operator --type=merge \
+  -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"gr8s-local"}}}}}'
+```
+
+Then place the infrastructure and the VMs in the KubeVirt resource:
+
+```yaml
+apiVersion: kubevirt.io/v1
+kind: KubeVirt
+metadata: {name: kubevirt, namespace: kubevirt}
+spec:
+  imagePullPolicy: IfNotPresent
+  infra:
+    replicas: 1
+    nodePlacement: {nodeSelector: {kubernetes.io/hostname: gr8s-local}}
+  workloads:
+    nodePlacement: {nodeSelector: {kubernetes.io/hostname: gr8s-local}}
+```
+
+## Test clusters on gr8s (gr8s-on-gr8s)
+
+`scripts/test-cluster` makes disposable gr8s test clusters as KubeVirt VMs, in
+place of hand-run QEMU guests. Each guest is a Fedora 44 VM with root SSH, a data
+disk at `/var/lib/gr8s`, SELinux enforcing and its Pod IP as its own address
+(bridge binding), so the guests of one cluster can be each other's nodes.
+
+```sh
+export KUBECONFIG=~/.kube/gr8s-laptop.yaml
+scripts/test-cluster up t2 --nodes 2              # prints each guest and its address
+scripts/test-cluster copy t2 build/gr8s /usr/local/bin/gr8s
+scripts/test-cluster ssh t2 0 -- gr8s serve --cluster-pod-cidr 10.112.0.0/12 --mtu 1350 ...
+scripts/test-cluster list
+scripts/test-cluster down t2
+```
+
+Run it where the host cluster's Pod IPs route, such as the node the guests run
+on: SSH goes straight to each guest's Pod IP. A guest boots in about three
+minutes the first time and under a minute once its image is cached, and `down`
+takes seconds.
+
+A gr8s inside a guest needs three things from the outer one:
+
+- **Its own Pod range.** The default, 10.80.0.0/12, is the outer cluster's, which
+  the guest's address comes from; gr8s refuses to start on the overlap. Use
+  `--cluster-pod-cidr` (10.112.0.0/12 is clear of both default ranges).
+- **A smaller MTU.** Its VXLAN rides the outer one: `--mtu 1350` under the
+  outer 1450.
+- **The node gateway.** Both gr8s claim 169.254.1.1 (podster-5oix). So each guest
+  reaches the host's gateway as 169.254.1.2 at the gateway's MAC, and resolves
+  through the host's upstream DNS (`GR8S_TEST_DNS`), both set at boot by
+  cloud-init. The host reaches its Pods from 169.254.1.1 as well, so the script's
+  SSH binds to the host's own address.
+
+Validated on 2026-11-28 on the lab cluster: a single-node gr8s in one guest ran a
+Pod with cluster and outside DNS, and a server and an agent in two guests (the
+agent joined with `gr8s join-token`) served one nginx replica per node, reached
+Pod to Pod across the nested overlay and through the Service by its DNS name.
+
 ## Node integration
 
 The kubelet device-plugin v1beta1 registry lives at

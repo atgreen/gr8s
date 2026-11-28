@@ -450,6 +450,7 @@ check: containerd-bundle test-protocol-generation test-whistler-cni test-endpoin
 	sh -n install.sh gr8s-killall.sh gr8s-uninstall.sh \
 	  scripts/gr8s scripts/install-containerd.sh scripts/collect-notices.sh \
 	  scripts/verify-static-runtime.sh scripts/smoke.sh scripts/test-core-api.sh
+	bash -n scripts/test-cluster
 	scripts/verify-static-runtime.sh build/containerd
 
 smoke:

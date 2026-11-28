@@ -147,6 +147,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `scripts/test-cluster` makes disposable gr8s test clusters as KubeVirt VMs on a
+  gr8s cluster (gr8s-on-gr8s): `up NAME --nodes N`, `ssh`, `copy`, `ip`, `list`,
+  `down`. Guests are Fedora 44 with their Pod IPs as their addresses, so they can
+  be each other's nodes. docs/kubevirt.md also covers KubeVirt on a multi-node
+  cluster (podster-3lqs).
 - `gr8s doctor` notes a container that takes a Secret as an environment variable
   (`container-secret-env`, an advisory): its value is in the container's spec, which
   the container runtime keeps in its metadata on the node's disk; a Secret volume
