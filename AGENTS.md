@@ -86,6 +86,11 @@ the real BPF path either.
 
 ### The test VMs
 
+On a gr8s cluster with KubeVirt, `scripts/test-cluster` makes these guests as
+KubeVirt VMs instead, one or several per test cluster; see "Test clusters on
+gr8s" in [docs/kubevirt.md](docs/kubevirt.md). The QEMU guests below remain
+for hosts without one.
+
 Fedora 44 cloud images under QEMU/KVM, with SSH as root forwarded to a local port.
 These are nested VMs on a host shared with other CPU-heavy work, so timing is slow
 and variable: treat a timeout as unproven until it reproduces in isolation.

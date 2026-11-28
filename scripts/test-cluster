@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Disposable gr8s test clusters as KubeVirt VMs on a gr8s cluster (gr8s-on-gr8s).
+# Each guest is a Fedora 44 VM with root SSH, a data disk at /var/lib/gr8s, and its
+# Pod IP as its own address (bridge binding), so guests can be one another's nodes.
+#
+# A gr8s inside a guest owns 169.254.1.1, the node gateway, as the host's gr8s does.
+# So at boot each guest moves its default route to 169.254.1.2 at the host gateway's
+# MAC, and resolves through GR8S_TEST_DNS rather than the host's 169.254.1.1. The host
+# reaches its Pods from 169.254.1.1 too, so SSH binds to the host's own address.
+# Give an inner cluster a Pod range of its own (gr8s serve --cluster-pod-cidr).
+#
+#   scripts/test-cluster up NAME [--nodes N] [--cpus C] [--memory 4Gi] [--disk 20Gi]
+#   scripts/test-cluster ssh NAME [INDEX] [-- COMMAND...]
+#   scripts/test-cluster copy NAME FILE DEST       (to every guest)
+#   scripts/test-cluster ip NAME [INDEX]
+#   scripts/test-cluster list
+#   scripts/test-cluster down NAME
+#
+# Environment: KUBECONFIG (the host cluster), GR8S_TEST_NAMESPACE (gr8s-test),
+# GR8S_TEST_KEY (SSH private key; its .pub is installed for root),
+# GR8S_TEST_NODE (pin guests to this host node), GR8S_TEST_IMAGE (the containerDisk),
+# GR8S_TEST_DNS (the guests' resolver; default the host's first non-loopback one).
+# SSH reaches the Pod IP directly, so run it where Pod IPs route: a node of the host
+# cluster, such as the one the guests run on.
+set -euo pipefail
+
+namespace=${GR8S_TEST_NAMESPACE:-gr8s-test}
+key=${GR8S_TEST_KEY:-$HOME/.cache/gr8s-vm/id_ed25519}
+image=${GR8S_TEST_IMAGE:-quay.io/containerdisks/fedora:44-2604290212}
+known_hosts=${XDG_CACHE_HOME:-$HOME/.cache}/gr8s-test-cluster/known_hosts
+dns=${GR8S_TEST_DNS:-$(awk '$1 == "nameserver" && $2 !~ /^127\./ {print $2; exit}' \
+  /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null)}
+dns=${dns:-1.1.1.1}
+
+die() { echo "test-cluster: $*" >&2; exit 2; }
+k() { kubectl -n "$namespace" "$@"; }
+
+ssh_options() {
+  mkdir -p "$(dirname "$known_hosts")"
+  local source; source=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
+  [ -z "$source" ] || printf '%s\n' -o BindAddress="$source"
+  printf '%s\n' -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+    -o UserKnownHostsFile="$known_hosts" -o StrictHostKeyChecking=accept-new
+}
+
+guests() {
+  k get vmi -l "gr8s.io/test-cluster=$1" --sort-by=.metadata.name \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+}
+
+guest_ip() {
+  local name=$1 index=${2:-0} ip=""
+  # A starting guest's interface list is briefly empty while its agent connects.
+  for ((try = 0; try < 10; try++)); do
+    ip=$(k get vmi "$name-$index" -o jsonpath='{.status.interfaces[0].ipAddress}' 2>/dev/null) || true
+    [ -n "$ip" ] && break
+    sleep 2
+  done
+  printf '%s' "$ip"
+}
+
+vm_manifest() {
+  local name=$1 index=$2 cpus=$3 memory=$4 disk=$5 pub=$6
+  cat <<EOF
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: $name-$index
+  labels: {gr8s.io/test-cluster: $name}
+spec:
+  runStrategy: Always
+  template:
+    metadata:
+      labels: {gr8s.io/test-cluster: $name, gr8s.io/test-guest: $name-$index}
+    spec:
+      terminationGracePeriodSeconds: 10
+$( [ -n "${GR8S_TEST_NODE:-}" ] && printf '      nodeSelector: {kubernetes.io/hostname: %s}\n' "$GR8S_TEST_NODE" )
+      domain:
+        cpu: {cores: $cpus}
+        memory: {guest: $memory}
+        devices:
+          disks:
+          - {name: root, disk: {bus: virtio}}
+          - {name: cloudinit, disk: {bus: virtio}}
+          - {name: data, serial: gr8sdata, disk: {bus: virtio}}
+          interfaces:
+          - {name: default, bridge: {}}
+      networks:
+      - {name: default, pod: {}}
+      volumes:
+      - name: root
+        containerDisk: {image: $image, imagePullPolicy: IfNotPresent}
+      - name: data
+        emptyDisk: {capacity: $disk}
+      - name: cloudinit
+        cloudInitNoCloud:
+          userData: |
+            #cloud-config
+            hostname: $name-$index
+            disable_root: false
+            users:
+            - name: root
+              ssh_authorized_keys: ["$pub"]
+            write_files:
+            - path: /usr/local/sbin/gr8s-test-gateway
+              permissions: "0755"
+              content: |
+                #!/bin/sh
+                # Reach the host's gateway as 169.254.1.2, leaving 169.254.1.1 to a gr8s here.
+                set -e
+                dev=\$(ip -4 route show default | awk '{print \$5; exit}')
+                gateway=\$(ip -4 route show default | awk '{print \$3; exit}')
+                [ "\$gateway" = 169.254.1.1 ] || exit 0
+                ping -c 1 -W 2 "\$gateway" >/dev/null || true
+                mac=\$(ip neigh show "\$gateway" dev "\$dev" | awk '{print \$3}')
+                ip neigh replace 169.254.1.2 lladdr "\$mac" dev "\$dev" nud permanent
+                connection=\$(nmcli -g GENERAL.CONNECTION device show "\$dev")
+                nmcli connection modify "\$connection" ipv4.ignore-auto-routes yes ipv4.never-default yes \\
+                  ipv4.ignore-auto-dns yes ipv4.dns $dns ipv4.routes "0.0.0.0/0 169.254.1.2 onlink=true"
+                nmcli device reapply "\$dev"
+            - path: /etc/systemd/system/gr8s-test-gateway.service
+              content: |
+                [Unit]
+                Description=Reach the host gateway as 169.254.1.2
+                Wants=network-online.target
+                After=network-online.target
+                [Service]
+                Type=oneshot
+                RemainAfterExit=yes
+                ExecStart=/usr/local/sbin/gr8s-test-gateway
+                [Install]
+                WantedBy=multi-user.target
+            runcmd:
+            - [systemctl, enable, --now, gr8s-test-gateway.service]
+            fs_setup:
+            - {label: gr8sdata, filesystem: xfs, device: /dev/disk/by-id/virtio-gr8sdata}
+            mounts:
+            - [LABEL=gr8sdata, /var/lib/gr8s, xfs, "defaults,nofail", "0", "2"]
+EOF
+}
+
+up() {
+  local name="" nodes=1 cpus=2 memory=4Gi disk=20Gi
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --nodes) nodes=$2; shift 2 ;;
+      --cpus) cpus=$2; shift 2 ;;
+      --memory) memory=$2; shift 2 ;;
+      --disk) disk=$2; shift 2 ;;
+      -*) die "unknown option $1" ;;
+      *) [ -z "$name" ] || die "one NAME"; name=$1; shift ;;
+    esac
+  done
+  [[ $name =~ ^[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?$ ]] || die "NAME must be a short DNS label"
+  [ -r "$key.pub" ] || die "no public key at $key.pub (set GR8S_TEST_KEY)"
+  local pub; pub=$(cat "$key.pub")
+  kubectl get namespace "$namespace" >/dev/null 2>&1 || kubectl create namespace "$namespace" >/dev/null
+  for ((i = 0; i < nodes; i++)); do
+    vm_manifest "$name" "$i" "$cpus" "$memory" "$disk" "$pub" | k apply -f - >/dev/null
+  done
+  # KubeVirt makes each VirtualMachine's instance shortly after the apply.
+  for ((try = 0; try < 60; try++)); do
+    [ "$(guests "$name" | wc -l)" -ge "$nodes" ] && break
+    sleep 2
+  done
+  k wait vmi -l "gr8s.io/test-cluster=$name" --for=condition=Ready --timeout=900s >/dev/null
+  local opts; mapfile -t opts < <(ssh_options)
+  for guest in $(guests "$name"); do
+    local ip; ip=$(guest_ip "$name" "${guest##*-}")
+    ssh-keygen -R "$ip" -f "$known_hosts" >/dev/null 2>&1 || true
+    for ((try = 0; try < 60; try++)); do
+      ssh "${opts[@]}" "root@$ip" 'cloud-init status --wait >/dev/null 2>&1; true' 2>/dev/null && break
+      sleep 5
+    done
+    ssh "${opts[@]}" "root@$ip" true || die "$guest at $ip did not answer SSH"
+    echo "$guest $ip"
+  done
+}
+
+guest_ssh() {
+  local name=$1; shift
+  local index=0
+  if [ $# -gt 0 ] && [[ $1 =~ ^[0-9]+$ ]]; then index=$1; shift; fi
+  [ "${1:-}" != -- ] || shift
+  local ip opts; ip=$(guest_ip "$name" "$index"); [ -n "$ip" ] || die "no guest $name-$index"
+  mapfile -t opts < <(ssh_options)
+  exec ssh "${opts[@]}" -t -o LogLevel=ERROR "root@$ip" "$@"
+}
+
+copy() {
+  local name=$1 file=$2 dest=$3 opts
+  mapfile -t opts < <(ssh_options)
+  for guest in $(guests "$name"); do
+    scp -q "${opts[@]}" "$file" "root@$(guest_ip "$name" "${guest##*-}"):$dest"
+  done
+}
+
+down() {
+  local name=$1
+  k delete vm -l "gr8s.io/test-cluster=$name" --wait=true >/dev/null
+  k wait vmi -l "gr8s.io/test-cluster=$name" --for=delete --timeout=300s >/dev/null 2>&1 || true
+}
+
+case ${1:-} in
+  up) shift; up "$@" ;;
+  ssh) shift; [ $# -ge 1 ] || die "ssh NAME [INDEX] [-- COMMAND]"; guest_ssh "$@" ;;
+  copy) shift; [ $# -eq 3 ] || die "copy NAME FILE DEST"; copy "$@" ;;
+  ip) shift; [ $# -ge 1 ] || die "ip NAME [INDEX]"; guest_ip "$@"; echo ;;
+  list) k get vmi -L gr8s.io/test-cluster -o wide ;;
+  down) shift; [ $# -eq 1 ] || die "down NAME"; down "$1" ;;
+  *) sed -n '4,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
