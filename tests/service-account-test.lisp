@@ -254,6 +254,32 @@
         (finishes (gr8s.resources::confirm-rbac-binding-authorized store nil binding nil "alpha"))
         (finishes (gr8s.resources::confirm-rbac-binding-authorized store master binding nil "alpha"))))))
 
+(test rbac-role-write-by-a-non-admin-checks-escalation-inside-its-transaction
+  ;; The escalation check reads bindings and roles while CREATE-CORE-RESOURCE holds the
+  ;; store's lock; that read must join the transaction, not take the lock again.
+  (with-temporary-store (store directory)
+    (values directory)
+    (service-account-test-store store)
+    (gr8s.resources::create-core-resource store "roles"
+      (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "pod-reader")
+        "rules" (vector (gr8s.resources::core-object "apiGroups" #("") "resources" #("pods") "verbs" #("get" "list")))) "alpha")
+    (gr8s.resources::create-core-resource store "rolebindings"
+      (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "pod-reader")
+        "roleRef" (gr8s.resources::core-object "apiGroup" "rbac.authorization.k8s.io" "kind" "Role" "name" "pod-reader")
+        "subjects" (vector (gr8s.resources::core-object "kind" "User" "name" "editor" "apiGroup" "rbac.authorization.k8s.io"))) "alpha")
+    (let ((gr8s.resources::*authenticated-api-identity*
+            (gr8s.resources::make-api-user-identity :username "editor" :groups #("system:authenticated"))))
+      (finishes (gr8s.resources::create-core-resource store "roles"
+                  (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "held")
+                    "rules" (vector (gr8s.resources::core-object "apiGroups" #("") "resources" #("pods") "verbs" #("get")))) "alpha"))
+      (handler-case
+          (progn (gr8s.resources::create-core-resource store "roles"
+                   (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "escalates")
+                     "rules" (vector (gr8s.resources::core-object "apiGroups" #("") "resources" #("secrets") "verbs" #("get")))) "alpha")
+                 (fail "an escalating Role was created"))
+        (gr8s.model:kubernetes-error (condition)
+          (is (= 403 (gr8s.model:kubernetes-error-status-code condition))))))))
+
 (test admission-projects-real-credentials-and-preserves-automount-opt-out
   (with-temporary-store (store directory)
     (values directory)

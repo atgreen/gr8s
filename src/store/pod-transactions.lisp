@@ -138,6 +138,11 @@
                         "changes" (coerce (nreverse changes) 'vector)))))
 
 (defun call-with-store-transaction (store function)
+  ;; A read made inside a transaction, such as the RBAC escalation check during a Role
+  ;; create, joins it: the store's locks are not recursive, and the outer transaction
+  ;; already stages and commits whatever FUNCTION changes.
+  (when (sb-thread:holding-mutex-p (pod-store-lock store))
+    (return-from call-with-store-transaction (funcall function)))
   (if (pod-store-consensus-commit-fn store)
       (bt:with-lock-held ((pod-store-consensus-write-lock store))
         (let ((*pending-consensus-commit* nil) (*pending-pod-commit* nil) (*pending-node-commit* nil)
