@@ -48,6 +48,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A user or ServiceAccount without `escalate` creating a Role or ClusterRole got a
+  500 ("Recursive lock attempt"): the escalation check read the store inside the
+  create's transaction. A transaction opened while the store's lock is held now joins
+  it. Found installing KubeVirt's operator on the lab HA cluster (podster-01e8).
 - A `gr8` command no longer dies when its machine sleeps or the network drops
   (podster-dgi9). It ran on the exec stream, so a broken stream killed it, and gr8's
   clean-up, run before the network was back, left its Pod behind. At a terminal it now
