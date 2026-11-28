@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOnlyPolicyRefusalsOfThisRunAreCounted(t *testing.T) {
@@ -34,6 +35,16 @@ func TestOnlyPolicyRefusalsOfThisRunAreCounted(t *testing.T) {
 	}, "\n")), "p")
 	if !slices.Equal(watch.order, []string{"pypi.org", "files.pythonhosted.org"}) || watch.counts["pypi.org"] != 2 {
 		t.Errorf("collected %v %v", watch.order, watch.counts)
+	}
+	// A watch replays recent flows: an earlier run's, under this Pod's name, aren't this run's.
+	since := time.Date(2026, 11, 28, 22, 24, 0, 0, time.UTC)
+	watch = &refusalWatch{counts: map[string]int{}, since: since}
+	watch.read(strings.NewReader(strings.Join([]string{
+		`{"time":"2026-11-28T22:07:51Z","pod":"p","verdict":"DROPPED","reason":"POLICY","l7":{"type":"egress","host":"api.anthropic.com"}}`,
+		`{"time":"2026-11-28T22:24:30.5Z","pod":"p","verdict":"DROPPED","reason":"POLICY","l7":{"type":"egress","host":"raw.githubusercontent.com"}}`,
+	}, "\n")), "p")
+	if !slices.Equal(watch.order, []string{"raw.githubusercontent.com"}) {
+		t.Errorf("an earlier run's refusal counted: %v", watch.order)
 	}
 	footer := RefusalFooter([]Refusal{{"pypi.org", 2}, {"files.pythonhosted.org", 1}})
 	if !strings.Contains(footer, "pypi.org (2 times)") || !strings.Contains(footer, "  files.pythonhosted.org\n") {

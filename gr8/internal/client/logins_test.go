@@ -174,3 +174,17 @@ func TestAPolicyMayNameAStoredLogin(t *testing.T) {
 		t.Error("a bad login name was accepted")
 	}
 }
+
+func TestSignInHosts(t *testing.T) {
+	logins := map[string]Login{"claude": presetLogins["claude"]}
+	if got := SignInHosts(logins, "/home/u/.local/bin/claude", nil); !reflect.DeepEqual(got, []string{"api.anthropic.com", "platform.claude.com"}) {
+		t.Errorf("before a login: %v", got)
+	}
+	// A carried login's hosts are allowed with it already.
+	if got := SignInHosts(logins, "claude", []string{"claude"}); got != nil {
+		t.Errorf("carried: %v", got)
+	}
+	if got := SignInHosts(logins, "curl", nil); got != nil {
+		t.Errorf("another command: %v", got)
+	}
+}

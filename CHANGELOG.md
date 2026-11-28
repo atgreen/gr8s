@@ -48,6 +48,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A new user's first `gr8 claude` works (podster-7otl): on a fresh machine
+  `gr8s-kms` now makes `/run/gr8s` (it waited on the server for it, and the server
+  waited on it, so neither started); a command installed in home, such as
+  Claude Code at `~/.local/bin/claude`, is found; its login's hosts
+  (`api.anthropic.com`, `platform.claude.com`) are allowed before it has a login, so
+  it can sign in; `~/.claude` is made before the run, so a first run's state is
+  kept; and the end-of-run summary no longer reports, from an earlier run's flows,
+  hosts the policy allows.
+- `gr8 claude` reads `~/.agents`, where coding agents share skills.
 - A user or ServiceAccount without `escalate` creating a Role or ClusterRole got a
   500 ("Recursive lock attempt"): the escalation check read the store inside the
   create's transaction. A transaction opened while the store's lock is held now joins

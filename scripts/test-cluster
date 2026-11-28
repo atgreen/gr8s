@@ -99,6 +99,10 @@ $( [ -n "${GR8S_TEST_NODE:-}" ] && printf '      nodeSelector: {kubernetes.io/ho
             - {label: gr8sdata, filesystem: xfs, device: /dev/disk/by-id/virtio-gr8sdata}
             mounts:
             - [LABEL=gr8sdata, /var/lib/gr8s, xfs, "defaults,nofail", "0", "2"]
+            # A new filesystem has no SELinux labels; systemd may not make units'
+            # state directories under it until it has /var/lib's.
+            runcmd:
+            - [restorecon, -R, /var/lib/gr8s]
 EOF
 }
 

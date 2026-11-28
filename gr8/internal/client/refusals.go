@@ -54,6 +54,17 @@ func ParseRefusal(line []byte, pod string) (string, bool) {
 	return host, host != ""
 }
 
+// flowBefore says whether the flow event in line happened before since. A watch
+// starts with the recent history, and a run's Pod can carry an earlier run's name
+// there: a new user's gr8 claude reported api.anthropic.com refused 3 times, from
+// before its policy allowed it, every run after.
+func flowBefore(line []byte, since time.Time) bool {
+	var flow struct {
+		Time time.Time `json:"time"`
+	}
+	return json.Unmarshal(line, &flow) == nil && !flow.Time.IsZero() && flow.Time.Before(since)
+}
+
 // refusalWatch collects what the node refuses a run's Pod while it runs, and passes on
 // each host it holds a connection to for the user to decide.
 type refusalWatch struct {
@@ -62,6 +73,7 @@ type refusalWatch struct {
 	order     []string
 	decided   map[string]bool // hosts the user answered for, asked once and not told again
 	onPending func(host string)
+	since     time.Time // a watch replays recent flows, some from earlier runs
 	cancel    context.CancelFunc
 	done      chan struct{}
 }
@@ -73,7 +85,7 @@ func watchRefusals(ctx context.Context, clientset kubernetes.Interface, namespac
 	onPending func(host string)) *refusalWatch {
 	ctx, cancel := context.WithCancel(ctx)
 	watch := &refusalWatch{counts: map[string]int{}, decided: map[string]bool{}, onPending: onPending,
-		cancel: cancel, done: make(chan struct{})}
+		since: time.Now().Add(-time.Second), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(watch.done)
 		stream, err := clientset.Discovery().RESTClient().Get().
@@ -91,6 +103,9 @@ func (watch *refusalWatch) read(stream io.Reader, pod string) {
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
+		if flowBefore(scanner.Bytes(), watch.since) {
+			continue
+		}
 		if host, ok := ParsePending(scanner.Bytes(), pod); ok && watch.onPending != nil {
 			watch.mutex.Lock()
 			first := !watch.decided[host]
