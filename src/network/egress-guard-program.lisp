@@ -346,7 +346,7 @@
                      (when (and (= (load u32 identity 12) 1)        ; native host veth
                                 (or (= l4-proto 17) (= l4-proto 6)) ; UDP or TCP
                                 (= (logand (load u8 ip 0) 15) 5)   ; no IP options (ihl = 5)
-                                (= (ntohl (load u32 ip 16)) #xa9fe0101) ; dst = 169.254.1.1
+                                (= (ntohl (load u32 ip 16)) %node-gateway%) ; dst = the node gateway
                                 (<= (+ data 42) data-end)          ; L4 ports in bounds
                                 (= (ntohs (load u16 ip 22)) 53))   ; dport = 53
                        (add-pod-counter allowed-packets 1)
@@ -563,7 +563,7 @@
             (let ((egress-on u32 (if (/= egress-mode 0) (load u32 egress-mode 0) 0))
                   (ingress-on u32 (if (/= ingress-mode 0) (load u32 ingress-mode 0) 0))
                   (report-on u32 (if (/= reporting 0) (logand (load u32 reporting 0) 1) 0))
-                  (node u8 (if (= (ntohl peer) #xa9fe0101) 1 0)))
+                  (node u8 (if (= (ntohl peer) %node-gateway%) 1 0)))
               (when (or (/= egress-on 0) (and (= node 0) (or (/= ingress-on 0) (/= report-on 0))))
                 (let ((now u64 (ktime-get-ns)))
                   ;; Whistler builds a stack struct's address in r1 whatever r1 holds,

@@ -38,7 +38,7 @@
          (gateways (mapcar (lambda (item)
                              (if (find #\: item)
                                  +node-gateway-ipv6-address+
-                                 +node-gateway-address+))
+                                 *node-gateway-address*))
                            addresses)))
     (unless (and (network-link-owned-p host owner)
                  (node-gateway-owned-or-adoptable-p (first gateways))
@@ -126,12 +126,12 @@ partial failure retains the IPAM lease until DEL removes the endpoint."
     ;; The Pod does not own this IP and cannot answer ARP for it. The neighbor
     ;; must be present before publishing a route that can deliver return frames.
     (funcall install-neighbor host address mac)
-    (unless (funcall route-present address 32 host :source +node-gateway-address+)
+    (unless (funcall route-present address 32 host :source *node-gateway-address*)
       (handler-case
-          (funcall install-route address 32 host :source +node-gateway-address+ :exclusive t)
+          (funcall install-route address 32 host :source *node-gateway-address* :exclusive t)
         (rtnetlink-error (condition)
           (unless (and (= 17 (rtnetlink-error-errno condition))
-                       (funcall route-present address 32 host :source +node-gateway-address+))
+                       (funcall route-present address 32 host :source *node-gateway-address*))
             (error condition)))))
     address))
 
@@ -143,7 +143,7 @@ partial failure retains the IPAM lease until DEL removes the endpoint."
   (canonical-service-translation-ipv4 address)
   (let ((host (routed-cni-host-name context))
         (mac (funcall endpoint-mac context)))
-    (unless (and (funcall route-present address 32 host :source +node-gateway-address+)
+    (unless (and (funcall route-present address 32 host :source *node-gateway-address*)
                  (funcall neighbor-present host address mac))
       (invalid-cni "Service return route or permanent neighbor is missing or misconfigured")))
   t)
@@ -181,7 +181,7 @@ partial failure retains the IPAM lease until DEL removes the endpoint."
 
 (defun make-routed-cni-operations
     (ipam &key node-id (service-risk-ready-p (constantly nil))
-            (mtu 1450) (dns-address +dns-pod-server-address+)
+            (mtu 1450) (dns-address *node-gateway-address*)
             (install-link (lambda (context address)
                             (configure-routed-veth context address :mtu mtu)))
             (host-index #'native-interface-index)

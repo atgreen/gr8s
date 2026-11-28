@@ -896,9 +896,10 @@ Returns NETWORK; signals INVALID-CNI on any violation."
       (handler-case (canonical-node-underlay-address address)
         (error () (invalid-cni "invalid local node underlay address ~S" address)))))
   (validate-node-network-routes network)
-  (unless (string= +dns-pod-server-address+
-                   (required-cni-string network "dnsAddress"))
-    (invalid-cni "node DNS address must be the link-local Pod gateway"))
+  (let ((server (required-cni-string network "dnsAddress")))
+    (unless (string= *node-gateway-address* server)
+      (invalid-cni "the cluster's node gateway is ~A and this node's is ~A: start every node with the ~
+same --node-gateway" server *node-gateway-address*)))
   (unless (typep (gethash "mtu" network) '(integer 576 9000))
     (invalid-cni "invalid node network MTU"))
   (unless (typep (gethash "vni" network) '(integer 1 16777215))
@@ -1627,11 +1628,11 @@ just the DNS server; for any other runtime, nothing."
                 (lambda ()
                   (call-with-agent-cni-server
                    node-runtime
-                   (lambda () (call-with-dns-server body :address +dns-pod-server-address+
+                   (lambda () (call-with-dns-server body :address *node-gateway-address*
                                                     :forward-rules (node-runtime-dns-forward-rules node-runtime)
                                                     :resolver resolver
                                                     :starter #'gr8s.network::start-name-recording-dns-server)))))))
-            (call-with-dns-server body :address +dns-pod-server-address+
+            (call-with-dns-server body :address *node-gateway-address*
                                        :forward-rules (node-runtime-dns-forward-rules node-runtime)
                                        :resolver resolver
                                        :starter #'gr8s.network::start-name-recording-dns-server))

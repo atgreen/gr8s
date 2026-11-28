@@ -11,7 +11,11 @@
   (:use #:cl)
   (:export #:json-object
            #:+gr8s-version+
-           #:+dns-pod-server-address+
+           #:*node-gateway-address*
+           #:*node-egress-proxy-address*
+           #:set-node-gateway
+           #:choose-node-gateway
+           #:node-address-forms
            #:node-steering-capacity-score
            #:rank-network-steering-candidates
            #:steering-bounded-integer))

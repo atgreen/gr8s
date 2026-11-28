@@ -25,9 +25,6 @@
 
 (in-package #:gr8s.network)
 
-(defparameter +egress-proxy-address+ "169.254.1.2"
-  "The node-local address captured connections are redirected to. Like the node
-gateway 169.254.1.1 it is link-local, so it is never routed off the node.")
 
 (defparameter +egress-synthetic-cidr+ gr8s.resources::+egress-synthetic-cidr+
   "The range synthetic DNS answers come from (podster-wv1w.8): RFC 2544's benchmarking
@@ -482,7 +479,7 @@ rules, then everything undecided."
                ;; which decides them itself; the guard must let them reach it.
                (when (and (eq direction :egress)
                           (or (gr8-sandbox-pod-p pod) (some #'cnp-rule-domain-names (append admin baseline))))
-                 (push (list (format nil "~A/32" +egress-proxy-address+) '() '((6 nil nil) (17 53 53))) entries)
+                 (push (list (format nil "~A/32" *node-egress-proxy-address*) '() '((6 nil nil) (17 53 53))) entries)
                  ;; And the synthetic addresses its DNS answers with, which reach the
                  ;; proxy too (podster-wv1w.8).
                  (push (list +egress-synthetic-cidr+ '() '((6 nil nil))) entries))

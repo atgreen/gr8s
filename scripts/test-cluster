@@ -5,11 +5,9 @@
 # Each guest is a Fedora 44 VM with root SSH, a data disk at /var/lib/gr8s, and its
 # Pod IP as its own address (bridge binding), so guests can be one another's nodes.
 #
-# A gr8s inside a guest owns 169.254.1.1, the node gateway, as the host's gr8s does.
-# So at boot each guest moves its default route to 169.254.1.2 at the host gateway's
-# MAC, and resolves through GR8S_TEST_DNS rather than the host's 169.254.1.1. The host
-# reaches its Pods from 169.254.1.1 too, so SSH binds to the host's own address.
-# Give an inner cluster a Pod range of its own (gr8s serve --cluster-pod-cidr).
+# A gr8s inside a guest takes the node gateway 169.254.2.1 by itself, since the guest
+# routes through the host's 169.254.1.1 (podster-5oix). Give it a Pod range of its own
+# (gr8s serve --cluster-pod-cidr) and an MTU under the host's (--mtu).
 #
 #   scripts/test-cluster up NAME [--nodes N] [--cpus C] [--memory 4Gi] [--disk 20Gi]
 #   scripts/test-cluster ssh NAME [INDEX] [-- COMMAND...]
@@ -20,8 +18,7 @@
 #
 # Environment: KUBECONFIG (the host cluster), GR8S_TEST_NAMESPACE (gr8s-test),
 # GR8S_TEST_KEY (SSH private key; its .pub is installed for root),
-# GR8S_TEST_NODE (pin guests to this host node), GR8S_TEST_IMAGE (the containerDisk),
-# GR8S_TEST_DNS (the guests' resolver; default the host's first non-loopback one).
+# GR8S_TEST_NODE (pin guests to this host node), GR8S_TEST_IMAGE (the containerDisk).
 # SSH reaches the Pod IP directly, so run it where Pod IPs route: a node of the host
 # cluster, such as the one the guests run on.
 set -euo pipefail
@@ -30,17 +27,12 @@ namespace=${GR8S_TEST_NAMESPACE:-gr8s-test}
 key=${GR8S_TEST_KEY:-$HOME/.cache/gr8s-vm/id_ed25519}
 image=${GR8S_TEST_IMAGE:-quay.io/containerdisks/fedora:44-2604290212}
 known_hosts=${XDG_CACHE_HOME:-$HOME/.cache}/gr8s-test-cluster/known_hosts
-dns=${GR8S_TEST_DNS:-$(awk '$1 == "nameserver" && $2 !~ /^127\./ {print $2; exit}' \
-  /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null)}
-dns=${dns:-1.1.1.1}
 
 die() { echo "test-cluster: $*" >&2; exit 2; }
 k() { kubectl -n "$namespace" "$@"; }
 
 ssh_options() {
   mkdir -p "$(dirname "$known_hosts")"
-  local source; source=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')
-  [ -z "$source" ] || printf '%s\n' -o BindAddress="$source"
   printf '%s\n' -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
     -o UserKnownHostsFile="$known_hosts" -o StrictHostKeyChecking=accept-new
 }
@@ -103,37 +95,6 @@ $( [ -n "${GR8S_TEST_NODE:-}" ] && printf '      nodeSelector: {kubernetes.io/ho
             users:
             - name: root
               ssh_authorized_keys: ["$pub"]
-            write_files:
-            - path: /usr/local/sbin/gr8s-test-gateway
-              permissions: "0755"
-              content: |
-                #!/bin/sh
-                # Reach the host's gateway as 169.254.1.2, leaving 169.254.1.1 to a gr8s here.
-                set -e
-                dev=\$(ip -4 route show default | awk '{print \$5; exit}')
-                gateway=\$(ip -4 route show default | awk '{print \$3; exit}')
-                [ "\$gateway" = 169.254.1.1 ] || exit 0
-                ping -c 1 -W 2 "\$gateway" >/dev/null || true
-                mac=\$(ip neigh show "\$gateway" dev "\$dev" | awk '{print \$3}')
-                ip neigh replace 169.254.1.2 lladdr "\$mac" dev "\$dev" nud permanent
-                connection=\$(nmcli -g GENERAL.CONNECTION device show "\$dev")
-                nmcli connection modify "\$connection" ipv4.ignore-auto-routes yes ipv4.never-default yes \\
-                  ipv4.ignore-auto-dns yes ipv4.dns $dns ipv4.routes "0.0.0.0/0 169.254.1.2 onlink=true"
-                nmcli device reapply "\$dev"
-            - path: /etc/systemd/system/gr8s-test-gateway.service
-              content: |
-                [Unit]
-                Description=Reach the host gateway as 169.254.1.2
-                Wants=network-online.target
-                After=network-online.target
-                [Service]
-                Type=oneshot
-                RemainAfterExit=yes
-                ExecStart=/usr/local/sbin/gr8s-test-gateway
-                [Install]
-                WantedBy=multi-user.target
-            runcmd:
-            - [systemctl, enable, --now, gr8s-test-gateway.service]
             fs_setup:
             - {label: gr8sdata, filesystem: xfs, device: /dev/disk/by-id/virtio-gr8sdata}
             mounts:

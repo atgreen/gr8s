@@ -6,7 +6,7 @@
 (defpackage #:gr8s.apiserver
   (:use #:cl)
   (:import-from #:gr8s.foundation
-   #:+dns-pod-server-address+
+   #:*node-gateway-address*
    #:json-object
    #:node-steering-capacity-score
    #:rank-network-steering-candidates

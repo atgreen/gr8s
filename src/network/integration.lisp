@@ -68,8 +68,8 @@
                    "SERVICE-NODE-ZONE" "SERVICE-PORT-BACKENDS" "SERVICE-PROXIED-P"
                    "SERVICE-SLICE-ENDPOINT-RECORDS" "TERMINAL-POD-PHASE-P")
                   ("GR8S.FOUNDATION"
-                   "+DNS-KUBERNETES-SERVICE-ADDRESS+" "+DNS-POD-SERVER-ADDRESS+"
-                   "JSON-OBJECT")
+                   "+DNS-KUBERNETES-SERVICE-ADDRESS+" "*NODE-EGRESS-PROXY-ADDRESS*"
+                   "*NODE-GATEWAY-ADDRESS*" "JSON-OBJECT" "NODE-ADDRESS-FORMS")
                   ("GR8S.KUBELET"
                    "DELETION-REQUESTED-P" "POD-HOST-NETWORK-P")
                   ("GR8S.MODEL"

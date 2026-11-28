@@ -262,7 +262,7 @@ without this the rule charts write to allow DNS would select nothing, and an
 egress-isolated Pod could not resolve names (podster-5hv.10)."
   (make-np-pod :name "node-dns" :namespace "kube-system"
                :labels (np-labels "k8s-app" "kube-dns")
-               :ip +dns-pod-server-address+ :ips (list +dns-pod-server-address+)
+               :ip *node-gateway-address* :ips (list *node-gateway-address*)
                :ports '(("dns" :udp 53) ("dns-tcp" :tcp 53))))
 
 (defun np-rule-object-admits-p (rule address protocol port)

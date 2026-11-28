@@ -115,7 +115,7 @@ Missing continuations fail closed. This runs after NAT macros have expanded."
        (when (> (+ data 34) data-end) (return TC_ACT_SHOT))
        (when (and (or (= (load u8 data 23) 6) (= (load u8 data 23) 17))
                   (= (logand (load u8 data 14) 15) 5)
-                  (= (ntohl (load u32 data 30)) #xa9fe0101)
+                  (= (ntohl (load u32 data 30)) %node-gateway%)
                   (<= (+ data 42) data-end) (= (ntohs (load u16 data 36)) 53))
          (store u32 data 0 0) (store u16 data 4 0)
          (return (redirect 1 1)))

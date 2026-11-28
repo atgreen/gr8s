@@ -53,7 +53,7 @@ Set in src/service-lb-program.lisp, read in the WHISTLER package.")
 Returns (values map-specs prog-specs): plists carrying the map metadata and the
 compiled program instruction bytes plus map-fd relocations, ready to hand to the
 loader's map-creation and program-loading steps.  No ELF is produced."
-  (whistler/loader::compile-bpf-forms map-forms program-forms))
+  (whistler/loader::compile-bpf-forms map-forms (node-address-forms program-forms)))
 
 (defvar *service-packet-gc-program-forms* nil
   "Maintenance program forms loaded only when packet Services are enabled.")

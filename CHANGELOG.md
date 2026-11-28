@@ -147,6 +147,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `--node-gateway IPV4` on `serve`, `agent` and `net-agent` sets the link-local node
+  gateway (default 169.254.1.1) and egress proxy (the next address), which were
+  hard-wired, eBPF programs included. A node whose host already routes through them,
+  such as a gr8s inside a gr8s Pod or KubeVirt VM, takes 169.254.2.1 by itself, so
+  `scripts/test-cluster` guests no longer need a gateway workaround (podster-5oix).
 - `scripts/test-cluster` makes disposable gr8s test clusters as KubeVirt VMs on a
   gr8s cluster (gr8s-on-gr8s): `up NAME --nodes N`, `ssh`, `copy`, `ip`, `list`,
   `down`. Guests are Fedora 44 with their Pod IPs as their addresses, so they can

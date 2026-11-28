@@ -139,18 +139,17 @@ on: SSH goes straight to each guest's Pod IP. A guest boots in about three
 minutes the first time and under a minute once its image is cached, and `down`
 takes seconds.
 
-A gr8s inside a guest needs three things from the outer one:
+A gr8s inside a guest needs two things from the outer one:
 
 - **Its own Pod range.** The default, 10.80.0.0/12, is the outer cluster's, which
   the guest's address comes from; gr8s refuses to start on the overlap. Use
   `--cluster-pod-cidr` (10.112.0.0/12 is clear of both default ranges).
 - **A smaller MTU.** Its VXLAN rides the outer one: `--mtu 1350` under the
   outer 1450.
-- **The node gateway.** Both gr8s claim 169.254.1.1 (podster-5oix). So each guest
-  reaches the host's gateway as 169.254.1.2 at the gateway's MAC, and resolves
-  through the host's upstream DNS (`GR8S_TEST_DNS`), both set at boot by
-  cloud-init. The host reaches its Pods from 169.254.1.1 as well, so the script's
-  SSH binds to the host's own address.
+
+Its node gateway takes care of itself: a guest routes through the outer node's
+169.254.1.1, so the inner gr8s takes 169.254.2.1 (see "The node gateway" in
+[networking.md](networking.md)).
 
 Validated on 2026-11-28 on the lab cluster: a single-node gr8s in one guest ran a
 Pod with cluster and outside DNS, and a server and an agent in two guests (the

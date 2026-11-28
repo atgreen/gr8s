@@ -259,7 +259,7 @@ there are any."
                                         "gateway" (browser-network-gateway network)
                                         ;; The hosting node answers cluster DNS, as for its own Pods.
                                         "dns" (core-object
-                                               "nameservers" (vector gr8s.foundation::+dns-pod-server-address+)
+                                               "nameservers" (vector gr8s.foundation:*node-gateway-address*)
                                                "searches" (coerce (cons (format nil "~A.svc.cluster.local"
                                                                                 (gethash "namespace" request))
                                                                         (rest gr8s.foundation::+dns-pod-searches+))

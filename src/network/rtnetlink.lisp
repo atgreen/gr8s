@@ -178,7 +178,6 @@
              (equalp (gethash 1 attributes) (routed-veth-mac owner role))))))
 
 (defparameter +node-gateway-interface+ "gr8s-gateway")
-(defparameter +node-gateway-address+ "169.254.1.1")
 (defparameter +node-gateway-ipv6-address+ "fe80::1")
 
 (defun node-gateway-owner (address)
@@ -195,7 +194,7 @@ An untagged matching link is recoverable after a crash during creation."
          (or (equalp (gethash 20 attributes) (netlink-string owner))
              (network-link-untagged-p attributes)))))
 
-(defun ensure-node-gateway (&optional (address +node-gateway-address+))
+(defun ensure-node-gateway (&optional (address *node-gateway-address*))
   "Ensure one owned, up dummy interface carries the node gateway /32.
 Refuse foreign links; concurrent endpoint ADD requests share this interface."
   (let* ((addresses (if (stringp address) (list address) address))
@@ -221,7 +220,7 @@ Refuse foreign links; concurrent endpoint ADD requests share this interface."
     (set-network-link-up name)
     name))
 
-(defun remove-node-gateway (&optional (address +node-gateway-address+))
+(defun remove-node-gateway (&optional (address *node-gateway-address*))
   "Remove the owned gateway when its node no longer has durable Pod leases."
   (unless (zerop (native-interface-index +node-gateway-interface+))
     (unless (node-gateway-owned-or-adoptable-p address)
@@ -273,7 +272,7 @@ IPv6 has nothing to turn off."
   (remove-if-not (lambda (address) (find #\: address)) gateways))
 
 (defun configure-routed-veth (context address &key (mtu 1450)
-                                              (gateway +node-gateway-address+))
+                                              (gateway *node-gateway-address*))
   "Create a routed /32 and/or /128 Pod endpoint. The caller owns IPAM and BPF lifecycle."
   (require-cni-context context :network-namespace t)
   (let* ((addresses (if (stringp address) (list address) address))
