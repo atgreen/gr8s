@@ -173,10 +173,17 @@ the host:
   repository's shared git directory, where commits and refs go, and its `.beads`
   database, beside the main checkout. Neither is under the worktree, and without
   them git couldn't commit and `bd` would start an empty database in the worktree.
-- **Home.** `$HOME` is private. It holds only what `--ro`, `--rw` and the
-  command's SandboxProfile grant, and git's configuration (`~/.gitconfig`,
-  `~/.config/git`). A granted file the command saves is copied back when it
-  exits. A command installed in your home, such as Claude Code's installer puts
+- **Home.** `$HOME` is private: a fresh, writable tmpfs, discarded when the
+  command exits. It holds what `--ro`, `--rw` and the command's SandboxProfile
+  grant; git's configuration (`~/.gitconfig`, `~/.gitignore_global`,
+  `~/.config/git`); and, read-only, the language runtimes people install in home,
+  so the command can build and run its project: `~/.local/bin`, `~/.local/lib`,
+  `~/.cargo/bin`, `~/.rustup`, `~/.nvm`, `~/.fnm`, `~/.volta`, `~/.bun`, `~/.deno`,
+  pnpm's, `~/.pyenv`, uv's Pythons and tools, pipx's, `~/.conda`, `~/go/bin`,
+  `~/sdk` and Nix's profile links. Credentials kept beside them aren't among them
+  (`~/.cargo/credentials.toml`, `~/.npmrc`, `~/.pypirc`, uv's), nor are caches: a
+  tool fills a fresh cache in the private home. A granted file the command saves
+  is copied back when it exits. A command installed in your home, such as Claude Code's installer puts
   at `~/.local/bin/claude`, is found: gr8 grants it, read-only, the directory it
   is in and the one its link points to. Started in `$HOME` itself, or in a
   directory holding it, the command gets no private home, since it may write
@@ -495,8 +502,10 @@ spec:
 - `home` paths are relative to `$HOME` and may not climb out of it. A `readWrite`
   path ending in `/` is a directory, which gr8 makes when it's missing; otherwise
   a command's first run makes it inside the sandbox only, and it is lost. Without
-  a SandboxProfile, `claude` gets `readWrite: [.claude/, .claude.json]` and
-  `readOnly: [.agents]`, where coding agents share skills. A profile replaces
+  a SandboxProfile, `claude` gets `readWrite: [.claude/, .claude.json,
+  .cache/claude/, .cache/claude-cli-nodejs/, .local/state/claude/]` and
+  `readOnly: [.local/share/claude, .agents]`, where coding agents share skills (the
+  paths nono's claude pack grants). A profile replaces
   that, so name those too. Links in a granted directory that point outside it,
   such as `~/.agents/skills` into a checkout, need their targets granted.
 - `egress.enforcement: Audit` reports a request that breaks a rule and forwards
