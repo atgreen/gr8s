@@ -136,6 +136,7 @@ func Run(options Options) (int, error) {
 	for _, name := range carried {
 		options.Allow = append(options.Allow, logins[name].Hosts()...)
 	}
+	options.Allow = append(options.Allow, SignInHosts(logins, options.Command[0], carried)...)
 
 	nodeObject, err := clientset.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
 	if err != nil {
@@ -246,7 +247,13 @@ func Run(options Options) (int, error) {
 		grant = policy.withGrant(grant, home)
 	}
 	options.ReadOnly = append(grant.ReadOnly, options.ReadOnly...)
+	options.ReadOnly = append(options.ReadOnly, CommandInHome(options.Command[0], home)...)
 	options.ReadWrite = append(grant.ReadWrite, options.ReadWrite...)
+	for _, directory := range grant.Directories {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return 0, err
+		}
+	}
 	// A git worktree's repository, and the state tools keep beside it, lie outside it.
 	options.ReadWrite = append(options.ReadWrite, WorktreeShared(cwd)...)
 	options.PlaceholderFiles = grant.Placeholders
@@ -358,6 +365,7 @@ func (policy *Policy) withGrant(grant Grant, home string) Grant {
 	spec := policy.Spec
 	grant.ReadOnly = append(grant.ReadOnly, inHome(spec.Home.ReadOnly)...)
 	grant.ReadWrite = append(grant.ReadWrite, inHome(spec.Home.ReadWrite)...)
+	grant.Directories = append(grant.Directories, homeDirectories(home, spec.Home.ReadWrite)...)
 	grant.Placeholders = append(grant.Placeholders, inHome(spec.Home.Placeholders)...)
 	env := map[string]string{}
 	for name, value := range grant.Env {

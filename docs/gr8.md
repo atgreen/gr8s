@@ -176,8 +176,11 @@ the host:
 - **Home.** `$HOME` is private. It holds only what `--ro`, `--rw` and the
   command's SandboxProfile grant, and git's configuration (`~/.gitconfig`,
   `~/.config/git`). A granted file the command saves is copied back when it
-  exits. Started in `$HOME` itself, or in a directory holding it, the command
-  gets no private home, since it may write there anyway.
+  exits. A command installed in your home, such as Claude Code's installer puts
+  at `~/.local/bin/claude`, is found: gr8 grants it, read-only, the directory it
+  is in and the one its link points to. Started in `$HOME` itself, or in a
+  directory holding it, the command gets no private home, since it may write
+  there anyway.
 - **Environment.** `TERM`, `COLORTERM`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `PATH`,
   `HOME`, `USER`, `LOGNAME`, `SHELL`, `EDITOR`, `VISUAL`, `PAGER` and `NO_COLOR`
   pass through. Anything else, such as `SSH_AUTH_SOCK`, `*_TOKEN` or `AWS_*`,
@@ -434,8 +437,8 @@ spec:
     paths: [/repos/atgreen/, =/user]       # optional: path prefixes, =PATH exact
     methods: [GET, POST]                   # optional: only these methods
   home:
-    readWrite: [.claude, .claude.json]
-    readOnly: [.config/git]
+    readWrite: [.claude/, .claude.json]
+    readOnly: [.agents, .config/git]
   env: {EDITOR: vi}
   egress:                                  # as a SandboxProfile's spec.egress
     enforcement: Audit
@@ -475,8 +478,8 @@ spec:
   commands: [claude]
   namespaceSelector: {matchLabels: {team: a}}   # optional
   home:
-    readWrite: [.claude, .claude.json]
-    readOnly: [.config/gh]
+    readWrite: [.claude/, .claude.json]
+    readOnly: [.agents, .config/gh]
     placeholders: [.claude/.credentials.json]  # shown with stand-in tokens
   env:
     ANTHROPIC_API_KEY: gr8s-injected           # a stand-in the proxy replaces
@@ -489,7 +492,13 @@ spec:
       paths: [/usr/bin/gh, /usr/bin/git]
 ```
 
-- `home` paths are relative to `$HOME` and may not climb out of it.
+- `home` paths are relative to `$HOME` and may not climb out of it. A `readWrite`
+  path ending in `/` is a directory, which gr8 makes when it's missing; otherwise
+  a command's first run makes it inside the sandbox only, and it is lost. Without
+  a SandboxProfile, `claude` gets `readWrite: [.claude/, .claude.json]` and
+  `readOnly: [.agents]`, where coding agents share skills. A profile replaces
+  that, so name those too. Links in a granted directory that point outside it,
+  such as `~/.agents/skills` into a checkout, need their targets granted.
 - `egress.enforcement: Audit` reports a request that breaks a rule and forwards
   it: a `Host` other than the name the connection was admitted by (domain
   fronting), or a stand-in nothing injects. `Enforce` refuses such a request.

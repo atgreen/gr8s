@@ -20,9 +20,13 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/gr8s/kms /run/gr8s
 StateDirectory=gr8s/kms
 StateDirectoryMode=0700
+# Its socket's directory. This unit starts first on a fresh boot, so it makes
+# /run/gr8s (which the server shares, for gr8.sock too) and leaves it on stop.
+RuntimeDirectory=gr8s
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 
 [Install]
 WantedBy=multi-user.target

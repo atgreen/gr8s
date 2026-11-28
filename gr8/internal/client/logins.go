@@ -160,6 +160,24 @@ func (login Login) Hosts() []string {
 	return append(append([]string{}, login.Inject.Hosts...), login.refreshHosts()...)
 }
 
+// SignInHosts are the hosts of command's logins that it doesn't carry: allowed before
+// it has a login, so it can sign in. A new user's first gr8 claude couldn't reach
+// api.anthropic.com to start.
+func SignInHosts(logins map[string]Login, command string, carried []string) []string {
+	var names []string
+	for name, login := range logins {
+		if login.For(command) && !slices.Contains(carried, name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var hosts []string
+	for _, name := range names {
+		hosts = append(hosts, logins[name].Hosts()...)
+	}
+	return hosts
+}
+
 // For says whether the login is for command.
 func (login Login) For(command string) bool {
 	return slices.Contains(login.Commands, filepath.Base(command))

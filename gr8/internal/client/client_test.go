@@ -115,7 +115,7 @@ func TestLocalNodeMatchesThisHostsAddresses(t *testing.T) {
 
 func TestProfile(t *testing.T) {
 	grant := Profile("/usr/local/bin/claude", "/home/u", nil)
-	if !reflect.DeepEqual(grant.ReadOnly, []string{"/home/u/.gitconfig", "/home/u/.config/git"}) {
+	if !reflect.DeepEqual(grant.ReadOnly, []string{"/home/u/.gitconfig", "/home/u/.config/git", "/home/u/.agents"}) {
 		t.Errorf("read-only %v", grant.ReadOnly)
 	}
 	if !reflect.DeepEqual(grant.ReadWrite, []string{"/home/u/.claude", "/home/u/.claude.json"}) || grant.Env != nil {

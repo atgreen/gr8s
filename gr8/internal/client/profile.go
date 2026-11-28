@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8slabels "k8s.io/apimachinery/pkg/labels"
@@ -33,7 +34,9 @@ var builtinProfiles = []SandboxProfile{
 	func() SandboxProfile {
 		var p SandboxProfile
 		p.Commands = []string{"claude"}
-		p.Home.ReadWrite = []string{".claude", ".claude.json"}
+		p.Home.ReadWrite = []string{".claude/", ".claude.json"}
+		// Skills and instructions shared by coding agents (~/.agents/skills, AGENTS.md).
+		p.Home.ReadOnly = []string{".agents"}
 		return p
 	}(),
 }
@@ -42,9 +45,23 @@ var builtinProfiles = []SandboxProfile{
 var defaultReadOnly = []string{".gitconfig", ".config/git"}
 
 // Grant is what a command gets beyond its working directory, as absolute paths.
+// Directories are the ReadWrite ones a profile names with a trailing slash, which
+// gr8 makes before the run when they are missing: a directory a command makes
+// itself is only the sandbox's, so a new user's first run lost ~/.claude.
 type Grant struct {
-	ReadOnly, ReadWrite, Placeholders []string
-	Env                               map[string]string
+	ReadOnly, ReadWrite, Placeholders, Directories []string
+	Env                                            map[string]string
+}
+
+// homeDirectories are the absolute paths of the names that end in a slash.
+func homeDirectories(home string, names []string) []string {
+	var paths []string
+	for _, name := range names {
+		if strings.HasSuffix(name, "/") {
+			paths = append(paths, filepath.Join(home, name))
+		}
+	}
+	return paths
 }
 
 // Profile returns the Grant for command: from the first of profiles naming it, else
@@ -65,6 +82,7 @@ func Profile(command, home string, profiles []SandboxProfile) Grant {
 				if name == base {
 					grant.ReadOnly = append(grant.ReadOnly, inHome(profile.Home.ReadOnly)...)
 					grant.ReadWrite = inHome(profile.Home.ReadWrite)
+					grant.Directories = homeDirectories(home, profile.Home.ReadWrite)
 					grant.Placeholders = inHome(profile.Home.Placeholders)
 					grant.Env = profile.Env
 					return grant
