@@ -56,7 +56,14 @@
     (dolist (section '("containers" "initContainers" "ephemeralContainers"))
       (loop for container across (or (field resource "spec" section) #())
             for location = (format nil "~A/~A" section (field container "name"))
-            do (dolist (path '("securityContext.privileged" "securityContext.runAsUser"
+            do ;; A Secret as an env var is in the container's spec, which the runtime
+               ;; keeps in its metadata on the node's disk (podster-4yfs).
+               (when (or (some (lambda (variable) (field variable "valueFrom" "secretKeyRef"))
+                               (or (field container "env") #()))
+                         (some (lambda (source) (field source "secretRef"))
+                               (or (field container "envFrom") #())))
+                 (funcall emit location "derived.secret-env" t))
+               (dolist (path '("securityContext.privileged" "securityContext.runAsUser"
                               "securityContext.allowPrivilegeEscalation" "securityContext.readOnlyRootFilesystem"
                               "imagePullPolicy"))
                  (multiple-value-bind (value present) (path-value container path)

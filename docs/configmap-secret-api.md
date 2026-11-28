@@ -110,7 +110,8 @@ Pods are gone or it restarts. Its metadata database (`containerd/root/.../meta.d
 also records the spec, as upstream containerd's does, and must persist across
 restarts, so an env var's value is on the node's disk there for as long as the
 container exists. Mount Secrets as files instead: a Secret volume is a tmpfs, and its
-value is never written to the node's disk.
+value is never written to the node's disk. `gr8s doctor` notes each container that
+takes a Secret as an env var (`container-secret-env`).
 
 ### Encryption-at-rest operations
 

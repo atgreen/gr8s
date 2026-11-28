@@ -143,6 +143,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8s doctor` notes a container that takes a Secret as an environment variable
+  (`container-secret-env`, an advisory): its value is in the container's spec, which
+  the container runtime keeps in its metadata on the node's disk; a Secret volume
+  never reaches the disk (podster-4yfs, podster-j9gd).
 - Secrets can be encrypted at rest with a KMS v2 plugin (podster-qyp9), the upstream
   `k8s.io/kms` protocol: `serve --kms-plugin NAME=ENDPOINT`, `secrets-encrypt enable
   or prepare --kms NAME`. The store keeps only data keys the plugin wrapped; a

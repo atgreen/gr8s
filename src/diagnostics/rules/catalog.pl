@@ -70,6 +70,7 @@ advisory("pod-hostNetwork").
 advisory("pod-hostPID").
 advisory("pod-hostIPC").
 advisory("container-privileged").
+advisory("container-secret-env").
 advisory("container-runAsUser").
 advisory("container-allowPrivilegeEscalation").
 advisory("container-readOnlyRootFilesystem").
@@ -554,6 +555,9 @@ check("pod-hostPID", "Pod", [has("spec.hostPID", true)],
 check("pod-hostIPC", "Pod", [has("spec.hostIPC", true)],
       "The Pod shares the node's inter-process communication. This is a configuration note.",
       "Confirm host IPC sharing is required by this workload.").
+check("container-secret-env", "Pod", [has("derived.secret-env", true)],
+      "The container takes a Secret as an environment variable, so its value is in the container's spec, which the container runtime keeps in its metadata on the node's disk.",
+      "Mount the Secret as a volume instead: a Secret volume is in memory and is never written to the node's disk.").
 check("container-privileged", "Pod", [has("container.securityContext.privileged", true)],
       "The container runs privileged, with full access to the node. This is a configuration note.",
       "Confirm the container needs privileged access.").

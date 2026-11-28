@@ -25,7 +25,7 @@
   (assert (= 2 node-reads)))
 (let ((report (checkup "test" (lambda (&rest args) (declare (ignore args)) (values nil :unknown)) :kinds '("Pod"))))
   (assert (equal "incomplete" (gethash "status" report))))
-(assert (= 150 (length (catalog-entries))))
+(assert (= 151 (length (catalog-entries))))
 (let ((resource (fixture-resource "Deployment" "web" "test" (object "replicas" 3)
                   (object "availableReplicas" 1))))
   (assert (find "deployment-available-deficit" (catalog-findings resource "Deployment" "e1")
