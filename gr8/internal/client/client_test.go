@@ -2,6 +2,7 @@ package client
 
 import (
 	"net"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -115,10 +116,11 @@ func TestLocalNodeMatchesThisHostsAddresses(t *testing.T) {
 
 func TestProfile(t *testing.T) {
 	grant := Profile("/usr/local/bin/claude", "/home/u", nil)
-	if !reflect.DeepEqual(grant.ReadOnly, []string{"/home/u/.gitconfig", "/home/u/.config/git", "/home/u/.agents"}) {
+	if !reflect.DeepEqual(grant.ReadOnly, append(inHomeOf("/home/u", defaultReadOnly), "/home/u/.local/share/claude", "/home/u/.agents")) {
 		t.Errorf("read-only %v", grant.ReadOnly)
 	}
-	if !reflect.DeepEqual(grant.ReadWrite, []string{"/home/u/.claude", "/home/u/.claude.json"}) || grant.Env != nil {
+	if !reflect.DeepEqual(grant.ReadWrite, []string{"/home/u/.claude", "/home/u/.claude.json", "/home/u/.cache/claude",
+		"/home/u/.cache/claude-cli-nodejs", "/home/u/.local/state/claude"}) || grant.Env != nil {
 		t.Errorf("read-write %v, env %v", grant.ReadWrite, grant.Env)
 	}
 	if grant := Profile("ping", "/home/u", nil); grant.ReadWrite != nil {
@@ -131,7 +133,7 @@ func TestProfile(t *testing.T) {
 	cluster.Home.Placeholders = []string{".claude/.credentials.json"}
 	cluster.Env = map[string]string{"ANTHROPIC_API_KEY": "gr8s-injected"}
 	grant = Profile("claude", "/home/u", []SandboxProfile{cluster})
-	if !reflect.DeepEqual(grant.ReadOnly, []string{"/home/u/.gitconfig", "/home/u/.config/git", "/home/u/.config/claude"}) ||
+	if !reflect.DeepEqual(grant.ReadOnly, append(inHomeOf("/home/u", defaultReadOnly), "/home/u/.config/claude")) ||
 		grant.ReadWrite != nil || grant.Env["ANTHROPIC_API_KEY"] != "gr8s-injected" ||
 		!reflect.DeepEqual(grant.Placeholders, []string{"/home/u/.claude/.credentials.json"}) {
 		t.Errorf("cluster profile gave %+v", grant)
@@ -282,4 +284,27 @@ func TestSandboxResourcesAreCappedAndBurstable(t *testing.T) {
 	pod := NewPod(PodRequest{Namespace: "gr8", Command: "x", GPU: true, Resources: got}, "s")
 	check(pod.Spec.Containers[0].Resources.Limits, corev1.ResourceMemory, "16Gi")
 	check(pod.Spec.Containers[0].Resources.Limits, GPUResource, "1")
+}
+
+func inHomeOf(home string, names []string) []string {
+	var paths []string
+	for _, name := range names {
+		paths = append(paths, filepath.Join(home, name))
+	}
+	return paths
+}
+
+func TestToolchainsLeaveCredentialsOut(t *testing.T) {
+	for _, name := range defaultReadOnly {
+		for _, secret := range []string{".cargo", ".npmrc", ".pypirc", ".local/share/uv", ".ssh", ".aws", ".config/gh", ".docker"} {
+			if name == secret {
+				t.Errorf("every command reads %s, which keeps credentials", name)
+			}
+		}
+	}
+	grant := Profile("claude", "/home/u", nil)
+	if !reflect.DeepEqual(grant.Directories, []string{"/home/u/.claude", "/home/u/.cache/claude",
+		"/home/u/.cache/claude-cli-nodejs", "/home/u/.local/state/claude"}) {
+		t.Errorf("claude's directories: %v", grant.Directories)
+	}
 }

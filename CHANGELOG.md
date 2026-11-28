@@ -156,6 +156,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- Every gr8 command reads, read-only, the language runtimes people install in home
+  (`~/.local/bin`, `~/.cargo/bin`, `~/.rustup`, `~/.nvm`, `~/.pyenv`, uv's Pythons,
+  `~/go/bin` and others), leaving out the credentials kept beside them and caches,
+  so a sandboxed agent can build and run its project; `claude` also keeps its
+  caches and state (`~/.cache/claude`, `~/.cache/claude-cli-nodejs`,
+  `~/.local/state/claude`) and reads its installation (podster-k0hy).
 - `--node-gateway IPV4` on `serve`, `agent` and `net-agent` sets the link-local node
   gateway (default 169.254.1.1) and egress proxy (the next address), which were
   hard-wired, eBPF programs included. A node whose host already routes through them,

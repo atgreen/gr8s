@@ -34,15 +34,33 @@ var builtinProfiles = []SandboxProfile{
 	func() SandboxProfile {
 		var p SandboxProfile
 		p.Commands = []string{"claude"}
-		p.Home.ReadWrite = []string{".claude/", ".claude.json"}
-		// Skills and instructions shared by coding agents (~/.agents/skills, AGENTS.md).
-		p.Home.ReadOnly = []string{".agents"}
+		// Its state, caches and locks; each directory made before the run, so a first
+		// run's is kept (the paths nono's claude pack grants).
+		p.Home.ReadWrite = []string{".claude/", ".claude.json", ".cache/claude/",
+			".cache/claude-cli-nodejs/", ".local/state/claude/"}
+		// Its installation, and the skills coding agents share (~/.agents/skills).
+		p.Home.ReadOnly = []string{".local/share/claude", ".agents"}
 		return p
 	}(),
 }
 
-// defaultReadOnly is what every command reads in home: git's configuration.
-var defaultReadOnly = []string{".gitconfig", ".config/git"}
+// defaultReadOnly is what every command reads in home: git's configuration, and the
+// language runtimes people install there, so a command can build and run what it
+// works on (cargo, node, python, go). Where a toolchain keeps a credential beside
+// itself, only its other parts are named: ~/.cargo/bin, not credentials.toml or
+// config.toml; uv's python and tools, not its credentials; nothing of ~/.npmrc or
+// ~/.pypirc. Caches (~/.npm, ~/.cargo/registry, ~/go/pkg/mod) are left out: the
+// private home is writable, so a tool fills a fresh one there, where a read-only
+// host cache would only make it fail to add anything. Missing paths are skipped.
+var defaultReadOnly = []string{
+	".gitconfig", ".gitignore_global", ".config/git",
+	".local/bin", ".local/lib",
+	".cargo/bin", ".rustup",
+	".nvm", ".fnm", ".local/share/fnm", ".volta", ".bun", ".deno", ".local/share/pnpm",
+	".pyenv", ".local/share/uv/python", ".local/share/uv/tools", ".local/share/pipx", ".conda",
+	"go/bin", "sdk",
+	".nix-profile", ".local/state/nix", ".nix-defexpr",
+}
 
 // Grant is what a command gets beyond its working directory, as absolute paths.
 // Directories are the ReadWrite ones a profile names with a trailing slash, which
