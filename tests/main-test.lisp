@@ -1119,3 +1119,28 @@ does; --kubelet-port moves them, and 0 turns them off."
       (setf sb-ext:*invoke-debugger-hook* hook
             gr8s.server::*prompt-fatal-exit-installed* installed
             sb-ext:*exit-timeout* exit-timeout))))
+
+(test node-gateway-option-is-shared-by-the-node-commands-and-detected-when-absent
+  (let ((options (gr8s.server::parse-cli-options '("serve" "--node-gateway" "169.254.2.1" "--mtu" "1350"))))
+    (is (equal "169.254.2.1" (getf options :node-gateway)))
+    (is (= 1350 (getf options :mtu))))
+  (is (null (getf (gr8s.server::parse-cli-options '("serve")) :node-gateway)))
+  (signals error (gr8s.server::parse-cli-options '("serve" "--node-gateway")))
+  (uiop:with-temporary-file (:pathname path :stream out)
+    ;; A guest whose default route is a gr8s node gateway, as inside a KubeVirt VM.
+    (format out "Iface	Destination	Gateway 	Flags	RefCnt	Use	Metric	Mask		MTU	Window	IRTT~%~
+enp1s0	00000000	0101FEA9	0003	0	0	100	00000000	0	0	0~%~
+enp1s0	0101FEA9	00000000	0005	0	0	100	FFFFFFFF	0	0	0~%")
+    (finish-output out)
+    (is (equal '("169.254.1.1") (gr8s.server::host-default-gateways path))))
+  (is (null (gr8s.server::host-default-gateways "/nonexistent/route")))
+  (let ((gr8s.foundation:*node-gateway-address* gr8s.foundation:*node-gateway-address*)
+        (gr8s.foundation:*node-egress-proxy-address* gr8s.foundation:*node-egress-proxy-address*)
+        (*error-output* (make-broadcast-stream)))
+    (gr8s.server::apply-node-gateway nil :taken '("169.254.1.1"))
+    (is (equal "169.254.2.1" gr8s.foundation:*node-gateway-address*))
+    (is (equal "169.254.2.2" gr8s.foundation:*node-egress-proxy-address*))
+    (gr8s.server::apply-node-gateway nil :taken '("10.0.2.1"))
+    (is (equal "169.254.1.1" gr8s.foundation:*node-gateway-address*))
+    (gr8s.server::apply-node-gateway "169.254.9.1" :taken '("169.254.1.1"))
+    (is (equal "169.254.9.1" gr8s.foundation:*node-gateway-address*))))

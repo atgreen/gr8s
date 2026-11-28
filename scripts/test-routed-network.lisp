@@ -23,23 +23,23 @@
              (call-with-cni-network-namespace
               (cni-context-netns context)
               (lambda () (assert (network-interface-ipv6-disabled-p "eth0"))))
-             (assert (network-address-present-p +node-gateway-interface+ +node-gateway-address+ 32))
+             (assert (network-address-present-p +node-gateway-interface+ *node-gateway-address* 32))
              (assert (not (network-address-present-p (routed-cni-host-name context)
-                                                     +node-gateway-address+ 32)))
+                                                     *node-gateway-address* 32)))
              ;; CHECK detects a corrupted static neighbor; repeated ADD repairs it.
              (call-with-cni-network-namespace
               (cni-context-netns context)
-              (lambda () (replace-permanent-network-neighbor "eth0" +node-gateway-address+
+              (lambda () (replace-permanent-network-neighbor "eth0" *node-gateway-address*
                                                               #(2 0 0 0 0 99))))
              (assert (handler-case (progn (check-routed-cni-link context address) nil)
                        (cni-error () t)))
              (configure-routed-veth context address)
              (check-routed-cni-link context address)
              ;; A previous image may have put the address on every host veth.
-             (add-network-address (routed-cni-host-name context) +node-gateway-address+ 32)
+             (add-network-address (routed-cni-host-name context) *node-gateway-address* 32)
              (configure-routed-veth context address)
              (assert (not (network-address-present-p (routed-cni-host-name context)
-                                                     +node-gateway-address+ 32)))
+                                                     *node-gateway-address* 32)))
              ;; Model a crash before either ownership alias was installed.
              (set-network-link-owner (routed-cni-host-name context) "")
              (call-with-cni-network-namespace

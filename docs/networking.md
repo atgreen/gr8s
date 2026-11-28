@@ -840,7 +840,13 @@ metadata:
 The resulting `network-status` identifies the primary interface with
 `"default": true` and records each secondary interface, address and MAC.
 
-Each node owns `169.254.1.1/32` on the `gr8s-gateway` dummy interface. Pod veths
+Each node owns `169.254.1.1/32` on the `gr8s-gateway` dummy interface, its node
+gateway; the next address, `169.254.1.2`, is the node's egress proxy and egress DNS
+gate. `--node-gateway IPV4` on `serve`, `agent` and `net-agent` moves the pair (the
+eBPF programs take the addresses when they are compiled). Without it, a node whose
+host already routes through `169.254.1.1` or `.2` (a gr8s inside a gr8s Pod or VM)
+takes the first free pair, `169.254.2.1`, and says so at startup. Every node of a
+cluster must use the same pair: an agent refuses a server whose differs. Pod veths
 have individual `/32` routes without duplicating that gateway address. Each Pod
 has a permanent neighbor mapping the gateway to its host-veth MAC, plus a link
 route and default route through it. CNI CHECK verifies these addresses, routes,

@@ -102,12 +102,64 @@
 ;;; In-process policy object for the CNI installer.  create-map and the program
 ;;; loader are injected, so the create/reuse/load orchestration runs rootless.
 
-(test egress-guard-dns-redirect-constant-tracks-the-node-dns-address
-  ;; The guard's DNS redirect-to-lo clause hardcodes the node gateway/DNS
-  ;; address as a BPF constant (#xa9fe0101). If the Lisp address ever changes,
-  ;; this fails loudly so the program constant is updated in lockstep.
-  (is (string= "169.254.1.1" gr8s.foundation::+dns-pod-server-address+))
-  (is (= #xa9fe0101 (gr8s.controllers::parse-ipv4-integer gr8s.foundation::+dns-pod-server-address+))))
+(defun placeholder-left-p (forms)
+  (let ((found nil))
+    (labels ((walk (form)
+               (cond ((and (symbolp form) form (char= #\% (char (symbol-name form) 0))
+                           (search "NODE-" (symbol-name form)))
+                      (setf found t))
+                     ((consp form) (walk (car form)) (walk (cdr form))))))
+      (walk forms))
+    found))
+
+(test node-gateway-placeholders-take-the-configured-addresses
+  ;; The eBPF sources name the node gateway and egress proxy by placeholder; the
+  ;; compiler's input has this node's values, so a gr8s inside a gr8s Pod or VM can
+  ;; use another link-local pair (podster-5oix).
+  (is (string= "169.254.1.1" gr8s.foundation:*node-gateway-address*))
+  (is (string= "169.254.1.2" gr8s.foundation:*node-egress-proxy-address*))
+  (is (equal '(#xa9fe0101 #x0101fea9 #x0201fea9 #x35000201fea9)
+             (gr8s.foundation:node-address-forms
+              '(%node-gateway% %node-gateway-network-order% %node-proxy-network-order%
+                %node-proxy-dns-pair%))))
+  (dolist (forms (list gr8s.network::*egress-guard-program-forms*
+                       gr8s.network::*service-lb-program-forms*
+                       gr8s.controllers::*egress-steering-prog-forms*
+                       gr8s.controllers::*gateway-steering-prog-forms*))
+    (is (not (placeholder-left-p (gr8s.foundation:node-address-forms forms)))))
+  (let ((default (nth-value 1 (gr8s.network::compile-egress-guard)))
+        (default-lb (nth-value 1 (gr8s.network::compile-service-lb))))
+    (let ((gr8s.foundation:*node-gateway-address* gr8s.foundation:*node-gateway-address*)
+          (gr8s.foundation:*node-egress-proxy-address* gr8s.foundation:*node-egress-proxy-address*))
+      (gr8s.foundation:set-node-gateway "169.254.2.1")
+      (is (string= "169.254.2.2" gr8s.foundation:*node-egress-proxy-address*))
+      (is (equal '(#xa9fe0201 #x0102fea9 #x0202fea9 #x35000202fea9)
+                 (gr8s.foundation:node-address-forms
+                  '(%node-gateway% %node-gateway-network-order% %node-proxy-network-order%
+                    %node-proxy-dns-pair%))))
+      (is (not (equalp (getf (first default) :insns)
+                       (getf (first (nth-value 1 (gr8s.network::compile-egress-guard))) :insns))))
+      (is (not (equalp (mapcar (lambda (program) (getf program :insns)) default-lb)
+                       (mapcar (lambda (program) (getf program :insns))
+                               (nth-value 1 (gr8s.network::compile-service-lb)))))))
+    (is (equalp (getf (first default) :insns)
+                (getf (first (nth-value 1 (gr8s.network::compile-egress-guard))) :insns)))))
+
+(test node-gateway-is-a-link-local-pair-chosen-clear-of-the-hosts
+  (let ((gr8s.foundation:*node-gateway-address* gr8s.foundation:*node-gateway-address*)
+        (gr8s.foundation:*node-egress-proxy-address* gr8s.foundation:*node-egress-proxy-address*))
+    (dolist (bad '("10.0.0.1" "169.254.0.1" "169.254.255.1" "169.254.1.254" "169.254.1.0"
+                   "169.254.1" "fe80::1" "not-an-address"))
+      (signals error (gr8s.foundation:set-node-gateway bad)))
+    (gr8s.foundation:set-node-gateway "169.254.7.10")
+    (is (string= "169.254.7.10" gr8s.foundation:*node-gateway-address*))
+    (is (string= "169.254.7.11" gr8s.foundation:*node-egress-proxy-address*)))
+  (is (string= "169.254.1.1" (gr8s.foundation:choose-node-gateway '())))
+  (is (string= "169.254.1.1" (gr8s.foundation:choose-node-gateway '("10.77.77.1"))))
+  ;; A host that is itself a gr8s Pod or VM reaches out through 169.254.1.1.
+  (is (string= "169.254.2.1" (gr8s.foundation:choose-node-gateway '("169.254.1.1"))))
+  (is (string= "169.254.2.1" (gr8s.foundation:choose-node-gateway '("169.254.1.2"))))
+  (is (string= "169.254.3.1" (gr8s.foundation:choose-node-gateway '("169.254.1.1" "169.254.2.1")))))
 
 (test egress-policy-object-reuses-pinned-maps-and-creates-the-rest
   (let ((object (gr8s.network::compile-egress-policy-object "/ignored/path.o"))

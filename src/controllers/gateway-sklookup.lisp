@@ -30,9 +30,9 @@
         (:type :sk-lookup :section "sk_lookup" :license "GPL")
       ;; TCP only; steer to the listener registered for this destination port --
       ;; except on the egress proxy's address and the synthetic range, whose every
-      ;; port is the proxy's (169.254.1.2 and 198.18.0.0/15 in network order;
+      ;; port is the proxy's (169.254.1.2 by default, and 198.18.0.0/15;
       ;; podster-wv1w.2, podster-wv1w.8).
-      (when (and (= (ctx protocol) 6) (/= (ctx local-ip4) #x0201fea9)
+      (when (and (= (ctx protocol) 6) (/= (ctx local-ip4) %node-proxy-network-order%)
                  (/= (logand (ctx local-ip4) #xfeff) #x12c6))
         (let ((sk (map-lookup gw-listener-sock (ctx local-port))))
           (when (/= sk 0)
@@ -66,8 +66,8 @@
    attach the program to NETNS-PATH. Returns a GATEWAY-STEERING handle, or signals
    on failure (callers that treat steering as best-effort should wrap this)."
   (multiple-value-bind (map-specs prog-specs)
-      (whistler/loader::compile-bpf-forms *gateway-steering-map-forms*
-                                          *gateway-steering-prog-forms*)
+      (gr8s.network::compile-whistler-program *gateway-steering-map-forms*
+                                              *gateway-steering-prog-forms*)
     (let* ((maps (whistler/loader::session-create-maps map-specs))
            (progs (whistler/loader::session-load-progs prog-specs maps))
            (sockmap (cdr (first maps)))

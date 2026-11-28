@@ -394,10 +394,11 @@ its PORT is the bound port (the kernel's choice when PORT is 0)."
 (defparameter *egress-steering-prog-forms*
   '((whistler:defprog egress-sk-lookup
         (:type :sk-lookup :section "sk_lookup" :license "GPL")
-      ;; 169.254.1.2 in network order, whose port 53 is the egress DNS gate's own; and
+      ;; the egress proxy's address (169.254.1.2 by default), whose port 53 is the egress
+      ;; DNS gate's own; and
       ;; 198.18.0.0/15, the synthetic range, on every port.
       (when (and (= (ctx protocol) 6)
-                 (or (and (= (ctx local-ip4) #x0201fea9) (/= (ctx local-port) 53))
+                 (or (and (= (ctx local-ip4) %node-proxy-network-order%) (/= (ctx local-port) 53))
                      (= (logand (ctx local-ip4) #xfeff) #x12c6)))
         (let ((sk (map-lookup egress-listener-sock 0)))
           (when (/= sk 0)
@@ -411,7 +412,7 @@ its PORT is the bound port (the kernel's choice when PORT is 0)."
   "Load and attach the sk_lookup program handing every port on the proxy address to
 LISTENER-FD. Signals on failure."
   (multiple-value-bind (map-specs prog-specs)
-      (whistler/loader::compile-bpf-forms *egress-steering-map-forms* *egress-steering-prog-forms*)
+      (gr8s.network::compile-whistler-program *egress-steering-map-forms* *egress-steering-prog-forms*)
     (let* ((maps (whistler/loader::session-create-maps map-specs))
            (progs (whistler/loader::session-load-progs prog-specs maps))
            (sockmap (cdr (first maps)))
@@ -481,15 +482,15 @@ and REPORT, when given, sees it too."
                                           (if (stringp rule) rule (and rule (gr8s.network::cnp-rule-name rule)))
                                           program audit))))))
 
-(defun start-node-egress-proxy (decide patterns-for &key (address gr8s.network::+egress-proxy-address+) (port 15443)
+(defun start-node-egress-proxy (decide patterns-for &key (address gr8s.foundation:*node-egress-proxy-address*) (port 15443)
                                                        inject inspect bindings binaries mint report ask refused
-                                                       (upstreams (list (cons gr8s.network::+node-gateway-address+ 53))))
+                                                       (upstreams (list (cons gr8s.foundation:*node-gateway-address* 53))))
   "Start the node egress proxy on ADDRESS (put on the node gateway interface), steer every
 port there and on the synthetic range to it, and serve the egress DNS gate on its port 53.
 DECIDE is as EGRESS-PROXY documents; PATTERNS-FOR as START-EGRESS-DNS-GATE does. The gate
 and the proxy share one table of synthetic addresses, whose names are looked up at the
 node DNS server, UPSTREAMS. Returns (values proxy steering gate)."
-  (gr8s.network::ensure-node-gateway (list gr8s.network::+node-gateway-address+ address))
+  (gr8s.network::ensure-node-gateway (list gr8s.foundation:*node-gateway-address* address))
   (handler-case (gr8s.network::ensure-egress-synthetic-route)
     (error (condition)
       (format *error-output* "gr8s: synthetic egress addresses won't reach the proxy: ~A~%" condition)))
@@ -649,14 +650,14 @@ client, name and verdict within WINDOW seconds of the last report is folded into
   "The flow event for the Pod at PEER's DNS query for NAME, answered or refused by policy."
   (let ((flow (core-object "verdict" (if allowed "FORWARDED" "DROPPED")
                            "direction" "egress" "protocol" "UDP"
-                           "podAddress" peer "peerAddress" gr8s.network::+egress-proxy-address+ "peerPort" 53
+                           "podAddress" peer "peerAddress" gr8s.foundation:*node-egress-proxy-address* "peerPort" 53
                            "l7" (core-object "type" "dns" "query" name)
                            "peerName" name)))
     (unless allowed (setf (gethash "reason" flow) "POLICY"))
     flow))
 
 (defun start-egress-dns-gate (&key (address "127.0.0.1") (port 53) patterns-for names report
-                                   (upstreams (list (cons gr8s.network::+node-gateway-address+ 53)))
+                                   (upstreams (list (cons gr8s.foundation:*node-gateway-address* 53)))
                                    (timeout 2.0))
   "Serve DNS on ADDRESS:PORT over UDP and TCP. PATTERNS-FOR maps a client address to
 (values patterns synthetic-p ask-p): the domain patterns it may resolve, or :all, whether

@@ -1035,7 +1035,7 @@ strings, are the members it says can admit the session instead."))
                    :node-pod-cidrs (coerce (node-record-all-pod-cidrs node) 'list)
                    :service-translations
                    (gr8s.network::service-translation-identity-messages (node-grpc-server-store server))
-                   :dns-address +dns-pod-server-address+
+                   :dns-address *node-gateway-address*
                    :underlay-address (node-record-underlay-address node)
                    :overlay-backend (node-grpc-server-overlay-backend server)
                    :wireguard-listen-port

@@ -31,10 +31,10 @@
    A hit means the destination is served by this host and must reach it via lo."
   (let ((value (make-array 1 :element-type '(unsigned-byte 8) :initial-element 1))
         (addresses (if confined
-                       (list +egress-proxy-address+)
+                       (list *node-egress-proxy-address*)
                        (list (format nil "~{~A~^.~}" (coerce +dns-kubernetes-service-address+ 'list))
                              ;; The egress proxy and DNS gate (podster-wv1w.2).
-                             +egress-proxy-address+))))
+                             *node-egress-proxy-address*))))
     (when (and (not confined) node-address (plusp (length node-address)))
       (pushnew node-address addresses :test #'string=))
     (loop for address in addresses

@@ -2195,12 +2195,15 @@ needs no shell/coreutils/util-linux. Returns 0."
      (list :command :skill))
     ((string= "notices" (first arguments))
      (list :command :notices))
-    ((string= "serve" (first arguments))
-     (parse-serve-options (rest arguments)))
-    ((string= "agent" (first arguments))
-     (parse-agent-options (rest arguments)))
-    ((string= "net-agent" (first arguments))
-     (parse-net-agent-options (rest arguments)))
+    ((member (first arguments) '("serve" "agent" "net-agent") :test #'string=)
+     (multiple-value-bind (rest gateway) (take-node-gateway-option (rest arguments))
+       (let ((options (funcall (cdr (assoc (first arguments) '(("serve" . parse-serve-options)
+                                                                ("agent" . parse-agent-options)
+                                                                ("net-agent" . parse-net-agent-options))
+                                           :test #'string=))
+                               rest)))
+         (when gateway (setf (getf options :node-gateway) gateway))
+         options)))
     ((string= "cni-install" (first arguments))
      (parse-cni-install-options (rest arguments)))
     ((string= "join-token" (first arguments))
@@ -2504,7 +2507,7 @@ administrator's, or with :user that user's, who may do only what RBAC grants it.
              :socket-path (managed-containerd-socket-path manager)
              :log-root (getf options :containerd-log-root)
              :host-network nil
-             :dns-servers (list +dns-pod-server-address+)
+             :dns-servers (list *node-gateway-address*)
              :dns-searches +dns-pod-searches+
              :dns-options +dns-pod-options+
              :registry-credentials
@@ -2523,7 +2526,7 @@ administrator's, or with :user that user's, who may do only what RBAC grants it.
            :socket-path (getf options :containerd-socket)
            :log-root (getf options :containerd-log-root)
            :host-network nil
-           :dns-servers (list +dns-pod-server-address+)
+           :dns-servers (list *node-gateway-address*)
            :dns-searches +dns-pod-searches+
            :dns-options +dns-pod-options+
            :registry-credentials
@@ -4592,6 +4595,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--overlay-backend NAME" "vxlan or wireguard")
                         ("--pod-network-egress MODE" "agent (default) or direct: reach webhook, aggregated-API and proxied Pods and nodes through their agents, or by route")
                         ("--mtu N" "Pod interface MTU (default 1450; 1420 for wireguard)")
+                        ("--node-gateway IPV4" "Link-local node gateway; the next address is the egress proxy (default 169.254.1.1, or 169.254.2.1 when this host routes through that, as inside a gr8s Pod or VM)")
                         ("--runtime NAME" "containerd or fake")
                         ("--flow-events WHAT" "connections (default): report every Pod's new connections and drops; drops: drops and isolated Pods' connections only")
                         ("--pod-masquerade WHAT" "outside (default): Pod traffic leaving the cluster's Pod network takes the node's address; off: it keeps the Pod's, for a network that routes Pod CIDRs")
@@ -4612,6 +4616,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--token TOKEN" "Cluster join token") ("--ca-pin SHA256" "Cluster CA fingerprint")
                         ("--node-name NAME" "Node name") ("--state-directory DIR" "Folder holding node state")
                         ("--node-address IPV4" "Node address to advertise")
+                        ("--node-gateway IPV4" "Link-local node gateway, as the server's (default 169.254.1.1, or 169.254.2.1 inside a gr8s Pod or VM)")
                         ("--kubelet-port PORT" "Port of the kubelet's endpoints (default 10250; 0 turns them off)")
                         ("--wireguard-endpoint NAME=IPV4:PORT" "WireGuard endpoint; repeatable")
                         ("--runtime NAME" "containerd or fake")
@@ -4633,6 +4638,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--bpf-root DIR" "bpffs pin root (default /sys/fs/bpf/gr8s)")
                         ("--socket PATH" "CNI control socket (default /run/gr8s/cni.sock)")
                         ("--mtu N" "Pod interface MTU (default 1450)")
+                        ("--node-gateway IPV4" "Link-local node gateway, as the cluster's nodes'")
                         ("--overlay-backend NAME" "vxlan or wireguard (default vxlan)")
                         ("--wireguard-listen-port PORT" "Shared WireGuard UDP port (default 51820)")
                         ("--flow-port PORT" "Loopback port serving flow events to port-forwards (default 4246; 0: none)")
@@ -4856,6 +4862,44 @@ and refuses every public registry (podster-8ak). Returns the bundle named, or NI
         (funcall setenv "SSL_CERT_FILE" bundle 1)
         bundle))))
 
+(defun take-node-gateway-option (arguments)
+  "ARGUMENTS without --node-gateway ADDRESS, and the ADDRESS. The option is shared by
+serve, agent and net-agent, and applied before any of them starts."
+  (let ((position (position "--node-gateway" arguments :test #'string=)))
+    (if (null position)
+        (values arguments nil)
+        (let ((address (nth (1+ position) arguments)))
+          (unless address (error "--node-gateway requires a value"))
+          (values (append (subseq arguments 0 position) (nthcdr (+ 2 position) arguments))
+                  address)))))
+
+(defun host-default-gateways (&optional (path "/proc/net/route"))
+  "The IPv4 gateways of this host's default routes, from PATH."
+  (with-open-file (in path :if-does-not-exist nil)
+    (when in
+      (read-line in nil)
+      (loop for line = (read-line in nil) while line
+            for fields = (remove "" (uiop:split-string line :separator '(#\Tab #\Space))
+                                 :test #'string=)
+            for gateway = (and (>= (length fields) 3) (equal (second fields) "00000000")
+                               (ignore-errors (parse-integer (third fields) :radix 16)))
+            when (and gateway (plusp gateway))
+              collect (format nil "~{~D~^.~}" (loop for shift from 0 to 24 by 8
+                                                    collect (ldb (byte 8 shift) gateway)))))))
+
+(defun apply-node-gateway (address &key (taken (host-default-gateways)))
+  "Set the node gateway to ADDRESS, or else to the first link-local pair this host
+doesn't already route through: a gr8s inside a gr8s Pod or VM reaches out through
+the outer node's 169.254.1.1, so it takes 169.254.2.1 (podster-5oix)."
+  (if address
+      (set-node-gateway address)
+      (let ((chosen (choose-node-gateway taken)))
+        (unless chosen (error "No link-local node gateway is free of this host's routes; use --node-gateway"))
+        (set-node-gateway chosen)
+        (unless (string= chosen "169.254.1.1")
+          (format *error-output* "gr8s: this host routes through ~{~A~^, ~}, so the node gateway is ~A ~
+(set --node-gateway on every node of this cluster the same way)~%" taken chosen)))))
+
 (defun main-with-environment (arguments environment cni-entry)
   "The gr8s entry point, with its environment reader and CNI handler injected so
    tests can drive it. Writes the CNI plugin image when the first argument is the
@@ -4884,6 +4928,8 @@ and refuses every public registry (podster-8ak). Returns the bundle named, or NI
             (when (member (getf options :command) '(:serve :agent :net-agent))
               (setf gr8s.network::*report-every-connection*
                     (not (equal "drops" (getf options :flow-events)))))
+            (when (member (getf options :command) '(:serve :agent :net-agent))
+              (apply-node-gateway (getf options :node-gateway)))
             (when (member (getf options :command) '(:serve :agent))
               (setf gr8s.network::*masquerade-pod-egress*
                     (not (equal "off" (getf options :pod-masquerade)))))

@@ -118,13 +118,13 @@ other address outside gr8s-egress-exempt-v4 is refused with EPERM."
            ;; DNS to the node gateway goes to the egress DNS gate on the proxy
            ;; address, which answers only the names the Pod's policy allows. A UDP
            ;; reply is shown as the gateway's, as for a Service.
-           (when (and (= vport #x3500) (= vip #x0101fea9)) ; 169.254.1.1:53
+           (when (and (= vport #x3500) (= vip %node-gateway-network-order%)) ; the node gateway:53
              (when (= proto 17)
                (let ((socket (make-gr8s-lb-pair)))
                  (setf (gr8s-lb-pair-first socket) (get-socket-cookie (ctx-ptr))
-                       (gr8s-lb-pair-second socket) #x35000201fea9) ; 169.254.1.2:53
+                       (gr8s-lb-pair-second socket) %node-proxy-dns-pair%) ; the egress proxy:53
                  (setf (getmap gr8s-reverse-v4 socket) (logior vip (<< vport 32)))))
-             (setf (ctx user-ip4) #x0201fea9)
+             (setf (ctx user-ip4) %node-proxy-network-order%)
              (return 1))
            (when (= proto 6)
              (let ((exempt (make-gr8s-egress-lpm-key)))
@@ -138,7 +138,7 @@ other address outside gr8s-egress-exempt-v4 is refused with EPERM."
                      (return 1))
                    (set-retval #xffffffff)              ; -EPERM
                    (return 0))
-                 (setf (ctx user-ip4) #x0201fea9)     ; 169.254.1.2, network order
+                 (setf (ctx user-ip4) %node-proxy-network-order%) ; the egress proxy
                  (return 1))))))
        (when-let ((service u64 (map-lookup gr8s-service-v4 key)))
          (let ((count u32 (cast u32 (load u16 service 0))))
