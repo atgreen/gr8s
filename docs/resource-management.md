@@ -75,7 +75,11 @@ Bare `HugePages` is accepted when the Pod requests exactly one page size. Mounts
 survive container/agent restart and are unmounted on Pod cleanup. CRI hugepage
 limits are set for requested sizes and zero for unrequested supported sizes.
 Managed containerd explicitly enables its HugeTLB controller and refuses to
-silently ignore a missing controller. Hugepage resourceFieldRef values can also
+silently ignore a missing controller. On a kernel built without the hugetlb
+cgroup controller (no `hugetlb` in `/sys/fs/cgroup/cgroup.controllers`), nothing
+could enforce a reservation: the node advertises no hugepage capacity, so no Pod
+can reserve hugepages there, and managed containerd runs with its HugeTLB
+controller disabled so ordinary containers still start. Hugepage resourceFieldRef values can also
 be used in downward environment and volume references.
 
 ## PodResources v1

@@ -33,7 +33,9 @@
     (declare (ignore store))
     (let* ((root (merge-pathnames "hugepages/" directory))
            (file (merge-pathnames "hugepages-2048kB/nr_hugepages" root))
-           (gr8s.kubelet::*hugepage-sysfs-directory* root))
+           (gr8s.kubelet::*hugepage-sysfs-directory* root)
+           (gr8s.kubelet::*cgroup-controllers-file*
+             (write-cgroup-controllers directory "cpuset cpu io memory hugetlb pids")))
       (ensure-directories-exist file)
       (with-open-file (out file :direction :output :if-does-not-exist :create) (write-line "32" out))
       (is (equal "67108864" (gethash "hugepages-2Mi" (gr8s.kubelet::node-hugepage-capacity))))))
@@ -63,3 +65,19 @@
 
 (test cri-hugepage-units-cover-sub-mib-and-large-pools
   (is (equal "64KB" (gr8s.kubelet::cri-hugepage-size (* 64 1024)))))
+
+(test a-node-without-the-hugetlb-controller-offers-no-hugepages
+  ;; GitHub #648: a kernel built without CONFIG_CGROUP_HUGETLB still has pools.
+  (with-temporary-store (store directory)
+    (declare (ignore store))
+    (let* ((root (merge-pathnames "hugepages/" directory))
+           (file (merge-pathnames "hugepages-2048kB/nr_hugepages" root))
+           (gr8s.kubelet::*hugepage-sysfs-directory* root))
+      (ensure-directories-exist file)
+      (with-open-file (out file :direction :output :if-does-not-exist :create) (write-line "32" out))
+      (dolist (controllers '("cpuset cpu io memory pids rdma misc dmem" "cpuset hugetlbx"))
+        (let ((gr8s.kubelet::*cgroup-controllers-file* (write-cgroup-controllers directory controllers)))
+          (is-false (gr8s.kubelet::hugetlb-controller-present-p))
+          (is (zerop (hash-table-count (gr8s.kubelet::node-hugepage-capacity))))))
+      (let ((gr8s.kubelet::*cgroup-controllers-file* (merge-pathnames "missing" directory)))
+        (is-false (gr8s.kubelet::hugetlb-controller-present-p))))))
