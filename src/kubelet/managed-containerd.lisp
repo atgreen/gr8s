@@ -515,7 +515,8 @@ Pods are gone or it restarts; dead state, as after a reboot, is removed first. R
   "Render MANAGER's containerd config.toml as a string (schema version 4):
    root/state/temp under the state directory, the CRI image and runtime plugins
    (with the runtime-handler block), the CNI plugin dirs, and the gRPC and ttrpc
-   control socket addresses."
+   control socket addresses. The HugeTLB controller stays strict where the host
+   has one; without it containerd would refuse every container, so it is off."
   (let ((root (managed-containerd-directory manager "containerd/root"))
         (state (managed-containerd-directory manager "containerd/run"))
         (temporary (managed-containerd-directory manager "containerd/tmp"))
@@ -529,7 +530,7 @@ Pods are gone or it restarts; dead state, as after a reboot, is removed first. R
      "version = 4~%root = '~A'~%state = '~A'~%temp = '~A'~%~
 [plugins]~%~:[~;  [plugins.'io.containerd.metadata.v1.bolt']~%    no_sync = true~%~]  [plugins.'io.containerd.cri.v1.images']~%    snapshotter = '~A'~%~
     [plugins.'io.containerd.cri.v1.images'.registry]~%      config_path = '~A'~%~
-  [plugins.'io.containerd.cri.v1.runtime']~%    disable_apparmor = true~%    disable_hugetlb_controller = false~%    tolerate_missing_hugetlb_controller = false~%    restrict_oom_score_adj = true~%    netns_mounts_under_state_dir = true~%~
+  [plugins.'io.containerd.cri.v1.runtime']~%    disable_apparmor = true~%    disable_hugetlb_controller = ~:[true~;false~]~%    tolerate_missing_hugetlb_controller = false~%    restrict_oom_score_adj = true~%    netns_mounts_under_state_dir = true~%~
     [plugins.'io.containerd.cri.v1.runtime'.containerd]~%      default_runtime_name = 'runc'~%~A~
     [plugins.'io.containerd.cri.v1.runtime'.cni]~%      bin_dirs = ~A~%      conf_dir = '~A'~%      use_internal_loopback = true~%~
   [plugins.'io.containerd.nri.v1.nri']~%    disable = true~%~
@@ -539,6 +540,7 @@ Pods are gone or it restarts; dead state, as after a reboot, is removed first. R
   [plugins.'io.containerd.server.v1.grpc']~%    address = '~A'~%~
   [plugins.'io.containerd.server.v1.ttrpc']~%    address = '~A.ttrpc'~%"
      root state temporary (managed-containerd-metadata-no-sync manager) snapshotter registry-config
+     (hugetlb-controller-present-p)
      runtimes
      (toml-string-list (managed-containerd-cni-bin-directory-list manager))
      cni-config (managed-containerd-shim-socket-directory manager)

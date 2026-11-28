@@ -345,10 +345,24 @@ MEMORY-CAPACITY. Clamped to [-996, 999] as upstream does."
 
 (defparameter *hugepage-sysfs-directory* #P"/sys/kernel/mm/hugepages/")
 
+(defparameter *cgroup-controllers-file* #P"/sys/fs/cgroup/cgroup.controllers")
+
+(defun hugetlb-controller-present-p ()
+  "True when the cgroup root lists the hugetlb controller, the same file managed
+containerd reads before it accepts any container."
+  (let ((controllers (ignore-errors (uiop:read-file-string *cgroup-controllers-file*))))
+    (and controllers
+         (member "hugetlb" (uiop:split-string controllers :separator '(#\Space #\Tab #\Newline))
+                 :test #'string=)
+         t)))
+
 (defun node-hugepage-capacity ()
-  "Measure configured HugeTLB pools, including zero-capacity supported sizes."
+  "Measure configured HugeTLB pools, including zero-capacity supported sizes.
+Without the hugetlb controller nothing could enforce a reservation, so the node
+offers no hugepages at all."
   (let ((capacity (core-object)))
-    (dolist (directory (ignore-errors (uiop:subdirectories *hugepage-sysfs-directory*)))
+    (dolist (directory (and (hugetlb-controller-present-p)
+                            (ignore-errors (uiop:subdirectories *hugepage-sysfs-directory*))))
       (let* ((component (car (last (pathname-directory directory))))
              (match (cl-ppcre:scan-to-strings "^hugepages-([0-9]+)kB$" component)))
         (when match

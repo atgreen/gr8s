@@ -2,6 +2,13 @@
 
 (in-suite gr8s)
 
+(defun write-cgroup-controllers (directory controllers)
+  "Write a fake cgroup.controllers listing CONTROLLERS under DIRECTORY and return its path."
+  (let ((file (merge-pathnames "cgroup.controllers" directory)))
+    (with-open-file (out file :direction :output :if-exists :supersede :if-does-not-exist :create)
+      (write-line controllers out))
+    file))
+
 (test containerd-platform-follows-the-host-machine-type
   (is (string= "linux/amd64"
                (gr8s.kubelet::containerd-platform-for-machine "x86_64")))
@@ -135,7 +142,6 @@
     (is (search "BinaryName = '/opt/gr8s/bin/runc'" config))
     (is (search "Root = '/var/lib/gr8s/containerd/run/runc'" config))
     (is (search "restrict_oom_score_adj = true" config))
-    (is (search "disable_hugetlb_controller = false" config))
     (is (search "tolerate_missing_hugetlb_controller = false" config))
     (is (search "bin_dirs = [\"/opt/gr8s/bin/cni/\"]" config))
     (is (search "conf_dir = '/var/lib/gr8s/containerd/cni/net.d'" config))
@@ -721,3 +727,24 @@
     (is-true (gr8s.kubelet::mounts-under-p
               #p"/var/lib/gr8s/agent/containerd/run/"
               :mount-info (format nil "1 2 0:1 / /var/lib/gr8s/agent/containerd/run/netns/cni-1 rw - nsfs nsfs rw~%")))))
+
+(test managed-containerd-disables-hugetlb-only-where-the-host-lacks-it
+  (with-temporary-store (store directory)
+    (declare (ignore store))
+    (flet ((config (controllers)
+             (let ((gr8s.kubelet::*cgroup-controllers-file*
+                     (write-cgroup-controllers directory controllers)))
+               (gr8s.kubelet::managed-containerd-config-text
+                (gr8s.kubelet::make-managed-containerd
+                 :state-directory "/var/lib/gr8s/" :executable "/opt/gr8s/bin/containerd"
+                 :oci-runtime "/opt/gr8s/bin/runc" :cni-bin-directory "/opt/gr8s/bin/cni/"
+                 :platform "linux/arm64")))))
+      (let ((strict (config "cpuset cpu io memory hugetlb pids")))
+        (is (search "disable_hugetlb_controller = false" strict))
+        (is (search "tolerate_missing_hugetlb_controller = false" strict)))
+      (let ((missing (config "cpuset cpu io memory pids rdma misc dmem")))
+        (is (search "disable_hugetlb_controller = true" missing))
+        (is (search "tolerate_missing_hugetlb_controller = false" missing))
+        ;; The directive must not shift the arguments after it.
+        (is (search "default_runtime_name = 'runc'" missing))
+        (is (search "platform = 'linux/arm64'" missing))))))
