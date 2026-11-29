@@ -194,6 +194,26 @@ first connection can come sooner."
               return current
             do (sleep 0.1))))
 
+(defun node-runtime-cluster-upstream (node-runtime peer host)
+  "For the gr8 run's sandbox at PEER reaching +GR8-RUN-API-HOST+ (podster-1prn): (values
+the API server's name and the cluster CA's certificates) to verify the in-cluster API
+by, from the run's credential Secret; else NIL, and the system's roots verify HOST."
+  (when (equal (string-downcase host) gr8s.network::+gr8-run-api-host+)
+    (let* ((ip-map (first (node-runtime-egress-view node-runtime)))
+           (pod (and ip-map (gethash peer ip-map)))
+           ;; Qualified, as the injector's is (podster-sxfe): unqualified it signalled
+           ;; UNDEFINED-FUNCTION, which IGNORE-ERRORS made "no Secret".
+           (secret (and pod (ignore-errors
+                             (gr8s.resources::get-core-resource
+                              (node-runtime-store node-runtime) "secrets"
+                              (gr8s.network::np-pod-namespace pod)
+                              (concatenate 'string (gr8s.network::np-pod-name pod) "-cluster")))))
+           (pem (and secret (ignore-errors (gr8s.network::secret-credential secret "ca.crt"))))
+           (certificates (and (stringp pem) (plusp (length pem))
+                              (ignore-errors (gr8s.kube-client::parse-pem-certificates pem)))))
+      (when certificates
+        (values gr8s.network::+gr8-run-api-server-name+ certificates)))))
+
 (defun node-runtime-binary-verdict (node-runtime peer peer-port host)
   "Whether the program in the Pod at PEER that opened the connection from PEER-PORT may
 reach HOST (podster-wv1w.13). Returns (values allowed-p reason executables enforcement)
@@ -1562,6 +1582,12 @@ the node from starting."
                ;; Which program in a gr8 sandbox may reach a host (podster-wv1w.13).
                :binaries (lambda (peer peer-port host)
                            (node-runtime-binary-verdict node-runtime peer peer-port host))
+               ;; A gr8 run reaches the API server by a name of its own (podster-1prn).
+               :upstream-trust (lambda (peer host) (node-runtime-cluster-upstream node-runtime peer host))
+               :fixed-names (let ((names (make-hash-table :test #'equal)))
+                              (setf (gethash gr8s.network::+gr8-run-api-host+ names)
+                                    gr8s.network::+gr8-run-api-address+)
+                              names)
                ;; The hosts a refused stand-in's credentials are for (podster-wv1w.12).
                :bindings (lambda (peer)
                            (destructuring-bind (&optional ip-map specs cluster-policies profiles &rest more)
@@ -2270,10 +2296,13 @@ A no-op unless the agent is managed with a store and known endpoints."
         ;; host-local destinations (the API server 10.96.0.1, this node's own IP)
         ;; so the egress guard redirects that traffic to lo, past the host
         ;; firewall's INPUT reject. Independent and fail-soft, like the table above.
-        ;; A gr8 sandbox's table holds the egress proxy alone (podster-1mzb).
+        ;; A gr8 sandbox's table holds the egress proxy alone (podster-1mzb), as does
+        ;; that of a Pod in a gr8 run's namespace (podster-1prn).
         (when native-p
           (let ((pods (or (ignore-errors (gr8s.network::pod-ip-identity-map store))
-                          (make-hash-table :test #'equal))))
+                          (make-hash-table :test #'equal)))
+                (namespace-labels (or (ignore-errors (gr8s.network::network-policy-namespace-labels store))
+                                      (make-hash-table :test #'equal))))
             (converge-node-host-redirect
              (mapcar #'first endpoints)
              (ignore-errors (containerd-node-address (node-runtime-runtime node-runtime)))
@@ -2282,7 +2311,8 @@ A no-op unless the agent is managed with a store and known endpoints."
              :confined-p (lambda (sandbox)
                            (let* ((address (third (find sandbox endpoints :key #'first :test #'equal)))
                                   (pod (and address (gethash address pods))))
-                             (and pod (gr8s.network::gr8-sandbox-pod-p pod)))))))
+                             (and pod (or (gr8s.network::gr8-sandbox-pod-p pod)
+                                          (gr8s.network::gr8-run-namespace-pod-p pod namespace-labels))))))))
         ;; NetworkPolicy, both directions (origin/main). Spec resolution can throw
         ;; on an unsupported policy, so it stays after the delivery tables above,
         ;; which must populate regardless.

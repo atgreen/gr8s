@@ -322,6 +322,23 @@ policies don't allow is denied (podster-1mzb)."
   (let ((labels (np-pod-labels pod)))
     (and (hash-table-p labels) (nth-value 1 (gethash +gr8-sandbox-label+ labels)) t)))
 
+(defparameter +gr8-run-api-host+ "kubernetes.gr8s.internal"
+  "The name a gr8 run's sandbox reaches the API server by (podster-1prn): its node's
+egress proxy relays it to the in-cluster API, injecting the run's token.")
+
+(defparameter +gr8-run-api-address+ "10.96.0.1"
+  "Where the egress proxy sends +GR8-RUN-API-HOST+: the in-cluster API Service.")
+
+(defparameter +gr8-run-api-server-name+ "kubernetes.default.svc"
+  "The name the API server's certificate is verified as, behind +GR8-RUN-API-HOST+.")
+
+(defun gr8-run-namespace-pod-p (pod namespace-labels)
+  "Whether POD is in a gr8 run's own namespace (podster-1prn), one NAMESPACE-LABELS
+shows labelled gr8s.io/gr8-run: confined as the run's sandbox is, it reaches the node
+and the API server only through policy, never the host redirect."
+  (let ((labels (gethash (np-pod-namespace pod) namespace-labels)))
+    (and (hash-table-p labels) (gethash "gr8s.io/gr8-run" labels) t)))
+
 (defun gr8-sandbox-profile (pod sandbox-profiles namespace-labels)
   "The SandboxProfile (an object) for gr8 sandbox POD's command: among SANDBOX-PROFILES
 whose spec.commands names it and whose spec.namespaceSelector, if any, matches its

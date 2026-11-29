@@ -47,6 +47,35 @@
                                   (uiop:split-string (or (%gr8-field annotations +gr8-owner-gids-annotation+) "")
                                                      :separator ",")))))))
 
+(defun default-gr8-run-pod (store namespace pod)
+  "In a gr8 run's own namespace (podster-1prn), fill in what POD (a Pod object, changed
+in place) leaves unset so that it runs as the namespace's owner under Pod Security
+restricted: runAsNonRoot, the owner's UID and first group, seccomp RuntimeDefault, and
+in each container no privilege escalation and no capabilities. An agent's plain kubectl
+run then just runs; what a Pod does set is checked as ever."
+  (let ((object (ignore-errors (get-core-resource store "namespaces" nil namespace)))
+        (spec (and (hash-table-p pod) (gethash "spec" pod))))
+    (when (and object (hash-table-p spec)
+               (%gr8-field object "metadata" "annotations" "gr8s.io/gr8-run-uid"))
+      (multiple-value-bind (uid gids) (gr8-namespace-owner object)
+        (when uid
+          (flet ((default (table key value)
+                   (multiple-value-bind (current present) (gethash key table)
+                     (declare (ignore current))
+                     (unless present (setf (gethash key table) value)))))
+            (let ((security (or (gethash "securityContext" spec) (setf (gethash "securityContext" spec) (core-object)))))
+              (default security "runAsNonRoot" t)
+              (default security "runAsUser" uid)
+              (when gids (default security "runAsGroup" (first gids)))
+              (default security "seccompProfile" (core-object "type" "RuntimeDefault")))
+            (loop for container across (concatenate 'vector (gethash "initContainers" spec #())
+                                                    (gethash "containers" spec #()))
+                  when (hash-table-p container)
+                    do (let ((security (or (gethash "securityContext" container)
+                                           (setf (gethash "securityContext" container) (core-object)))))
+                         (default security "allowPrivilegeEscalation" nil)
+                         (default security "capabilities" (core-object "drop" (vector "ALL")))))))))))
+
 (defun %gr8-true-p (value) (eq value t))
 
 (defun gr8-pod-violations (pod uid gids)
