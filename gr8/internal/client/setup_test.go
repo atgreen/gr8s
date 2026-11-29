@@ -34,6 +34,8 @@ var gr8Calls = func() []APICall {
 	}
 	add("", "pods", true, "create", "get", "delete", "patch")
 	add("", "pods/exec", true, "create", "get")
+	// --publish: the sandbox's dev server on this host's loopback.
+	add("", "pods/portforward", true, "create", "get")
 	add("", "secrets", true, "create", "get", "update", "patch", "delete")
 	add("agents.kruise.io", "securityprofiles", true, "create", "get", "update", "patch", "delete")
 	// What the node refused the run, told at its end.

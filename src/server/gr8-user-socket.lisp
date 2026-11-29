@@ -73,7 +73,7 @@ ClusterNetworkPolicies gr8 makes for a run, which podster-tcr8 holds to NAMESPAC
        (list "roles" namespace
              (core-object "apiVersion" "rbac.authorization.k8s.io/v1" "kind" "Role" "metadata" (meta namespace)
                           "rules" (vector (rule #("") #("pods" "secrets") verbs)
-                                          (rule #("") #("pods/exec") #("get" "create"))
+                                          (rule #("") #("pods/exec" "pods/portforward") #("get" "create"))
                                           (rule #("agents.kruise.io") #("securityprofiles") verbs)
                                           ;; The node's verdicts on their own runs: what was refused.
                                           (rule #("gr8s.io") #("flows") #("get" "list" "watch")))))

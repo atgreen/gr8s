@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 
-
 	"github.com/atgreen/gr8s/gr8/internal/client"
 	"github.com/atgreen/gr8s/gr8/internal/sandbox"
 )
@@ -45,7 +44,7 @@ func main() {
 
 func run() int {
 	var options client.Options
-	var readOnly, readWrite, env, allow stringList
+	var readOnly, readWrite, env, allow, publishes stringList
 	var login, logout string
 	var logins, setup, sessions bool
 	var attach string
@@ -79,6 +78,7 @@ func run() int {
 	flags.Var(&readOnly, "ro", "also allow reading `PATH` (repeatable)")
 	flags.Var(&readWrite, "rw", "also allow writing `PATH` (repeatable)")
 	flags.Var(&allow, "allow", "also allow reaching `HOSTNAME` (repeatable; *.example.com for subdomains)")
+	flags.Var(&publishes, "publish", "serve the sandbox's `PORT`, or HOST:SANDBOX, on this machine's 127.0.0.1 (repeatable)")
 	flags.Var(&env, "env", "also pass environment variable `NAME` (repeatable)")
 	_ = flags.Parse(os.Args[1:])
 	// With no kubeconfig at all, set this machine up rather than fail: installing gr8
@@ -147,6 +147,14 @@ func run() int {
 		return 2
 	}
 	options.ReadOnly, options.ReadWrite, options.Env, options.Allow = readOnly, readWrite, env, allow
+	for _, spec := range publishes {
+		published, err := client.ParsePublish(spec)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gr8: %v\n", err)
+			return 2
+		}
+		options.Publish = append(options.Publish, published)
+	}
 	options.Command = flags.Args()
 
 	status, err := client.Run(options)

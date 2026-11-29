@@ -40,13 +40,14 @@ type Options struct {
 	ReadOnly   []string
 	ReadWrite  []string
 	Env        []string
-	Allow      []string // hostnames this run alone may reach
-	NoDisplay  bool     // withhold the Wayland display
-	NoAudio    bool     // withhold the audio sockets
-	NoGPU      bool     // withhold the GPU render nodes
-	Policy     string   // --policy: a policy file, or a name in ~/.config/gr8/policies
-	CPU        string   // the command's CPU, request and limit; default SandboxResources
-	Memory     string   // the command's memory, request and limit
+	Allow      []string    // hostnames this run alone may reach
+	Publish    []Published // sandbox ports served on this host's loopback
+	NoDisplay  bool        // withhold the Wayland display
+	NoAudio    bool        // withhold the audio sockets
+	NoGPU      bool        // withhold the GPU render nodes
+	Policy     string      // --policy: a policy file, or a name in ~/.config/gr8/policies
+	CPU        string      // the command's CPU, request and limit; default SandboxResources
+	Memory     string      // the command's memory, request and limit
 	Command    []string
 	// Placeholders are NAME=VALUE stand-ins the profile sets, such as an API key the
 	// node egress proxy overwrites with the real one.
@@ -209,6 +210,11 @@ func Run(options Options) (int, error) {
 	if err := waitRunning(ctx, clientset, pod); err != nil {
 		return 0, err
 	}
+	stopPublishing, err := publish(ctx, config, clientset, pod, options.Publish)
+	if err != nil {
+		return 0, err
+	}
+	cleanup(stopPublishing)
 	// What policy refuses the run is asked about as it happens, at a terminal, and told
 	// at its end, with an offer to allow it.
 	var gate *terminalGate

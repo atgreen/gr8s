@@ -37,6 +37,18 @@
   },
   {
     "group": "",
+    "resource": "pods/portforward",
+    "verb": "create",
+    "namespaced": true
+  },
+  {
+    "group": "",
+    "resource": "pods/portforward",
+    "verb": "get",
+    "namespaced": true
+  },
+  {
+    "group": "",
     "resource": "secrets",
     "verb": "create",
     "namespaced": true
