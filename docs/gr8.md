@@ -205,7 +205,17 @@ the host:
   `~/sdk` and Nix's profile links. Credentials kept beside them aren't among them
   (`~/.cargo/credentials.toml`, `~/.npmrc`, `~/.pypirc`, uv's), nor are caches: a
   tool fills a fresh cache in the private home. A granted file the command saves
-  is copied back when it exits. A command installed in your home, such as Claude Code's installer puts
+  is copied back when it exits. Anything else it saves there, such as a tool's
+  settings, goes when it exits, so gr8 says what went and how to keep it:
+
+  ```console
+  gr8: gh saved files in its private home, which went with it:
+  gr8:   ~/.config/gh (2 files)
+  gr8: to keep one next time, make it and grant it: mkdir -p ~/.config/gh; gr8 --rw ~/.config/gh gh
+  ```
+
+  Caches it can fetch again (`~/.cache`, `~/.npm`, `~/.cargo/registry` and the
+  like) aren't reported. A command installed in your home, such as Claude Code's installer puts
   at `~/.local/bin/claude`, is found: gr8 grants it, read-only, the directory it
   is in and the one its link points to. Started in `$HOME` itself, or in a
   directory holding it, the command gets no private home, since it may write

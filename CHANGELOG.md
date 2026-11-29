@@ -168,6 +168,9 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- A `gr8` run says what the command saved in its private home and lost when it
+  exited, such as a tool's settings, and how to keep it with `--rw`; caches aren't
+  reported (podster-gvz8).
 - `gr8 --publish PORT` (or `HOST:SANDBOX`) serves a dev server the command runs on
   this machine's `127.0.0.1` for the run; gr8 users' grant now includes
   `pods/portforward` (podster-rm2z).
