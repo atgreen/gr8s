@@ -396,9 +396,52 @@ with external IPs: these take an externalTrafficPolicy."
         (and prefix (service-legacy-ip-p address)
              (<= prefix (if (find #\: address) 128 32)))))))
 
-(defun validate-service-addresses (spec existing)
+(defun service-external-ip-conflict (store spec address)
+  "Why ADDRESS may not be an externalIP of a Service with SPEC in STORE, or NIL: it is a
+Service's ClusterIP, or a kubernetes API endpoint on a port SPEC also exposes. Either would
+redirect other Pods' traffic for that Service or the API server (podster-g4nm.20)."
+  (let ((octets (gr8s.resources::certificate-ip-address-octets address))
+        (resources (pod-store-resources store)))
+    (flet ((same-p (other) (and (stringp other)
+                                (equalp octets (gr8s.resources::certificate-ip-address-octets other)))))
+      (or (loop for object being the hash-values of resources
+                for metadata = (gethash "metadata" object)
+                thereis (and (equal "Service" (gethash "kind" object))
+                             (find-if #'same-p (json-array (gethash "clusterIPs" (gethash "spec" object) #())))
+                             (format nil "is the ClusterIP of Service ~A/~A"
+                                     (gethash "namespace" metadata) (gethash "name" metadata))))
+          (let ((endpoints (gethash (core-resource-key "endpoints" "default" "kubernetes") resources))
+                (ports (loop for port across (json-array (gethash "ports" spec #()))
+                             when (hash-table-p port) collect (gethash "port" port))))
+            (loop for subset across (json-array (and endpoints (gethash "subsets" endpoints #())))
+                  thereis (and (hash-table-p subset)
+                               (some (lambda (entry) (and (hash-table-p entry) (same-p (gethash "ip" entry))))
+                                     (json-array (gethash "addresses" subset #())))
+                               (some (lambda (entry)
+                                       (and (hash-table-p entry) (member (gethash "port" entry) ports)))
+                                     (json-array (gethash "ports" subset #())))
+                               "is a kubernetes API server endpoint on a port this Service exposes")))))))
+
+(defun confirm-service-external-ips-authorized (store namespace name)
+  "Refuse a new spec.externalIPs entry unless the request is internal (no authenticated
+identity) or its identity may create the pseudo-subresource services/externalips in
+NAMESPACE. An externalIP captures every Pod's traffic to that address (CVE-2020-8554), so
+it is an administrator's grant, as upstream's DenyServiceExternalIPs makes it; cluster-admin
+and rules over resources \"*\" hold it (podster-g4nm.20)."
+  (let ((identity gr8s.resources::*authenticated-api-identity*))
+    (when (and store identity
+               (not (gr8s.resources::service-account-authorized-p
+                     store identity "create" "" "services/externalips" name namespace)))
+      (core-resource-error
+       403 "Forbidden"
+       "User ~A may not set spec.externalIPs on Service ~A/~A (needs 'create' on services/externalips)"
+       (gr8s.resources::api-identity-username identity) namespace name))))
+
+(defun validate-service-addresses (spec existing &key store namespace name)
   "Check externalIPs, loadBalancerIP and loadBalancerSourceRanges as upstream validation does.
-Values already stored are accepted again unchanged, like upstream's legacy-field rule."
+Values already stored are accepted again unchanged, like upstream's legacy-field rule. A new
+externalIP also needs the caller's services/externalips grant and must not take over a
+ClusterIP or an API server endpoint."
   (let ((old-spec (and existing (gethash "spec" existing))))
     (let ((addresses (require-string-vector (optional-vector spec "externalIPs" "Service.spec") "Service.spec.externalIPs"))
           (old (and old-spec (gethash "externalIPs" old-spec))))
@@ -407,7 +450,10 @@ Values already stored are accepted again unchanged, like upstream's legacy-field
               do (unless (service-legacy-ip-p address)
                    (invalid-pod "spec.externalIPs: Invalid value: ~S: must be a valid IP address" address))
                  (let ((reason (service-ip-special-reason address)))
-                   (when reason (invalid-pod "spec.externalIPs: Invalid value: ~S: ~A" address reason))))
+                   (when reason (invalid-pod "spec.externalIPs: Invalid value: ~S: ~A" address reason)))
+                 (confirm-service-external-ips-authorized store namespace name)
+                 (let ((conflict (and store (service-external-ip-conflict store spec address))))
+                   (when conflict (invalid-pod "spec.externalIPs: Invalid value: ~S: ~A" address conflict))))
       (if (plusp (length addresses))
           (setf (gethash "externalIPs" spec) addresses)
           (remhash "externalIPs" spec)))
@@ -652,9 +698,11 @@ Turning affinity off clears the timeout a client read back with the Service."
       (invalid-pod "Service type must be ClusterIP, NodePort, LoadBalancer or ExternalName"))
     (normalize-service-affinity spec (and store (gethash (core-resource-key "services" namespace (gethash "name" metadata))
                                                          (pod-store-resources store))))
-    ;; DenyServiceExternalIPs is off by default upstream, so external IPs are admitted.
+    ;; New external IPs need a services/externalips grant: a default-safe stand-in for
+    ;; upstream's DenyServiceExternalIPs (podster-g4nm.20).
     (validate-service-addresses spec (and store (gethash (core-resource-key "services" namespace (gethash "name" metadata))
-                                                         (pod-store-resources store))))
+                                                         (pod-store-resources store)))
+                                :store store :namespace namespace :name (gethash "name" metadata))
     (when (and (nth-value 1 (gethash "publishNotReadyAddresses" spec))
                (not (member (gethash "publishNotReadyAddresses" spec) '(t nil))))
       (invalid-pod "publishNotReadyAddresses must be boolean"))

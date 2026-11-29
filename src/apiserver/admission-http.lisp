@@ -353,6 +353,17 @@ Returns the attributes as a second value for the validating step."
       (admission-emit-warnings attributes))
   pod)
 
+(defun admit-pod-subresource-result (store subresource pod &key dry-run)
+  "Run Pod Security and gr8 tenancy admission over POD as a write of SUBRESOURCE leaves it.
+A subresource that can change what a Pod runs, pods/ephemeralcontainers, must meet the
+same rules as a write of the Pod itself (podster-g4nm.7)."
+  (let ((attributes (admission-attributes-for store "UPDATE" "pods" (pod-namespace pod) (pod-name pod)
+                                              :subresource subresource :dry-run dry-run)))
+    (admit-pod-security store attributes (copy-core-object (pod-to-object pod)))
+    (gr8s.resources::admit-gr8-namespace-pod store (pod-namespace pod) (pod-to-object pod))
+    (admission-emit-warnings attributes))
+  pod)
+
 (defun admit-pod-delete (store namespace name options)
   "Offer a Pod deletion to the webhooks."
   (let ((attributes (admission-attributes-for store "DELETE" "pods" namespace name

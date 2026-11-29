@@ -452,22 +452,33 @@
 ;;; DNS names for peers outside the cluster (podster-5hv.8)
 
 (defun dns-names-test-response (question &rest answers)
-  "An encoded DNS response to QUESTION (a name) whose answers are (name address) lists."
+  "An encoded DNS response to QUESTION (a name) whose answers are (name address) lists,
+or (name :cname target) for a CNAME."
   (0conf:encode-message
    (0conf:make-dns-message
     :flags 0conf:+flag-response+
     :questions (list (0conf:make-question :name question :qtype 0conf:+type-a+))
-    :answers (loop for (name address) in answers
-                   collect (if (find #\: address)
-                               (make-instance '0conf:aaaa-record :name name :address (0conf:parse-ipv6 address) :ttl 60)
-                               (make-instance '0conf:a-record :name name :address (0conf:parse-ipv4 address) :ttl 60))))))
+    :answers (loop for (name address target) in answers
+                   collect (cond ((eq address :cname)
+                                  (make-instance '0conf:unknown-record
+                                                 :name name :rtype 0conf:+type-cname+ :ttl 60
+                                                 :rdata (coerce (append (loop for label in (cl-ppcre:split "\\." target)
+                                                                              append (cons (length label)
+                                                                                           (map 'list #'char-code label)))
+                                                                        '(0))
+                                                                '(simple-array (unsigned-byte 8) (*)))))
+                                 ((find #\: address)
+                                  (make-instance '0conf:aaaa-record :name name :address (0conf:parse-ipv6 address) :ttl 60))
+                                 (t
+                                  (make-instance '0conf:a-record :name name :address (0conf:parse-ipv4 address) :ttl 60)))))))
 
 (test dns-answers-name-the-addresses-they-give
   (let ((gr8s.network::*dns-names* (make-hash-table :test #'equal))
         (gr8s.network::*dns-names-lock* (bt:make-lock)))
     ;; The name the Pod asked for, not the CDN name at the end of the CNAME chain.
     (gr8s.network::note-dns-response
-     (dns-names-test-response "Secure.Gravatar.com." '("gravatar.wp.example." "192.0.73.2")
+     (dns-names-test-response "Secure.Gravatar.com." '("secure.gravatar.com." :cname "gravatar.wp.example")
+                              '("gravatar.wp.example." "192.0.73.2")
                               '("gravatar.wp.example." "2001:db8::2"))
      1000)
     (is (equal "secure.gravatar.com" (gr8s.network::dns-name-for-address "192.0.73.2" 1001)))

@@ -71,6 +71,14 @@ func (s *Server) Deliver(ctx context.Context, env *nodev1.RaftEnvelope) (*nodev1
 	} else {
 		return nil, status.Errorf(codes.InvalidArgument, "undecodable Raft payload: %v", err)
 	}
+	// A certificate from the cluster CA is not membership: only a member of the
+	// adopted configuration, or before there is one a peer the Join response
+	// named, may move this witness's term or log (podster-g4nm.14).
+	if member, known := s.follower.IsMember(peerCN); !member {
+		if _, configured := s.sender.Address(peerCN); known || !configured {
+			return nil, status.Errorf(codes.PermissionDenied, "%q is not a member of this cluster", peerCN)
+		}
+	}
 	if debugEnabled {
 		if m, err := lispwire.DecodePayload(payload); err == nil {
 			t, _ := m.Int("TERM")

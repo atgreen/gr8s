@@ -9,8 +9,10 @@
 # NOT run the privileged dataplane tests: loading eBPF, attaching cgroups,
 # creating veths and running containers needs real root and a real kernel,
 # which GitHub-hosted runners do not provide (see AGENTS.md, "Testing eBPF and
-# the native runtime as root"). Those run in the `privileged` job below, which
-# is opt-in and expects a self-hosted root-capable runner.
+# the native runtime as root"). Those run in privileged.yml, a separate
+# workflow that is only dispatched by hand on main, so this workflow -- the one
+# a pull request runs, and may edit -- has no job on the self-hosted root
+# runner (podster-g4nm.24).
 
 name: CI
 
@@ -21,8 +23,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Manual trigger, used to launch the opt-in `privileged` job on a
-  # self-hosted root runner.
+  # Manual trigger, to re-run the hosted jobs.
   workflow_dispatch:
 
 permissions:
@@ -164,20 +165,3 @@ jobs:
           test ! -e /usr/bin/gr8s-killall.sh
           test ! -e /etc/gr8s/server.env
           test ! -e /usr/lib/systemd/system/gr8s-server.service
-
-  privileged:
-    name: privileged dataplane (self-hosted, opt-in)
-    # Hosted runners cannot load BPF/cgroups/veths. Trigger this by hand
-    # (Actions tab -> CI -> Run workflow) on a root-capable self-hosted runner
-    # labelled `gr8s-root`. It is never part of the PR gate.
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, gr8s-root]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Dataplane + CNI + kernel tests
-        run: |
-          make test-endpoint-policy-kernel
-          make test-service-lb
-          make smoke-service-lb
-          make smoke-service-lb-agent

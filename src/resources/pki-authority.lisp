@@ -107,6 +107,10 @@
          (mode (ironclad:make-authenticated-encryption-mode
                 :gcm :cipher-name :aes :key (pki-authority-key store)
                 :initialization-vector nonce)))
+    ;; Ironclad checks only as many tag bytes as it is given; an empty tag would
+    ;; authenticate nothing.
+    (unless (= 16 (length tag))
+      (error "Invalid HA PKI authority envelope tag"))
     (reinitialize-instance mode :cipher-name :aes :key (pki-authority-key store)
                            :initialization-vector nonce :tag tag)
     (com.inuoe.jzon:parse

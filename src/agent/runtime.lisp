@@ -1081,7 +1081,9 @@ conflicting network."
   node-runtime)
 
 (defun node-network-overlay-firewall-identity (network)
-  "Return NETWORK's firewalld identity as (Pod-CIDR interface UDP-port)."
+  "Return NETWORK's firewalld identity as (Pod-CIDR interface UDP-port), and for VXLAN,
+which authenticates nothing, the peer nodes' underlay addresses as a fourth element:
+its port is opened to those alone, and again whenever they change (podster-g4nm.35)."
   (let* ((cidrs (persisted-node-network-cidrs network "nodePodCIDRs" "nodePodCIDR"))
          (cidr-value (if (rest cidrs) cidrs (first cidrs))))
     (if (string= "wireguard" (gethash "overlayBackend" network "vxlan"))
@@ -1090,12 +1092,18 @@ conflicting network."
             (gethash "wireguardListenPort" network))
       (list cidr-value
             +node-vxlan-interface+
-            +node-vxlan-udp-port+))))
+            +node-vxlan-udp-port+
+            (sort (remove-duplicates (remove-if-not #'stringp (mapcar #'cdr (gr8s.network::node-vxlan-route-pairs network)))
+                                     :test #'string=)
+                  #'string<)))))
 
 (defun call-overlay-firewall-function (function identity)
-  "Call FUNCTION with the Pod CIDR, interface and UDP port in IDENTITY."
-  (destructuring-bind (cidr interface port) identity
-    (funcall function cidr :interface interface :port port)))
+  "Call FUNCTION with the Pod CIDR, interface and UDP port in IDENTITY, and its peers
+when it has them."
+  (destructuring-bind (cidr interface port &rest peers) identity
+    (if peers
+        (funcall function cidr :interface interface :port port :peers (first peers))
+        (funcall function cidr :interface interface :port port))))
 
 (defun ensure-node-runtime-overlay-firewall
     (node-runtime network &key (ensure #'ensure-overlay-firewall)

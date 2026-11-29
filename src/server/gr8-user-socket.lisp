@@ -49,8 +49,36 @@ and the ranges user namespaces map.")
        (or (char<= #\a (char name 0) #\z) (char= #\_ (char name 0)))))
 
 (defun gr8-user-namespace (name)
-  "NAME's own namespace."
+  "NAME's own namespace, one to each login name (podster-g4nm.6): gr8-NAME when NAME
+is a DNS label already. A namespace can't hold . or _, so a name with either has each
+of its -, _ and . made -, and the digits after gr8- say which each was (0 for -, 1 for
+_, 2 for .): j_doe's is gr8-1-j-doe. No login name starts with a digit, so these never
+meet a gr8-NAME."
+  (if (notany (lambda (c) (find c "_.")) name)
+      (concatenate 'string "gr8-" name)
+      (format nil "gr8-~{~D~}-~A"
+              (loop for c across name for code = (position c "-_.") when code collect code)
+              (substitute-if #\- (lambda (c) (find c "_.")) name))))
+
+(defun gr8-legacy-user-namespace (name)
+  "The namespace gr8s gave NAME before podster-g4nm.6, with . and _ both made -, so
+that j_doe and j.doe shared j-doe's."
   (concatenate 'string "gr8-" (substitute #\- #\_ (substitute #\- #\. name))))
+
+(defun gr8-namespace-recorded-owner (object)
+  "The identity namespace OBJECT records as its owner, or NIL."
+  (let ((annotations (and (hash-table-p object) (gethash "annotations" (gethash "metadata" object (core-object))))))
+    (and (hash-table-p annotations) (gethash gr8s.resources::+gr8-owner-annotation+ annotations))))
+
+(defun gr8-user-namespace-for (store name identity)
+  "The namespace of IDENTITY, the gr8 user with login NAME: GR8-USER-NAMESPACE's, unless
+an older gr8s made them GR8-LEGACY-USER-NAMESPACE's and it is still recorded as theirs,
+which they keep, with what's in it."
+  (let ((legacy (gr8-legacy-user-namespace name)))
+    (if (equal identity (gr8-namespace-recorded-owner
+                         (ignore-errors (gr8s.resources::get-core-resource store "namespaces" nil legacy))))
+        legacy
+        (gr8-user-namespace name))))
 
 (defun gr8-user-rbac (identity namespace)
   "The Role, RoleBinding, ClusterRole and ClusterRoleBinding granting IDENTITY what gr8
@@ -85,8 +113,14 @@ ClusterNetworkPolicies gr8 makes for a run, which podster-tcr8 holds to NAMESPAC
              (core-object "apiVersion" "rbac.authorization.k8s.io/v1" "kind" "ClusterRole" "metadata" (meta)
                           "rules" (vector (rule #("") #("nodes") #("get" "list"))
                                           (rule #("") #("namespaces") #("get") (vector namespace))
-                                          (rule #("gr8.gr8s.io") #("sandboxprofiles") verbs)
-                                          (rule #("policy.networking.k8s.io") #("clusternetworkpolicies") verbs))))
+                                          ;; Not watch, nor a list of ClusterNetworkPolicies:
+                                          ;; others' name their runs (podster-g4nm.25). gr8
+                                          ;; gets its run's by name, and lists SandboxProfiles
+                                          ;; for an administrator's.
+                                          (rule #("gr8.gr8s.io") #("sandboxprofiles")
+                                                #("get" "list" "create" "update" "patch" "delete"))
+                                          (rule #("policy.networking.k8s.io") #("clusternetworkpolicies")
+                                                #("get" "create" "update" "patch" "delete")))))
        (list "clusterrolebindings" nil
              (core-object "apiVersion" "rbac.authorization.k8s.io/v1" "kind" "ClusterRoleBinding" "metadata" (meta)
                           "subjects" subjects
@@ -104,8 +138,10 @@ ClusterNetworkPolicies gr8 makes for a run, which podster-tcr8 holds to NAMESPAC
                                           gr8s.resources::+gr8-owner-gids-annotation+
                                           (format nil "~{~D~^,~}" groups)))))
 
-(defun gr8-apply-object (store resource namespace object)
-  "Create OBJECT, or bring the stored one's labels, annotations and content up to it."
+(defun gr8-apply-object (store resource namespace object &key owner)
+  "Create OBJECT, or bring the stored one's labels, annotations and content up to it.
+Given OWNER, a stored one recorded as another identity's is refused, not taken over
+(podster-g4nm.6)."
   (let ((name (gethash "name" (gethash "metadata" object))))
     (handler-case (gr8s.resources::create-core-resource store resource (gr8s.resources::copy-core-object object) namespace)
       (gr8s.model:kubernetes-error (condition)
@@ -113,6 +149,10 @@ ClusterNetworkPolicies gr8 makes for a run, which podster-tcr8 holds to NAMESPAC
         (gr8s.resources::update-core-resource
          store resource namespace name
          (lambda (current)
+           (let ((recorded (gr8-namespace-recorded-owner current)))
+             (when (and owner recorded (not (equal owner recorded)))
+               (error "~A ~A belongs to ~A, not ~A; an administrator must remove or rename it"
+                      resource name recorded owner)))
            (let ((updated (gr8s.resources::copy-core-object current))
                  (wanted (gethash "metadata" object)))
              (loop for key being the hash-keys of object using (hash-value value)
@@ -140,9 +180,10 @@ ClusterNetworkPolicies gr8 makes for a run, which podster-tcr8 holds to NAMESPAC
         (let ((allowed (ignore-errors (sb-posix:group-gid (sb-posix:getgrnam users-group)))))
           (unless (and allowed (member allowed groups))
             (error "~A is not in group ~A, which this machine's gr8 is for" name users-group))))
-      (let ((identity (concatenate 'string gr8s.resources::+gr8-user-prefix+ name))
-            (namespace (gr8-user-namespace name)))
-        (gr8-apply-object store "namespaces" nil (gr8-user-namespace-object namespace identity uid groups))
+      (let* ((identity (concatenate 'string gr8s.resources::+gr8-user-prefix+ name))
+             (namespace (gr8-user-namespace-for store name identity)))
+        (gr8-apply-object store "namespaces" nil (gr8-user-namespace-object namespace identity uid groups)
+                          :owner identity)
         (loop for (resource object-namespace object) in (gr8-user-rbac identity namespace)
               do (gr8-apply-object store resource object-namespace object))
         (multiple-value-bind (certificate key) (gr8s.apiserver::ensure-user-client-credentials pki identity)

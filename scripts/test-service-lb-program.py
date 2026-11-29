@@ -193,6 +193,56 @@ def test_egress_capture(programs, maps):
     assert run("cgroup/connect4", "10.96.0.10", 80, 6) == (1, ("10.88.1.5", 8080), None)
 
 
+def test_egress_capture_v6(programs, maps):
+    """A captured Pod's IPv6 is held to what its IPv4 is (podster-g4nm.17): IPv4-mapped
+    addresses are steered or refused as IPv4 is, native public IPv6 TCP is refused,
+    cluster (fc00::/7), link-local and loopback addresses are untouched, and UDP 443 and
+    DNS to a link-local address are refused. The interpreter's netns cookie is 456."""
+    def run(section, address, port, protocol):
+        machine = SocketMachine(programs[section], maps, address, port, protocol)
+        result = machine.run()
+        address, port = machine.destination()
+        return result, (ipaddress.ip_address(address), port), machine.retval
+
+    def at(address, port):
+        return (ipaddress.ip_address(address), port)
+
+    eperm = 0xffffffff
+    cookie = struct.pack("<Q", 456)
+    # Not captured: nothing changes.
+    assert run("cgroup/connect6", "2001:db8::5", 443, 6) == (1, at("2001:db8::5", 443), None)
+    maps.update("gr8s_egress_capture", cookie, b"\x01")
+    maps.update("gr8s_egress_exempt_v4", endpoint.cidr_key("10.0.0.0/8"), b"\x01")
+    # IPv4 from an IPv6 socket goes where the IPv4 hook sends it.
+    assert run("cgroup/connect6", "::ffff:203.0.113.5", 443, 6) == (1, at("::ffff:169.254.1.2", 443), None)
+    assert run("cgroup/connect6", "::ffff:198.51.100.9", 8443, 6) == (1, at("::ffff:169.254.1.2", 8443), None)
+    assert run("cgroup/connect6", "::ffff:10.1.2.3", 5432, 6) == (1, at("::ffff:10.1.2.3", 5432), None)
+    for section in ("cgroup/connect6", "cgroup/sendmsg6"):
+        assert run(section, "::ffff:169.254.1.1", 53, 17) == (0, at("::ffff:169.254.1.1", 53), eperm), section
+        assert run(section, "::ffff:203.0.113.5", 443, 17) == (0, at("::ffff:203.0.113.5", 443), eperm), section
+        assert run(section, "2001:db8::5", 443, 17) == (0, at("2001:db8::5", 443), eperm), section
+        assert run(section, "fe80::1", 53, 17) == (0, at("fe80::1", 53), eperm), section
+    # Native IPv6 TCP: public refused, the cluster's own and the host's untouched.
+    assert run("cgroup/connect6", "2001:db8::5", 443, 6) == (0, at("2001:db8::5", 443), eperm)
+    assert run("cgroup/connect6", "2606:4700::1111", 80, 6) == (0, at("2606:4700::1111", 80), eperm)
+    for address in ("fd88::5", "fc00::1", "fe80::1", "::1"):
+        assert run("cgroup/connect6", address, 8080, 6) == (1, at(address, 8080), None), address
+    # A Service is still load-balanced for a captured Pod.
+    key = service_key("fd96::a", 80, 6)
+    backend = backend_value("fd88::5", 8080)
+    maps.update("gr8s_backend_v6", struct.pack("<I", 0), backend)
+    maps.update("gr8s_backend_index_v6", key + backend, struct.pack("<I", 0))
+    maps.update("gr8s_service_v6", key, struct.pack("<HHIII", 1, 0, 0, 60, 0))
+    assert run("cgroup/connect6", "fd96::a", 80, 6) == (1, at("fd88::5", 8080), None)
+    # Mode 2: a synthetic address passes as dialled, anything else public is refused.
+    maps.update("gr8s_egress_capture", cookie, b"\x02")
+    assert run("cgroup/connect6", "::ffff:198.18.0.7", 6379, 6) == (1, at("::ffff:198.18.0.7", 6379), None)
+    assert run("cgroup/connect6", "::ffff:203.0.113.5", 443, 6) == (0, at("::ffff:203.0.113.5", 443), eperm)
+    assert run("cgroup/connect6", "::ffff:10.1.2.3", 5432, 6) == (1, at("::ffff:10.1.2.3", 5432), None)
+    assert run("cgroup/connect6", "2001:db8::5", 443, 6) == (0, at("2001:db8::5", 443), eperm)
+    assert run("cgroup/connect6", "fd96::a", 80, 6) == (1, at("fd88::5", 8080), None)
+
+
 def main():
     if "--kernel" in sys.argv[2:]:
         test_kernel(sys.argv[1])
@@ -204,8 +254,10 @@ def main():
                 test_repacking(programs, maps, family, protocol, affinity)
     programs, maps = fixture(sys.argv[1])
     test_egress_capture(programs, maps)
+    programs, maps = fixture(sys.argv[1])
+    test_egress_capture_v6(programs, maps)
     print("Service socket bytecode: slot-repacking isolation passed "
-          "for IPv4/IPv6, TCP/UDP, with/without affinity; egress capture passed")
+          "for IPv4/IPv6, TCP/UDP, with/without affinity; IPv4 and IPv6 egress capture passed")
 
 
 def test_kernel_egress_capture(kernel):

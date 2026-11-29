@@ -121,10 +121,37 @@ without the Pod's address (an IPv6 Pod's) finds it by the interface it was seen 
         (put "pod" name)))
     object))
 
+(defun flow-printable-text (text)
+  "TEXT with each character outside printable ASCII percent-escaped as its UTF-8 octets,
+so a name or path a Pod chose can't carry a control sequence to whoever reads its flow
+(podster-g4nm.16)."
+  (if (every (lambda (char) (<= 32 (char-code char) 126)) text)
+      text
+      (with-output-to-string (out)
+        (loop for char across text
+              do (if (<= 32 (char-code char) 126)
+                     (write-char char out)
+                     (loop for octet across (trivial-utf-8:string-to-utf-8-bytes (string char))
+                           do (format out "%~2,'0X" octet)))))))
+
+(defun sanitize-flow-object (object)
+  "Make OBJECT's peerName and its l7 strings -- host, query, path, audit and the rest,
+which a Pod's SNI, Host, DNS question or request chose -- printable (FLOW-PRINTABLE-TEXT)."
+  (let ((name (gethash "peerName" object)))
+    (when (stringp name) (setf (gethash "peerName" object) (flow-printable-text name))))
+  (let ((l7 (gethash "l7" object)))
+    (when (hash-table-p l7)
+      (loop for key in (loop for key being the hash-keys of l7 collect key)
+            for value = (gethash key l7)
+            when (stringp value)
+              do (setf (gethash key l7) (flow-printable-text value)))))
+  object)
+
 (defun note-flow-object (collector object)
   "Keep flow OBJECT, as JSON octets, among the recent events and wake any follower. An
 object from elsewhere than the ring (a Gateway request's) gets its time, the node, and
-its Pod's name here."
+its Pod's name here. Every flow's Pod-chosen strings are made printable first."
+  (sanitize-flow-object object)
   (unless (gethash "time" object)
     (setf (gethash "time" object) (flow-timestamp)
           (gethash "node" object) (flow-collector-node-name collector))

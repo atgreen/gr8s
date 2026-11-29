@@ -58,6 +58,12 @@ gateway:
   # Empty selects a served API automatically, preferring gateway.networking.k8s.io.
   # Set gateway.networking.x-k8s.io to select the experimental API explicitly.
   listenerSetAPIGroup: ""
+  # The Gateway needs cluster-wide Service and EndpointSlice writes, which a
+  # ValidatingAdmissionPolicy holds to the gr8s Gateway's own objects. A cluster
+  # without that API (before Kubernetes 1.30) can't hold them, so the chart refuses
+  # to install the Gateway there unless this is set: then any one node's agent can
+  # rewrite any Service's endpoints (podster-g4nm.34).
+  allowUnconstrainedServiceWrites: false
   tls:
     # Grant the agent cluster-wide read on Secrets, for TLS listener certificates.
     # This is the one grant that turns a node compromise into cluster-wide secret

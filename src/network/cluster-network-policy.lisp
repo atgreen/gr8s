@@ -205,13 +205,18 @@ destination Pod's own number for it, so such a rule becomes one per Pod defining
       (let ((pod-cidrs (loop for pod in peer-pods append (mapcar #'%cnp-host-cidr (np-pod-addresses pod)))))
         (if named
             ;; Named ports exist only on Pods; the API forbids them with other peers.
-            (loop for pod in (sort (copy-list peer-pods) #'string< :key #'np-pod-ip)
-                  for ports = (loop for name in named
-                                    append (loop for (port-name protocol number) in (np-pod-ports pod)
-                                                 when (equal port-name name)
-                                                   collect (core-object "protocol" (string-upcase (symbol-name protocol))
-                                                                        "port" number)))
-                  when ports collect (rule-object (mapcar #'%cnp-host-cidr (np-pod-addresses pod)) nil ports))
+            ;; A rule naming numeric ports beside them covers those too (podster-g4nm.32).
+            (append
+             (loop for pod in (sort (copy-list peer-pods) #'string< :key #'np-pod-ip)
+                   for ports = (loop for name in named
+                                     append (loop for (port-name protocol number) in (np-pod-ports pod)
+                                                  when (equal port-name name)
+                                                    collect (core-object "protocol" (string-upcase (symbol-name protocol))
+                                                                         "port" number)))
+                   when ports collect (rule-object (mapcar #'%cnp-host-cidr (np-pod-addresses pod)) nil ports))
+             (let ((ports (cnp-protocol-ports protocols)))
+               (when (consp ports)
+                 (list (rule-object (append networks pod-cidrs) domains ports)))))
             (let ((ports (cnp-protocol-ports protocols)))
               (unless (eq ports :all)
                 (when (null ports) (return-from resolve-cnp-rule nil)))

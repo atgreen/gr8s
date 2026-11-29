@@ -197,6 +197,26 @@
   (setf (raft-member-join-handler member)
         (lambda (request context) (raft-member-handle-join member request context :pki pki))))
 
+(defparameter +raft-join-role-order+ '(:learner :witness :voter)
+  "Raft roles from the least trusted to the most. A joiner may take its enrolled role or
+one before it here (podster-g4nm.2).")
+
+(defun raft-configured-member-role (node id)
+  "The role the current configuration gives member ID, a learner on its way to voter
+counted as a voter, or NIL when ID isn't a member. Caller holds the member lock."
+  (let ((role (cdr (assoc id (raft-current-config node) :test #'equal))))
+    (if (and (eq role :learner) (eq :voter (gethash id (raft-node-promotion-intents node))))
+        :voter
+        role)))
+
+(defun raft-join-role-ceiling (node id enrolled)
+  "The most trusted role member ID may join as. ENROLLED is the role its certificate or
+token was issued for. A certificate issued before roles were recorded has none; its
+member keeps the role the current configuration already gives it, and one the
+configuration doesn't name may join as a witness at most, because nothing shows it was
+enrolled as a voter. Caller holds the member lock."
+  (or enrolled (raft-configured-member-role node id) :witness))
+
 (defun raft-member-handle-join (member request context &key pki)
   "Handle a Join RPC on MEMBER (see RAFT-CLUSTER-INSTALL-JOIN-HANDLER). Authenticates
    the joiner -- by its peer certificate when MEMBER uses TLS, else by validating its
@@ -215,14 +235,26 @@
                      (t (gr8s.security::pki-fail "invalid-member-role" "Unknown Raft join role"))))
          (node-name (gr8s.node.v1::node-name request))
          (token (gr8s.node.v1::join-token request))
-         (api-url (gr8s.node.v1::api-url request)))
-    (cond
-      (credentials
-       (unless (equal id (gr8s.security::authenticate-raft-peer credentials context))
-         (gr8s.security::pki-fail
-          "member-identity-mismatch"
-          "Raft join for ~A used another member's certificate" id)))
-      (pki (gr8s.security::validate-token pki token node-name)))
+         (api-url (gr8s.node.v1::api-url request))
+         ;; The role the joiner was enrolled as bounds the role it may join as: a
+         ;; witness's token must not buy the seal key and a vote (podster-g4nm.2).
+         (enrolled
+           (cond
+             (credentials
+              (multiple-value-bind (peer certificate)
+                  (gr8s.security::authenticate-raft-peer credentials context)
+                (unless (equal id peer)
+                  (gr8s.security::pki-fail
+                   "member-identity-mismatch"
+                   "Raft join for ~A used another member's certificate" id))
+                (gr8s.security::raft-certificate-enrolled-role certificate)))
+             (pki (let ((token-role (gethash "role" (gr8s.security::validate-token pki token node-name))))
+                    (cond ((equal "voter" token-role) :voter)
+                          ((equal "witness" token-role) :witness)
+                          (t (gr8s.security::pki-fail "token-role-mismatch"
+                                                      "Join token can't admit a Raft member")))))
+             ;; Unauthenticated membership (no TLS and no PKI) trusts every joiner alike.
+             (t :voter))))
     (bt:with-lock-held ((raft-member-lock member))
       (if (not (raft-leader-p node))
           ;; Redirect: point the joiner at the leader we last heard from.
@@ -234,7 +266,10 @@
                            :leader-host (if addr (first addr) "")
                            :leader-port (if addr (second addr) 0)))
           (multiple-value-bind (index accepted)
-              (raft-cluster-admit-member node id host port role (and (plusp (length api-url)) api-url))
+              (if (<= (position role +raft-join-role-order+)
+                      (position (raft-join-role-ceiling node id enrolled) +raft-join-role-order+))
+                  (raft-cluster-admit-member node id host port role (and (plusp (length api-url)) api-url))
+                  (values nil :role-not-enrolled))
             (declare (ignore index))
             ;; A refusal names its reason on both sides: here for the
             ;; operator reading this leader's journal, and in the response

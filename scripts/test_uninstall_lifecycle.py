@@ -70,6 +70,8 @@ class CleanupLifecycleTest(unittest.TestCase):
                 "GR8S_UMOUNT_LOG": str(self.umount_log),
                 "GR8S_KILLALL_SCRIPT": str(KILLALL),
                 "GR8S_CGROUP_ROOT": str(self.cgroup_root),
+                # Rootless: the fake shims are this user's, not root's.
+                "GR8S_SHIM_UID": str(os.getuid()),
             }
         )
         return environment
@@ -132,6 +134,8 @@ class CleanupLifecycleTest(unittest.TestCase):
             (directory / "cmdline").write_bytes(command.encode() + b"\0-id\0x\0")
             (directory / "task" / str(pid) / "children").write_text(children)
             (directory / "cgroup").write_text(f"0::{cgroup}\n")
+            # killall trusts the kernel's record of the executable, not argv.
+            (directory / "exe").symlink_to(command)
 
         def container_cgroup(path):
             directory = self.cgroup_root / path

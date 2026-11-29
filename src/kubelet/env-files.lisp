@@ -99,6 +99,43 @@ skipped. Whitespace after '=' gives an empty value, as bash would. Malformed tex
                                 (incf number)))))))))))
       nil)))
 
+(defparameter +environment-file-size-limit+ (* 64 1024)
+  "The most bytes of an environment file the kubelet reads, so a file a container wrote
+cannot exhaust the agent's heap (podster-g4nm.12). Environment files hold a handful of
+short KEY='value' lines; anything this large is refused as malformed.")
+
+(defun read-environment-file (directory path)
+  "Return the UTF-8 text of PATH beneath the emptyDir DIRECTORY.
+A container writes that directory, so the file is opened beneath a descriptor for it without
+following any symlink, must be a regular file, and may be at most +ENVIRONMENT-FILE-SIZE-LIMIT+
+bytes; anything else signals an error (podster-g4nm.12)."
+  (let ((root (sb-posix:open (canonical-linux-subpath directory)
+                             ;; O_PATH|O_CLOEXEC|O_DIRECTORY|O_NOFOLLOW
+                             (logior #x200000 #x80000 sb-posix:o-directory sb-posix:o-nofollow))))
+    (unwind-protect
+         (let ((descriptor (open-beneath-subpath root (string-left-trim "/" path) :read-file t)))
+           (unwind-protect
+                (let* ((stat (sb-posix:fstat descriptor))
+                       (limit +environment-file-size-limit+)
+                       (buffer (make-array (1+ limit) :element-type '(unsigned-byte 8)))
+                       (filled 0))
+                  (unless (= sb-posix:s-ifreg (logand sb-posix:s-ifmt (sb-posix:stat-mode stat)))
+                    (error "environment file is not a regular file"))
+                  (when (> (sb-posix:stat-size stat) limit)
+                    (error "environment file is larger than ~D bytes" limit))
+                  ;; Read one byte past the limit, since the file may grow after the fstat.
+                  (sb-sys:with-pinned-objects (buffer)
+                    (loop for count = (sb-posix:read descriptor (sb-sys:sap+ (sb-sys:vector-sap buffer) filled)
+                                                     (- (length buffer) filled))
+                          while (plusp count)
+                          do (incf filled count)
+                          until (= filled (length buffer))))
+                  (when (> filled limit)
+                    (error "environment file is larger than ~D bytes" limit))
+                  (trivial-utf-8:utf-8-bytes-to-string buffer :end filled))
+             (sb-posix:close descriptor)))
+      (sb-posix:close root))))
+
 (defun containerd-file-key-environment-value (runtime pod selector)
   "Return SELECTOR's value from its emptyDir file, with T, or NIL when an optional key is absent.
 A missing or malformed file, or a missing required key, leaves the container waiting in
@@ -107,7 +144,7 @@ CreateContainerConfigError until a later attempt finds it."
          (path (merge-pathnames (string-left-trim "/" (gethash "path" selector)) directory))
          (key (gethash "key" selector))
          (value (handler-case (parse-environment-file-value
-                               (uiop:read-file-string path :external-format :utf-8) key)
+                               (read-environment-file directory (gethash "path" selector)) key)
                   (error ()
                     (container-config-error "couldn't parse env file")))))
     (cond ((plusp (length value)) (values value t))

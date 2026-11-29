@@ -504,7 +504,14 @@ Anything but Disabled needs a read-only mount whose propagation is None."
         (when (gethash "volumeAttributes" source)
           (validate-core-string-map (gethash "volumeAttributes" source) "csi.volumeAttributes"))
         (when (gethash "nodePublishSecretRef" source)
-          (require-dns-subdomain (gethash "name" (gethash "nodePublishSecretRef" source)) "csi.nodePublishSecretRef.name"))
+          ;; A LocalObjectReference: the Secret is always the Pod's own namespace's (podster-g4nm.11).
+          ;; A namespace is dropped, as upstream drops an unknown field, rather than refused, so a
+          ;; Pod stored with one before still loads; the node never reads it.
+          (let ((reference (require-object (gethash "nodePublishSecretRef" source) "csi.nodePublishSecretRef")))
+            (drop-null-fields reference)
+            (remhash "namespace" reference)
+            (reject-unsupported-fields reference '("name") "csi.nodePublishSecretRef")
+            (require-dns-subdomain (gethash "name" reference) "csi.nodePublishSecretRef.name")))
         (return-from validate-pod-volume volume))
       (when (equal kind "ephemeral")
         (validate-ephemeral-source source)

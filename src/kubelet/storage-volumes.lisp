@@ -136,11 +136,65 @@
         (error 'runtime-error :message (format nil "Volume source is not the requested hostPath type ~A" type))))
     (pathname path)))
 
+#+linux
+(sb-alien:define-alien-routine ("openat" %volume-openat) sb-alien:int
+  (directory sb-alien:int) (name sb-alien:c-string) (flags sb-alien:int) (mode sb-alien:unsigned-int))
+
+#+linux
+(sb-alien:define-alien-routine ("fchownat" %volume-fchownat) sb-alien:int
+  (directory sb-alien:int) (name sb-alien:c-string) (owner sb-alien:unsigned-int)
+  (group sb-alien:unsigned-int) (flags sb-alien:int))
+
+#+linux
+(sb-alien:define-alien-routine ("unlinkat" %volume-unlinkat) sb-alien:int
+  (directory sb-alien:int) (name sb-alien:c-string) (flags sb-alien:int))
+
+#+linux
+(sb-alien:define-alien-routine ("fdopendir" %volume-fdopendir) (* t) (descriptor sb-alien:int))
+
+(defun volume-call (result name)
+  "Return RESULT, what a descriptor call NAME returned, or signal the error errno describes."
+  (if (minusp result)
+      (error 'sb-posix:syscall-error :name name :errno (sb-alien:get-errno))
+      result))
+
+;;; A tenant can rename and relink the names in its volume while root walks it, so the
+;;; walks below hold a descriptor for each directory and reach each entry only beneath
+;;; one: a full path re-resolved later could lead through a swapped-in symbolic link to
+;;; a host file (podster-g4nm.19).
+
+(defun open-volume-entry (directory name)
+  "Return an O_PATH descriptor for entry NAME of the directory descriptor DIRECTORY,
+for the link itself when NAME is a symbolic link: never what it points to."
+  ;; O_PATH|O_CLOEXEC|O_NOFOLLOW
+  (volume-call (%volume-openat directory name (logior #x200000 #x80000 sb-posix:o-nofollow) 0) 'openat))
+
+(defun open-volume-directory (entry)
+  "Return a readable descriptor for ENTRY, an O_PATH descriptor of a directory: the same inode."
+  ;; O_RDONLY|O_DIRECTORY|O_CLOEXEC
+  (volume-call (%volume-openat entry "." (logior sb-posix:o-rdonly sb-posix:o-directory #x80000) 0) 'openat))
+
+(defun volume-directory-names (directory)
+  "Return the names in the directory descriptor DIRECTORY but . and .., leaving it open."
+  (let* ((copy (sb-posix:dup directory))
+         (handle (%volume-fdopendir copy)))
+    (when (sb-alien:null-alien handle)
+      (let ((errno (sb-alien:get-errno)))
+        (sb-posix:close copy)
+        (error 'sb-posix:syscall-error :name 'fdopendir :errno errno)))
+    (unwind-protect
+         (loop for entry = (sb-posix:readdir handle)
+               until (sb-alien:null-alien entry)
+               unless (member (sb-posix:dirent-name entry) '("." "..") :test #'equal)
+                 collect (sb-posix:dirent-name entry))
+      (sb-posix:closedir handle))))
+
 (defun apply-volume-fs-group (root group &key readonly policy)
   "Give the tree at ROOT to filesystem GROUP as the kubelet's SetVolumeOwnership does: each
 entry is lchowned to GROUP and gains group rw (r when READONLY), and each directory also gains
 group x and setgid. Links are re-owned but never followed or chmodded. With POLICY
-OnRootMismatch, a root already owned by GROUP with those bits is left as it is."
+OnRootMismatch, a root already owned by GROUP with those bits is left as it is.
+Each entry is changed through a descriptor for it, opened beneath its directory's."
   ;; The kubelet walks the volume's mount, a real directory, so a root that is a link is
   ;; resolved once, as a dir-link local PV's path is. Nothing below it is followed.
   (let* ((root (string-right-trim "/" (or (canonical-linux-subpath (namestring root) :allow-missing t)
@@ -150,23 +204,30 @@ OnRootMismatch, a root already owned by GROUP with those bits is left as it is."
     (unless (and (equal policy "OnRootMismatch")
                  (= group (sb-posix:stat-gid stat))
                  (= (logior mask #o2110) (logand (logior mask #o2110) (sb-posix:stat-mode stat))))
-      (labels ((own (path stat)
-                 (sb-posix:lchown path #xffffffff group)
-                 (let ((kind (logand #o170000 (sb-posix:stat-mode stat))))
-                   (unless (= kind #o120000)
-                     (sb-posix:chmod path (logior (logand #o7777 (sb-posix:stat-mode stat)) mask
-                                                  (if (= kind #o040000) #o2110 0)))
-                     (when (= kind #o040000)
-                       (let ((directory (sb-posix:opendir path)))
-                         (unwind-protect
-                              (loop for entry = (sb-posix:readdir directory)
-                                    until (sb-alien:null-alien entry)
-                                    do (let ((name (sb-posix:dirent-name entry)))
-                                         (unless (member name '("." "..") :test #'equal)
-                                           (let ((child (concatenate 'string path "/" name)))
-                                             (own child (sb-posix:lstat child))))))
-                           (sb-posix:closedir directory))))))))
-        (own root stat)))))
+      (labels ((own (entry)
+                 ;; ENTRY, an O_PATH descriptor, names one inode, which no rename can swap.
+                 (let* ((stat (sb-posix:fstat entry))
+                        (kind (logand #o170000 (sb-posix:stat-mode stat)))
+                        (mode (logior (logand #o7777 (sb-posix:stat-mode stat)) mask
+                                      (if (= kind #o040000) #o2110 0))))
+                   ;; AT_EMPTY_PATH: ENTRY itself, a link included.
+                   (volume-call (%volume-fchownat entry "" #xffffffff group #x1000) 'fchownat)
+                   (cond ((= kind #o120000))
+                         ((= kind #o040000)
+                          (let ((directory (open-volume-directory entry)))
+                            (unwind-protect
+                                 (progn
+                                   (sb-posix:fchmod directory mode)
+                                   (dolist (name (volume-directory-names directory))
+                                     (let ((child (open-volume-entry directory name)))
+                                       (unwind-protect (own child) (sb-posix:close child)))))
+                              (sb-posix:close directory))))
+                         ;; The proc descriptor path names the pinned inode, so chmod
+                         ;; cannot follow a replaced name (an O_PATH descriptor has no fchmod).
+                         (t (sb-posix:chmod (format nil "/proc/self/fd/~D" entry) mode))))))
+        ;; AT_FDCWD: ROOT is absolute.
+        (let ((entry (open-volume-entry -100 root)))
+          (unwind-protect (own entry) (sb-posix:close entry)))))))
 
 (defun ensure-provisioned-local-directory (path)
   "Create a provisioned directory writable by whichever user a workload runs as."

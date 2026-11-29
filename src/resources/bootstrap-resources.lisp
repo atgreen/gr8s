@@ -489,9 +489,16 @@
       ((member resource '("roles" "clusterroles") :test #'equal)
        (when (eq 'null (gethash "rules" object)) (remhash "rules" object))
        (validate-rbac-rules (gethash "rules" object #()) (equal resource "clusterroles"))
-       (confirm-rbac-role-grant-authorized store *authenticated-api-identity*
-                                           (gethash "rules" object #())
-                                           (equal resource "clusterroles") name namespace)
+       ;; Setting, changing or dropping an aggregationRule needs what upstream's does
+       ;; (podster-g4nm.8): the reconciler copies whatever it selects with no identity.
+       (confirm-rbac-role-grant-authorized
+        store *authenticated-api-identity* (gethash "rules" object #())
+        (equal resource "clusterroles") name namespace
+        :aggregating (and (equal resource "clusterroles")
+                          (or (hash-table-p (gethash "aggregationRule" object))
+                              (let ((old (and name store (gethash (core-resource-key "clusterroles" nil name)
+                                                                  (pod-store-resources store)))))
+                                (and old (hash-table-p (gethash "aggregationRule" old)))))))
        (when (equal resource "clusterroles") (validate-cluster-role-aggregation-rule object)))
       ((equal resource "networkpolicies")
        ;; Validated as upstream's API does; the agent parses what it enforces into an np-spec.

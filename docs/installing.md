@@ -85,6 +85,17 @@ startup or enrollment failures.
 `INSTALL_GR8S_EXEC_ARGS` is stored in a systemd environment file. Quotes,
 backslashes, tabs, and newlines are rejected instead of being reinterpreted.
 
+A `--token TOKEN` pair in `INSTALL_GR8S_EXEC_ARGS` is not kept in the command
+line, where any local user could read it from `/proc/PID/cmdline`. The installer
+removes it from `GR8S_EXEC_ARGS` and writes it as `GR8S_JOIN_TOKEN` in the same
+environment file, which only root can read (mode 0600). `gr8s agent` and
+`gr8s serve` read `GR8S_JOIN_TOKEN` when no `--token` is given, and remove it
+from their environment so the processes they start don't inherit it. When you
+run gr8s without the installer, use `--token-file FILE` (a file only root can
+read) or `GR8S_JOIN_TOKEN` instead of `--token`. An installation made by an
+earlier installer still has the token in `GR8S_EXEC_ARGS`; the token is spent at
+first enrollment, but you can run the installer again to move it.
+
 `INSTALL_GR8S_ASSET_ROOT` names the directory the lifecycle scripts are read
 from when they are not beside `install.sh`. `INSTALL_GR8S_ROOT` prefixes every
 installed path — binary, configuration, and unit directories — which is how

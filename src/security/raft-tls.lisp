@@ -53,13 +53,47 @@ NODE-PKI is the control plane's own, whose CA is shared with voters it enrolls."
    :ca (first (pure-tls:load-certificate-chain (raft-ca-certificate-path root)))
    :pki (when (probe-file (raft-ca-key-path root)) (ensure-cluster-pki root))))
 
-(defun raft-member-certificate-der (pki member-id subject-public-key)
-  "Sign MEMBER-ID's identity, which it presents both as a server and as a client."
+(defparameter +raft-member-role-policy-oids+
+  '((:voter . (2 25 97974218889408532124589293364775419401))
+    (:witness . (2 25 76170593744236460805123505539096699881)))
+  "The certificate policy that records the role a member was enrolled as (podster-g4nm.2):
+UUID v5 of https://gr8s.io/pki/raft-member-role/v1/voter and .../witness. A witness's
+token must not let it join as a voter, and only the certificate carries the role from
+enrollment to Join.")
+
+(defun raft-member-role-extension (role)
+  "Encode ROLE, :voter or :witness, as a certificatePolicies extension."
+  (let ((oid (or (cdr (assoc role +raft-member-role-policy-oids+))
+                 (pki-fail "invalid-member-role" "A Raft member can't be enrolled as ~A" role))))
+    (pure-tls/acme::encode-extension +oid-certificate-policies+
+      (pure-tls/acme::encode-sequence
+        (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid oid))))))
+
+(defun raft-certificate-enrolled-role (certificate)
+  "The role, :voter or :witness, CERTIFICATE records its member was enrolled as, or NIL
+for a certificate issued before roles were recorded. The policy is signed by the issuer;
+a certificate that records two roles is refused."
+  (let ((roles
+          (loop for extension in (pure-tls::x509-certificate-extensions certificate)
+                when (equal (pure-tls::x509-extension-oid extension)
+                            (pure-tls::oid-name +oid-certificate-policies+))
+                  append (loop for policy in (pure-tls::asn1-children
+                                              (pure-tls::parse-der (pure-tls::x509-extension-value extension)))
+                               for oid = (pure-tls::asn1-node-value (first (pure-tls::asn1-children policy)))
+                               for role = (car (rassoc oid +raft-member-role-policy-oids+ :test #'equal))
+                               when role collect role))))
+    (when (rest (remove-duplicates roles))
+      (pki-fail "invalid-member-role" "Raft member certificate records more than one role"))
+    (first roles)))
+
+(defun raft-member-certificate-der (pki member-id subject-public-key &key role)
+  "Sign MEMBER-ID's identity, which it presents both as a server and as a client,
+recording ROLE, the role it was enrolled as, when given."
   (certificate-der
    (pure-tls/acme::encode-subject +pki-ca-common-name+)
    (pure-tls/acme::encode-subject member-id)
    subject-public-key
-   (list
+   (list*
     (pure-tls/acme::encode-critical-extension
      +oid-key-usage+ (pure-tls/acme::encode-bit-string #(#xa0) 5))
     (pure-tls/acme::encode-extension
@@ -70,16 +104,19 @@ NODE-PKI is the control plane's own, whose CA is shared with voters it enrolls."
     ;; The TLS client checks this fixed name; the common name carries the identity.
     (pure-tls/acme::encode-extension
      pure-tls/acme::*oid-subject-alt-name*
-     (pure-tls/acme::encode-san-extension (list +node-server-common-name+))))
+     (pure-tls/acme::encode-san-extension (list +node-server-common-name+)))
+    (and role (list (raft-member-role-extension role))))
    (cluster-pki-ca-private-key pki) :issuer-certificate (cluster-pki-ca-certificate pki)))
 
-(defun issue-raft-member-certificate (pki member-id csr)
-  "Return a certificate chain PEM for MEMBER-ID from its verified signing request."
+(defun issue-raft-member-certificate (pki member-id csr &key role)
+  "Return a certificate chain PEM for MEMBER-ID from its verified signing request,
+recording ROLE (:voter or :witness), the role it was enrolled as, when given."
   (multiple-value-bind (requested-subject subject-public-key) (parse-and-verify-node-csr csr member-id)
     (declare (ignore requested-subject))
     (concatenate 'string
                  (pure-tls/acme::wrap-pem "CERTIFICATE"
-                                          (raft-member-certificate-der pki member-id subject-public-key))
+                                          (raft-member-certificate-der pki member-id subject-public-key
+                                                                       :role role))
                  (uiop:read-file-string (cluster-pki-ca-certificate-path pki)))))
 
 (defun ensure-raft-founder-credentials (root member-id)
@@ -90,7 +127,8 @@ NODE-PKI is the control plane's own, whose CA is shared with voters it enrolls."
       (write-private-text-atomically
        (raft-member-certificate-path root)
        (issue-raft-member-certificate
-        pki member-id (generate-node-key-and-csr member-id (raft-member-key-path root)))))
+        pki member-id (generate-node-key-and-csr member-id (raft-member-key-path root))
+        :role :voter)))
     (load-raft-credentials root)))
 
 (defun raft-member-handle-enroll (member request)
@@ -115,7 +153,8 @@ NODE-PKI is the control plane's own, whose CA is shared with voters it enrolls."
                (voter (string= "voter" role))
                (certificate
                  (issue-raft-member-certificate
-                  pki id (gr8s.node.v1::certificate-request request))))
+                  pki id (gr8s.node.v1::certificate-request request)
+                  :role (if voter :voter :witness))))
           ;; Spend the token only after its CSR has produced a certificate. The
           ;; persisted issuer-bound role, never the request, controls key release.
           (write-private-text-atomically
@@ -220,16 +259,21 @@ This must come first, or the control plane would create a node CA of its own."
   (let* ((credentials (raft-member-credentials member))
          (pki (and credentials (raft-credentials-pki credentials))))
     (unless pki (pki-fail "renewal-disabled" "This Raft member can't renew others"))
-    (let ((id (authenticate-raft-peer credentials context)))
-      ;; A valid certificate alone isn't enough: a removed member's must run out.
-      (unless (assoc id (bt:with-lock-held ((raft-member-lock member))
-                          (raft-current-config (raft-member-node member)))
-                     :test #'equal)
-        (pki-fail "unknown-member" "~A isn't a member of this Raft cluster" id))
-      (bt:with-lock-held ((cluster-pki-lock pki))
-        (make-instance 'gr8s.node.v1::renew-member-response
-                       :certificate (issue-raft-member-certificate
-                                     pki id (gr8s.node.v1::certificate-request request)))))))
+    (multiple-value-bind (id certificate) (authenticate-raft-peer credentials context)
+      (let ((configured (bt:with-lock-held ((raft-member-lock member))
+                          (gr8s.raft.transport::raft-configured-member-role (raft-member-node member) id))))
+        ;; A valid certificate alone isn't enough: a removed member's must run out.
+        (unless configured
+          (pki-fail "unknown-member" "~A isn't a member of this Raft cluster" id))
+        (bt:with-lock-held ((cluster-pki-lock pki))
+          (make-instance 'gr8s.node.v1::renew-member-response
+                         :certificate (issue-raft-member-certificate
+                                       pki id (gr8s.node.v1::certificate-request request)
+                                       ;; The renewal keeps the enrolled role. A certificate from
+                                       ;; before roles were recorded gets the role the member holds
+                                       ;; now, as Join allows it (podster-g4nm.2).
+                                       :role (or (raft-certificate-enrolled-role certificate)
+                                                 (and (member configured '(:voter :witness)) configured)))))))))
 
 (defun request-raft-certificate-from-peers (member csr)
   "Return a new certificate chain from the first peer able to issue one, or signal why none did."
@@ -261,7 +305,7 @@ one fails once its certificate expires and is then opened again with the new one
          ;; A voter holds the CA, so it can renew itself even after being offline past expiry.
          (chain (if pki
                     (bt:with-lock-held ((cluster-pki-lock pki))
-                      (issue-raft-member-certificate pki id csr))
+                      (issue-raft-member-certificate pki id csr :role :voter))
                     (request-raft-certificate-from-peers member csr))))
     (verify-node-server-certificate (certificate-from-pem chain) (raft-credentials-ca credentials))
     (write-private-text-atomically (raft-credentials-certificate-path credentials) chain)))
@@ -337,13 +381,14 @@ certificate's notAfter, for the same certificate under the same CA."
           member))))
 
 (defun authenticate-raft-peer (credentials context)
-  "Return the member id in the verified client certificate on CONTEXT's connection, or signal."
+  "Return the member id in the verified client certificate on CONTEXT's connection, and
+the certificate as a second value, or signal."
   (let* ((stream (ag-http2:connection-stream (ag-grpc::context-connection context)))
          (certificate (and (typep stream 'pure-tls::tls-stream)
                            (pure-tls:tls-peer-certificate stream))))
     (unless certificate
       (pki-fail "unauthenticated-member" "Raft requests require a member certificate"))
-    (raft-peer-member certificate (raft-credentials-ca credentials))))
+    (values (raft-peer-member certificate (raft-credentials-ca credentials)) certificate)))
 
 (defun authenticated-raft-message (credentials request context)
   "Decode a delivered message, first authenticating its sender when this member uses TLS."

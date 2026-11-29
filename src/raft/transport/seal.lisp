@@ -168,7 +168,10 @@ own to say, so anything else it sends was not written by a voter."
 
 (defun raft-peer-holds-seal-key-p (node id)
   "True when member ID was given the cluster CA key: a voter, or a learner that
-joined to become one. A witness, and a learner that joined as one, were not."
+joined to become one. A witness, and a learner that joined as one, were not.
+The configuration is the evidence: Join admits a member as a voter only when its
+certificate records that it was enrolled as one (raft-join-role-ceiling,
+podster-g4nm.2), so a witness can't name itself a voter to be sent entries unsealed."
   (let ((role (or (gethash id (raft-node-roles node)) (gethash id (raft-node-pending-members node)))))
     (or (eq role :voter)
         (and (eq role :learner) (eq :voter (gethash id (raft-node-promotion-intents node)))))))

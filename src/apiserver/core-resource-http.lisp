@@ -178,7 +178,17 @@
                                 :resource resource :limit limit :continuation (hunchentoot:parameter "continue")
                                 :resource-version (hunchentoot:parameter "resourceVersion")
                                 :match (hunchentoot:parameter "resourceVersionMatch"))
+          (when (hash-table-p page)
+            (setf (gethash "items" page) (gr8-user-visible-items store resource (gethash "items" page))))
           (json-response page code)))))
+
+(defun gr8-user-visible-items (store resource items)
+  "ITEMS without those the request's gr8 user may not read (podster-g4nm.25)."
+  (if (vectorp items)
+      (remove-if-not (lambda (object)
+                       (gr8s.resources::gr8-user-may-see-p store resource object *authenticated-api-identity*))
+                     items)
+      items))
 
 (defun core-json-pointer (path)
   "Parse an RFC 6901 JSON Pointer PATH into a list of decoded reference tokens
@@ -382,7 +392,11 @@
           (writable-scope (or namespace (not (core-resource-namespaced-p resource)))))
       (cond
         ((and (eq method :get) (null name)) (core-resource-list-response store resource namespace))
-        ((and writable-scope name (eq method :get)) (json-response (get-core-resource store resource namespace name)))
+        ((and writable-scope name (eq method :get))
+         (let ((object (get-core-resource store resource namespace name)))
+           (unless (gr8s.resources::gr8-user-may-see-p store resource object *authenticated-api-identity*)
+             (core-resource-error 404 "NotFound" "~A ~S not found" resource name))
+           (json-response object)))
         ((and writable-scope (null name) (eq method :post))
          (json-response
           (complete-created-bootstrap-resource

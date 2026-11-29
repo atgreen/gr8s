@@ -1,3 +1,6 @@
+{{- if and .Values.gateway.enabled (not (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")) (not .Values.gateway.allowUnconstrainedServiceWrites) }}
+{{- fail "gateway.enabled needs admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (Kubernetes 1.30+) to hold the agent's Service and EndpointSlice writes to the Gateway's own; set gateway.allowUnconstrainedServiceWrites=true to install without it (podster-g4nm.34)" }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -21,9 +24,8 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, list, watch]
-  - apiGroups: [coordination.k8s.io]
-    resources: [leases]
-    verbs: [get, create, update]
+  # Lease and ConfigMap writes are in kube-system alone: see the Role below
+  # (podster-g4nm.34).
   {{- if and .Values.cni.enabled (eq .Values.overlay.backend "wireguard") }}
   # WireGuard overlay only. The agent publishes this node's WireGuard public key
   # as an annotation on its own Node object so peers can discover it; that needs
@@ -68,18 +70,131 @@ rules:
   - apiGroups: [gateway.networking.x-k8s.io]
     resources: [xlistenersets/status]
     verbs: [update, patch]
+  # The Gateway's Services (the leader's) and each node's EndpointSlices for them
+  # live in the Gateways' own namespaces, so these stay cluster-wide; the
+  # ValidatingAdmissionPolicy below holds them to the gr8s Gateway objects alone
+  # (podster-g4nm.34).
   - apiGroups: [""]
     resources: [services]
     verbs: [create, update, patch]
-  # Each node durably records Gateway listener ports; retired leases are kept.
-  - apiGroups: [""]
-    resources: [configmaps]
-    verbs: [create, update]
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]
     verbs: [create, update, patch, delete]
   {{- end }}
 ---
+# What the agent writes in one namespace: the gr8s-gateway leader Lease and each
+# node's Gateway listener-port ledger ConfigMap, both in kube-system
+# (start-foreign-gateway's lease namespace), rather than in every namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gr8s-net
+  namespace: kube-system
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+  {{- if .Values.gateway.enabled }}
+  # Each node durably records Gateway listener ports; retired leases are kept.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, update]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gr8s-net
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gr8s-net
+subjects:
+  - kind: ServiceAccount
+    name: gr8s-net
+    namespace: {{ .Release.Namespace }}
+---
+{{- if and .Values.gateway.enabled (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
+# RBAC can't name the objects a create may make, so the agent's cluster-wide
+# Service and EndpointSlice writes are held here to what the Gateway controller
+# makes: Services named gr8s-gateway-* owned by a Gateway, and EndpointSlices named
+# gr8s-gw-* that it manages for such a Service. A node agent can't then rewrite
+# another Service or publish endpoints for it (podster-g4nm.34).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gr8s-net-gateway-writes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [services]
+      - apiGroups: [discovery.k8s.io]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [endpointslices]
+  matchConditions:
+    - name: gr8s-net-agent
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:gr8s-net'"
+  validations:
+    - expression: >-
+        request.resource.resource == 'services'
+        ? (object != null
+           && object.metadata.name.startsWith('gr8s-gateway-')
+           && has(object.metadata.ownerReferences)
+           && object.metadata.ownerReferences.exists(r, r.kind == 'Gateway'
+                && r.apiVersion.startsWith('gateway.networking.k8s.io/'))
+           && (oldObject == null || oldObject.metadata.name.startsWith('gr8s-gateway-')))
+        : ((object == null
+            || (object.metadata.name.startsWith('gr8s-gw-')
+                && has(object.metadata.labels)
+                && 'endpointslice.kubernetes.io/managed-by' in object.metadata.labels
+                && object.metadata.labels['endpointslice.kubernetes.io/managed-by'] == 'gateway.gr8s.io'
+                && 'kubernetes.io/service-name' in object.metadata.labels
+                && object.metadata.labels['kubernetes.io/service-name'].startsWith('gr8s-gateway-')))
+           && (oldObject == null || oldObject.metadata.name.startsWith('gr8s-gw-')))
+      message: "gr8s-net writes only the gr8s Gateway's own Services and EndpointSlices"
+    # The Gateway's Service selects nothing and takes no externalIPs: its endpoints are
+    # the nodes' own slices. A node agent can't point it at other Pods or addresses.
+    - expression: >-
+        request.resource.resource != 'services' || object == null
+        || (!has(object.spec.selector) && !has(object.spec.externalIPs)
+            && has(object.spec.type) && object.spec.type == 'LoadBalancer')
+      message: "gr8s-net's Gateway Service is a selectorless LoadBalancer with no externalIPs"
+    # Each node's agent writes and deletes its own node's slices alone, named by the
+    # node its token is bound to (Kubernetes 1.30+ puts it in the token): one node's
+    # agent can't publish endpoints for, or remove, another's (podster-g4nm.34).
+    - expression: >-
+        request.resource.resource != 'endpointslices'
+        || !('authentication.kubernetes.io/node-name' in request.userInfo.extra)
+        || ((object == null
+             || (has(object.metadata.annotations)
+                 && 'gr8s.io/gateway-node' in object.metadata.annotations
+                 && object.metadata.annotations['gr8s.io/gateway-node']
+                    == request.userInfo.extra['authentication.kubernetes.io/node-name'][0]
+                 && (!has(object.endpoints)
+                     || object.endpoints.all(e, has(e.nodeName)
+                          && e.nodeName == request.userInfo.extra['authentication.kubernetes.io/node-name'][0]))))
+            && (oldObject == null
+                || (has(oldObject.metadata.annotations)
+                    && 'gr8s.io/gateway-node' in oldObject.metadata.annotations
+                    && oldObject.metadata.annotations['gr8s.io/gateway-node']
+                       == request.userInfo.extra['authentication.kubernetes.io/node-name'][0])))
+      message: "gr8s-net's agent writes only its own node's Gateway EndpointSlices"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gr8s-net-gateway-writes
+spec:
+  policyName: gr8s-net-gateway-writes
+  validationActions: [Deny]
+---
+{{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:

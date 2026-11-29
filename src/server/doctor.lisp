@@ -756,9 +756,10 @@ zone dropped inbound 7000 without a trace (podster-rnh). Returns the FAIL count.
                (note :ok "overlay firewall"
                      "no node network yet; gr8s programs overlay ACCEPTs when the node joins"))
               (t
-               (destructuring-bind (cidr interface port)
+               (destructuring-bind (cidr interface port &rest peers)
                    (node-network-overlay-firewall-identity network)
-                 (if (overlay-firewall-present-p cidr :interface interface :port port)
+                 (if (apply #'overlay-firewall-present-p cidr :interface interface :port port
+                            (and peers (list :peers (first peers))))
                      (note :ok "overlay firewall"
                            (format nil "firewalld admits the overlay (~A + source ~A + ~D/udp)"
                                    interface cidr port))

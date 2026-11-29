@@ -21,8 +21,10 @@
   (sampler "parentbased_always_on")
   (ratio 1d0)                   ; for the traceidratio samplers
   (resource '())                ; ((key . value) ...)
+  certificate                   ; CA file verifying the traces collector, or NIL: system roots
   logs-endpoint                 ; the logs URL when OTEL_LOGS_EXPORTER=otlp, else NIL
-  (logs-headers '()))
+  (logs-headers '())
+  logs-certificate)             ; CA file verifying the logs collector, or NIL: system roots
 
 (defun otel-environment (name)
   (let ((value (uiop:getenv name)))
@@ -74,6 +76,8 @@ go only when OTEL_LOGS_EXPORTER says otlp, not merely because an endpoint is set
      :endpoint (otel-traces-endpoint)
      :headers (otel-key-values (or (otel-environment "OTEL_EXPORTER_OTLP_TRACES_HEADERS")
                                    (otel-environment "OTEL_EXPORTER_OTLP_HEADERS")))
+     :certificate (or (otel-environment "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE")
+                      (otel-environment "OTEL_EXPORTER_OTLP_CERTIFICATE"))
      :sampler (string-downcase (or (otel-environment "OTEL_TRACES_SAMPLER") "parentbased_always_on"))
      :ratio (let ((ratio (ignore-errors (with-standard-io-syntax
                                           (let ((*read-eval* nil) (*read-default-float-format* 'double-float))
@@ -82,7 +86,9 @@ go only when OTEL_LOGS_EXPORTER says otlp, not merely because an endpoint is set
      :resource (reverse resource)
      :logs-endpoint (otel-logs-endpoint-from-environment)
      :logs-headers (otel-key-values (or (otel-environment "OTEL_EXPORTER_OTLP_LOGS_HEADERS")
-                                        (otel-environment "OTEL_EXPORTER_OTLP_HEADERS"))))))
+                                        (otel-environment "OTEL_EXPORTER_OTLP_HEADERS")))
+     :logs-certificate (or (otel-environment "OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE")
+                           (otel-environment "OTEL_EXPORTER_OTLP_CERTIFICATE")))))
 
 (defvar *otel-configuration* nil "The configuration, read from the environment when first needed.")
 
@@ -233,12 +239,16 @@ headers' values, or NIL), joining that trace or starting one; NIL when tracing i
           (bt:with-lock-held ((otel-queue-lock queue))
             (incf (getf (otel-queue-counts queue) (if sent :exported :failed)) (length batch))))))))
 
-(defun otel-post (url headers object)
-  "POST OBJECT as JSON to URL with HEADERS; true when the collector took it."
+(defun otel-post (url headers object &key ca-file)
+  "POST OBJECT as JSON to URL with HEADERS; true when the collector took it. An https
+collector must present a certificate that verifies for its host, against CA-FILE
+(OTEL_EXPORTER_OTLP_*CERTIFICATE) or else the system roots: HEADERS often carry the
+collector's credentials (podster-g4nm.21)."
   (multiple-value-bind (body status)
       (drakma:http-request url :method :post :content-type "application/json"
                                :content (gr8s.resources::stringify-to-utf-8-bytes object)
                                :additional-headers headers
+                               :verify :required :ca-file ca-file
                                :connection-timeout +otel-export-seconds+ :want-stream nil
                                :force-binary t :redirect nil :user-agent "gr8s-otel")
     (declare (ignore body))
@@ -290,4 +300,5 @@ headers' values, or NIL), joining that trace or starting one; NIL when tracing i
 (defun export-spans (configuration spans)
   "Send SPANS to the configured traces endpoint; true when the collector took them."
   (otel-post (otel-endpoint configuration) (otel-headers configuration)
-             (spans-request-object configuration spans)))
+             (spans-request-object configuration spans)
+             :ca-file (otel-certificate configuration)))

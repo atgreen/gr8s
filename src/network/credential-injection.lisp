@@ -99,6 +99,46 @@ profile name), each profile's in written order."
   (some (lambda (rule) (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule)))
         rules))
 
+;;; A path-scoped rule binds a credential to part of a host's API, so it must compare the
+;;; path the upstream will act on (podster-g4nm.10). A raw prefix of the request-target
+;;; doesn't: /repos/acme/widgets would match /repos/acme/widgets-secret, and
+;;; /repos/acme/widgets/../../user/keys, %2e%2e, //, ;params or an absolute-URI target
+;;; name another resource once the upstream normalizes them. Such a target is refused
+;;; rather than guessed at, and a prefix matches only at a segment boundary.
+
+(define-condition injection-path-ambiguous (error)
+  ((path :initarg :path :reader injection-path-ambiguous-path))
+  (:report (lambda (condition stream)
+             (format stream "request-target ~S is not a plain path a path-scoped credential rule can match"
+                     (injection-path-ambiguous-path condition))))
+  (:documentation "Signalled when a request for a host whose path-scoped rule could apply
+names a target that rule can't safely compare: the request is refused, not injected."))
+
+(defun injection-path-ambiguous-p (path)
+  "True when PATH, a request-target without its query, isn't a plain origin-form path:
+it doesn't begin with /, or holds an empty, . or .. segment, a ;parameter, a backslash,
+a fragment, a control or space character, or a percent-encoded dot, slash, backslash or
+overlong UTF-8 lead byte, any of which an upstream may resolve to another resource."
+  (or (zerop (length path))
+      (char/= (char path 0) #\/)
+      (search "//" path)
+      (find-if (lambda (char) (or (member char '(#\; #\\ #\#)) (<= (char-code char) 32) (= (char-code char) 127)))
+               path)
+      (some (lambda (encoded) (search encoded path :test #'char-equal))
+            '("%2e" "%2f" "%5c" "%c0" "%c1" "%00"))
+      (some (lambda (segment) (member segment '("." "..") :test #'string=))
+            (cl-ppcre:split "/" path))))
+
+(defun injection-path-prefix-p (prefix path)
+  "True when PREFIX, a rule's Prefix path, covers PATH: equal to it, or a leading part
+ending at a / (in PREFIX, or the next character of PATH)."
+  (let ((end (length prefix)))
+    (and (>= (length path) end)
+         (string= prefix path :end2 end)
+         (or (= end (length path))
+             (and (plusp end) (char= (char prefix (1- end)) #\/))
+             (char= (char path end) #\/)))))
+
 (defun matching-injection-rule (rules host scheme method path)
   "The first of RULES matching a request for PATH (without its query) by METHOD to HOST
 over SCHEME, or NIL."
@@ -106,7 +146,9 @@ over SCHEME, or NIL."
 
 (defun matching-injection-rules (rules host scheme method path)
   "Those of RULES matching a request for PATH (without its query) by METHOD to HOST over
-SCHEME, in order."
+SCHEME, in order. Signals INJECTION-PATH-AMBIGUOUS when a path-scoped rule otherwise
+matches and PATH isn't a plain path (INJECTION-PATH-AMBIGUOUS-P), so the request is
+refused rather than matched by a raw prefix (podster-g4nm.10)."
   (let ((path (subseq path 0 (or (position #\? path) (length path)))))
     (remove-if-not (lambda (rule)
                (and (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))
@@ -114,12 +156,15 @@ SCHEME, in order."
                     (or (null (injection-rule-methods rule))
                         (member (string-upcase method) (injection-rule-methods rule) :test #'equal))
                     (or (null (injection-rule-paths rule))
-                        (some (lambda (entry)
-                                (destructuring-bind (type . value) entry
-                                  (if (eq type :exact)
-                                      (string= value path)
-                                      (and (>= (length path) (length value)) (string= value path :end2 (length value))))))
-                              (injection-rule-paths rule)))))
+                        (progn
+                          (when (injection-path-ambiguous-p path)
+                            (error 'injection-path-ambiguous :path path))
+                          (some (lambda (entry)
+                                  (destructuring-bind (type . value) entry
+                                    (if (eq type :exact)
+                                        (string= value path)
+                                        (injection-path-prefix-p value path))))
+                                (injection-rule-paths rule))))))
              rules)))
 
 ;;; Stand-ins (podster-wv1w.27). A credential whose Secret records its stand-in is

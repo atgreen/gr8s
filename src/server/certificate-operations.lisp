@@ -216,7 +216,9 @@
                        (let* ((csr (gr8s.security::generate-node-key-and-csr member-id temporary-key))
                               (new-key (uiop:read-file-string temporary-key))
                               (new-certificate
-                                (gr8s.security::issue-raft-member-certificate pki member-id csr)))
+                                ;; It keeps the role it was enrolled as (podster-g4nm.2).
+                                (gr8s.security::issue-raft-member-certificate
+                                 pki member-id csr :role (gr8s.security::raft-certificate-enrolled-role leaf))))
                          (gr8s.apiserver::replace-leaf-key-pair
                           certificate-path key-path new-certificate new-key)))
                   (when (probe-file temporary-key) (delete-file temporary-key)))))))

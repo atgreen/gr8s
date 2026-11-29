@@ -123,25 +123,57 @@
       (is (stringp (gethash "renewalTime" status)))
       (is (stringp (gethash "notAfter" status))))))
 
-(test cert-manager-ca-issuer-signs-from-cluster-ca
+(defun cm-test-ca (&optional (common-name "tenant CA"))
+  "A fresh EC P-256 CA: (values certificate-pem key-pem parsed-certificate key)."
+  (multiple-value-bind (key public-key) (ironclad:generate-key-pair :secp256r1)
+    (let ((der (gr8s.security::ca-certificate-der key public-key :common-name common-name)))
+      (values (pure-tls/acme::wrap-pem "CERTIFICATE" der)
+              (pure-tls/acme::encode-ec-private-key-pem key)
+              (pure-tls:parse-certificate der)
+              key))))
+
+(defun cm-create-ca-secret (store namespace name cert-pem key-pem)
+  (gr8s.resources::create-core-resource store "secrets"
+    (gr8s.resources::core-object
+     "apiVersion" "v1" "kind" "Secret" "type" "kubernetes.io/tls"
+     "metadata" (gr8s.resources::core-object "name" name "namespace" namespace)
+     "data" (gr8s.controllers::cm-tls-secret-data cert-pem key-pem))
+    namespace))
+
+(test cert-manager-ca-issuer-signs-from-secret-ca
+  ;; The ca issuer signs with the CA in spec.ca.secretName, never the cluster
+  ;; CA, and stamps the API issuance profile (podster-g4nm.1).
   (with-temporary-store (store directory)
-    (let ((pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki-root/" (uiop:ensure-directory-pathname directory)))))
+    (let ((pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki-root/" (uiop:ensure-directory-pathname directory))))
+          (certificate (cm-parse "{\"apiVersion\":\"cert-manager.io/v1\",\"kind\":\"Certificate\",\"metadata\":{\"name\":\"svc\",\"namespace\":\"certs\"},\"spec\":{\"secretName\":\"svc-tls\",\"issuerRef\":{\"name\":\"ca\",\"kind\":\"Issuer\"},\"dnsNames\":[\"svc.example.com\"]}}")))
       (gr8s.resources::create-core-resource store "issuers" (cm-parse *cm-ca-issuer*) "certs")
-      (gr8s.resources::create-core-resource store "certificates"
-        (cm-parse "{\"apiVersion\":\"cert-manager.io/v1\",\"kind\":\"Certificate\",\"metadata\":{\"name\":\"svc\",\"namespace\":\"certs\"},\"spec\":{\"secretName\":\"svc-tls\",\"issuerRef\":{\"name\":\"ca\",\"kind\":\"Issuer\"},\"dnsNames\":[\"svc.example.com\"]}}")
-        "certs")
+      (gr8s.resources::create-core-resource store "certificates" certificate "certs")
+      ;; Without its Secret the ca issuer issues nothing.
       (gr8s.controllers::reconcile-certificates store pki)
-      (let ((cert-pem (cm-secret-pem store "certs" "svc-tls" "tls.crt")))
-        (is (stringp cert-pem))
-        (let ((leaf (first (handler-bind ((warning #'muffle-warning))
-                             (pure-tls:load-certificate-chain (cm-write-temp cert-pem directory "svc.crt"))))))
-          (is (not (null leaf)))
-          ;; A clean verify against the cluster CA means the leaf was CA-signed
-          ;; (verify-certificate-chain signals on any failure).
-          (is (progn (pure-tls::verify-certificate-chain
-                      (list leaf) (list (gr8s.security::cluster-pki-ca-certificate pki))
-                      :purpose :server-auth :trust-anchor-mode :replace)
-                     t)))))))
+      (is (null (cm-secret-pem store "certs" "svc-tls" "tls.crt")))
+      ;; A Secret holding the cluster CA is refused too.
+      (cm-create-ca-secret store "certs" "ca-key-pair"
+                           (uiop:read-file-string (gr8s.security::cluster-pki-ca-certificate-path pki))
+                           (uiop:read-file-string (gr8s.security::cluster-pki-ca-private-key-path pki)))
+      (gr8s.controllers::reconcile-certificates store pki)
+      (is (null (cm-secret-pem store "certs" "svc-tls" "tls.crt")))
+      (gr8s.resources::delete-core-resource store "secrets" "certs" "ca-key-pair")
+      (multiple-value-bind (ca-pem ca-key-pem ca) (cm-test-ca)
+        (cm-create-ca-secret store "certs" "ca-key-pair" ca-pem ca-key-pem)
+        (gr8s.controllers::reconcile-certificates store pki)
+        (let ((cert-pem (cm-secret-pem store "certs" "svc-tls" "tls.crt")))
+          (is (stringp cert-pem))
+          (let ((leaf (first (handler-bind ((warning #'muffle-warning))
+                               (pure-tls:load-certificate-chain (cm-write-temp cert-pem directory "svc.crt"))))))
+            (is (not (null leaf)))
+            ;; verify-certificate-chain signals on any failure.
+            (is (progn (pure-tls::verify-certificate-chain
+                        (list leaf) (list ca) :purpose :server-auth :trust-anchor-mode :replace)
+                       t))
+            (signals error (pure-tls::verify-certificate-chain
+                            (list leaf) (list (gr8s.security::cluster-pki-ca-certificate pki))
+                            :purpose :server-auth :trust-anchor-mode :replace))
+            (is (gr8s.security:api-csr-profile-certificate-p leaf))))))))
 
 (test cert-manager-reissues-after-renewal-time
   (with-temporary-store (store directory)
@@ -242,17 +274,21 @@
 
 (test managed-ca-leaf-passes-strict-openssl-chain-validation
   (with-temporary-pki (pki root)
-    (multiple-value-bind (subject signer issuer)
-        (gr8s.controllers::cm-issuer-signer pki (gr8s.resources::core-object "ca" (gr8s.resources::core-object)))
+    (values pki)
+    (multiple-value-bind (ca-pem ca-key-pem issuer signer) (cm-test-ca)
+      (declare (ignore ca-key-pem))
       (multiple-value-bind (certificate key before after)
           (gr8s.controllers::cm-issue-leaf :common-name "strict.test" :dns-names '("strict.test")
-                                          :duration-seconds 3600 :issuer-subject-der subject
+                                          :duration-seconds 3600
+                                          :issuer-subject-der (gr8s.controllers::cm-certificate-name-der issuer)
                                           :signer-key signer :issuer-certificate issuer)
         (declare (ignore key before after))
-        (let ((path (merge-pathnames "managed-strict.crt" root)))
+        (let ((path (merge-pathnames "managed-strict.crt" root))
+              (ca-path (merge-pathnames "managed-strict-ca.crt" root)))
           (with-open-file (out path :direction :output :if-exists :error) (write-string certificate out))
+          (with-open-file (out ca-path :direction :output :if-exists :error) (write-string ca-pem out))
           (multiple-value-bind (out err status)
               (uiop:run-program (list "openssl" "verify" "-x509_strict" "-purpose" "sslserver"
-                                     "-CAfile" (namestring (gr8s.security::cluster-pki-ca-certificate-path pki))
+                                     "-CAfile" (namestring ca-path)
                                      (namestring path)) :output :string :error-output :string :ignore-error-status t)
             (is (zerop status) "Managed leaf strict validation failed: ~A ~A" out err)))))))

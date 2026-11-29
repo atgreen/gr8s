@@ -233,30 +233,44 @@ event is a bare mount/permission error that points nowhere useful (podster-swg).
 
 (defun safe-delete-volume-tree (path)
   "Delete PATH's tree as root without following links or crossing into another filesystem.
-Tenants control these names, so a planted symbolic link must never redirect a deletion."
+Tenants control these names, so a planted symbolic link must never redirect a deletion:
+each entry is removed beneath a descriptor for its own directory, never by a full path
+re-resolved after a tenant could swap one of its components (podster-g4nm.19)."
   (let* ((root (string-right-trim "/" path))
-         (root-stat (handler-case (sb-posix:lstat root)
-                      (sb-posix:syscall-error (condition)
-                        (if (= sb-posix:enoent (sb-posix:syscall-errno condition))
-                            (return-from safe-delete-volume-tree nil)
-                            (error condition)))))
-         (device (sb-posix:stat-dev root-stat)))
-    (labels ((directory-p (stat)
-               (= sb-posix:s-ifdir (logand (sb-posix:stat-mode stat) sb-posix:s-ifmt)))
-             (children (directory)
-               (let ((handle (sb-posix:opendir directory)))
-                 (unwind-protect
-                      (loop for entry = (sb-posix:readdir handle)
-                            until (sb-alien:null-alien entry)
-                            for name = (sb-posix:dirent-name entry)
-                            unless (member name '("." "..") :test #'equal) collect name)
-                   (sb-posix:closedir handle))))
-             (remove-entry (entry stat)
-               (cond ((not (directory-p stat)) (sb-posix:unlink entry))
-                     ((/= device (sb-posix:stat-dev stat))
-                      (error 'runtime-error :message "Refusing to delete a volume tree across a mount"))
-                     (t (dolist (name (children entry))
-                          (let ((child (format nil "~A/~A" entry name)))
-                            (remove-entry child (sb-posix:lstat child))))
-                        (sb-posix:rmdir entry)))))
-      (remove-entry root root-stat))))
+         (slash (position #\/ root :from-end t))
+         (parent-path (cond ((null slash) ".") ((zerop slash) "/") (t (subseq root 0 slash))))
+         (leaf (if slash (subseq root (1+ slash)) root))
+         (parent nil) (entry nil))
+    (flet ((missing (condition)
+             (if (= sb-posix:enoent (sb-posix:syscall-errno condition))
+                 (return-from safe-delete-volume-tree nil)
+                 (error condition))))
+      (unwind-protect
+           (progn
+             ;; The parent is the provisioner's own directory, not a tenant's.
+             (setf parent (handler-case (sb-posix:open parent-path (logior sb-posix:o-rdonly sb-posix:o-directory))
+                            (sb-posix:syscall-error (condition) (missing condition)))
+                   entry (handler-case (open-volume-entry parent leaf)
+                           (sb-posix:syscall-error (condition) (missing condition))))
+             (let ((device (sb-posix:stat-dev (sb-posix:fstat entry))))
+               (labels ((remove-entry (directory name entry)
+                          ;; ENTRY is an O_PATH descriptor for NAME beneath the descriptor DIRECTORY.
+                          (let ((stat (sb-posix:fstat entry)))
+                            (cond ((/= sb-posix:s-ifdir (logand (sb-posix:stat-mode stat) sb-posix:s-ifmt))
+                                   (volume-call (%volume-unlinkat directory name 0) 'unlinkat))
+                                  ((/= device (sb-posix:stat-dev stat))
+                                   (error 'runtime-error :message "Refusing to delete a volume tree across a mount"))
+                                  (t
+                                   (let ((handle (open-volume-directory entry)))
+                                     (unwind-protect
+                                          (dolist (child (volume-directory-names handle))
+                                            (let ((child-entry (open-volume-entry handle child)))
+                                              (unwind-protect (remove-entry handle child child-entry)
+                                                (sb-posix:close child-entry))))
+                                       (sb-posix:close handle)))
+                                   ;; AT_REMOVEDIR
+                                   (volume-call (%volume-unlinkat directory name #x200) 'unlinkat))))))
+                 (remove-entry parent leaf entry)
+                 t)))
+        (when entry (sb-posix:close entry))
+        (when parent (sb-posix:close parent))))))

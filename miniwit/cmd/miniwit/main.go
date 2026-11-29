@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +30,7 @@ var version = "0.1.0-dev"
 type config struct {
 	joinAddress string
 	joinToken   string
+	tokenFile   string
 	caPin       string
 	memberID    string
 	nodeName    string
@@ -46,7 +49,8 @@ func main() {
 
 	cfg := config{}
 	flag.StringVar(&cfg.joinAddress, "join-address", "", "host:port of a current cluster member to enroll and join through")
-	flag.StringVar(&cfg.joinToken, "join-token", "", "one-time Raft join token (from `gr8s join-token --role witness`)")
+	flag.StringVar(&cfg.joinToken, "join-token", "", "one-time Raft join token (from `gr8s join-token --role witness`); prefer -join-token-file or MINIWIT_JOIN_TOKEN, as arguments are visible to every local user")
+	flag.StringVar(&cfg.tokenFile, "join-token-file", "", "read the one-time Raft join token from this file")
 	flag.StringVar(&cfg.caPin, "ca-pin", "", "SHA-256 hex fingerprint of the cluster CA (the join token's caPin)")
 	flag.StringVar(&cfg.memberID, "member-id", "", "this witness's member id (becomes its certificate CN)")
 	flag.StringVar(&cfg.nodeName, "node-name", "", "the node name the join token is bound to")
@@ -70,6 +74,19 @@ func main() {
 }
 
 func run(cfg config) error {
+	// A token in the arguments is readable by every local user in
+	// /proc/PID/cmdline; a file or the environment is not (podster-g4nm.22).
+	if cfg.joinToken == "" && cfg.tokenFile != "" {
+		b, err := os.ReadFile(cfg.tokenFile)
+		if err != nil {
+			return fmt.Errorf("-join-token-file: %w", err)
+		}
+		cfg.joinToken = strings.TrimSpace(string(b))
+	}
+	if cfg.joinToken == "" {
+		cfg.joinToken = os.Getenv("MINIWIT_JOIN_TOKEN")
+	}
+	os.Unsetenv("MINIWIT_JOIN_TOKEN")
 	for name, v := range map[string]string{
 		"-join-address": cfg.joinAddress, "-join-token": cfg.joinToken,
 		"-ca-pin": cfg.caPin, "-member-id": cfg.memberID, "-node-name": cfg.nodeName,

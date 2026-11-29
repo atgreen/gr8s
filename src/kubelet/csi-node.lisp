@@ -235,10 +235,12 @@ result is always a mount capability, never block."
   (when table (loop for key being the hash-keys of table using (hash-value value) collect (cons key value))))
 
 (defun csi-secret-data (store reference namespace)
-  "Decode a Secret named by a CSI secret reference, as drivers expect."
+  "Decode a Secret named by a CSI secret reference, as drivers expect.
+NAMESPACE, a Pod's for an inline volume, always wins over one the reference names: only
+a PersistentVolume's reference, passed with NAMESPACE NIL, may name another (podster-g4nm.11)."
   (when reference
     (let* ((secret (handler-case
-                       (get-core-resource store "secrets" (gethash "namespace" reference namespace) (gethash "name" reference))
+                       (get-core-resource store "secrets" (or namespace (gethash "namespace" reference)) (gethash "name" reference))
                      (kubernetes-error ()
                        (error 'runtime-error :message "A CSI volume's Secret is not available to this node"))))
            (data (gethash "data" secret)))

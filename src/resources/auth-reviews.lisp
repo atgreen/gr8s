@@ -232,8 +232,10 @@
                (dns-label-p (fifth parts)) (dns-subdomain-p (seventh parts)))
       (values (fifth parts) (seventh parts)))))
 
-(defun token-request-binding (store namespace reference)
-  "Resolve a TokenRequest's boundObjectRef to the (kind name uid) binding and any node it runs on."
+(defun token-request-binding (store namespace account-name reference)
+  "Resolve a TokenRequest's boundObjectRef to the (kind name uid) binding and any node it runs on.
+A Pod must run as ACCOUNT-NAME, the account the token is for, as upstream requires
+(podster-g4nm.28)."
   (let* ((kind (gethash "kind" reference)) (name (gethash "name" reference)) (uid (gethash "uid" reference))
          (object (handler-case
                      (cond ((equal kind "Pod") (pod-to-object (get-pod store namespace name)))
@@ -245,6 +247,15 @@
                          (error condition))))))
     (when (and uid (plusp (length uid)) (not (equal uid (gethash "uid" (gethash "metadata" object)))))
       (core-resource-error 409 "Conflict" "The bound object's UID has changed"))
+    (when (equal kind "Pod")
+      (let ((pod-account (let ((spec (gethash "spec" object)))
+                           (and (hash-table-p spec) (gethash "serviceAccountName" spec)))))
+        (unless (equal account-name (if (and (stringp pod-account) (plusp (length pod-account)))
+                                        pod-account
+                                        "default"))
+          (core-resource-error 400 "BadRequest"
+                               "Cannot bind token for serviceaccount ~S to pod running with different serviceaccount name"
+                               account-name))))
     (list (string-downcase kind) name (gethash "uid" (gethash "metadata" object)))))
 
 (defun rfc3339-from-unix (seconds)
@@ -264,7 +275,7 @@
                       (if (member value '(nil null 0)) +service-account-token-default-seconds+ value)))
            (audiences (let ((value (gethash "audiences" spec))) (if (member value '(nil null)) #() value)))
            (reference (gethash "boundObjectRef" spec))
-           (binding (when (hash-table-p reference) (token-request-binding store namespace reference))))
+           (binding (when (hash-table-p reference) (token-request-binding store namespace name reference))))
       (validate-template-shape request (template-schema "io.k8s.api.authentication.v1.TokenRequest") "TokenRequest")
       (unless (and (integerp seconds) (<= +service-account-token-minimum-seconds+ seconds +service-account-token-maximum-seconds+))
         (core-resource-error 422 "Invalid" "spec.expirationSeconds may not specify a duration less than 10 minutes or more than 2^32 seconds"))

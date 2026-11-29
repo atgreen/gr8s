@@ -289,11 +289,20 @@ resource[/name]) or (verb x nonResourceURL) the rule confers."
                 groups))
              verbs))))))
 
-(defun confirm-rbac-role-grant-authorized (store identity rules cluster-p name namespace)
+(defparameter +rbac-full-authority-rules+
+  (vector (core-object "verbs" #("*") "apiGroups" #("*") "resources" #("*"))
+          (core-object "verbs" #("*") "nonResourceURLs" #("*")))
+  "Upstream's fullAuthority: every verb on every resource and every non-resource URL.")
+
+(defun confirm-rbac-role-grant-authorized (store identity rules cluster-p name namespace
+                                           &key aggregating)
   "Reject a Role/ClusterRole write that grants permissions IDENTITY does not hold,
 unless IDENTITY has the 'escalate' verb on the role resource -- upstream's
-privilege-escalation prevention for roles/clusterroles. A NIL IDENTITY (internal
-or bootstrap write) and system:masters are allowed; the latter via the authorizer."
+privilege-escalation prevention for roles/clusterroles. AGGREGATING (the new or the
+stored ClusterRole has an aggregationRule, which can gather any role's rules) needs,
+as upstream's does, 'escalate' or full authority (podster-g4nm.8). A NIL IDENTITY
+(internal or bootstrap write) and system:masters are allowed; the latter via the
+authorizer."
   (when (and store identity)
     (let ((role-resource (if cluster-p "clusterroles" "roles")))
       (unless (service-account-authorized-p store identity "escalate"
@@ -303,13 +312,21 @@ or bootstrap write) and system:masters are allowed; the latter via the authorize
                 do (core-resource-error
                     403 "Forbidden"
                     "User ~A may not grant RBAC permissions it does not itself hold (needs 'escalate' on ~A)"
-                    (api-identity-username identity) role-resource))))))
+                    (api-identity-username identity) role-resource))
+        (when aggregating
+          (loop for rule across +rbac-full-authority-rules+
+                unless (rbac-identity-covers-rule-p store identity rule nil)
+                  do (core-resource-error
+                      403 "Forbidden"
+                      "User ~A must have cluster-admin privileges to use the aggregationRule (or 'escalate' on ~A)"
+                      (api-identity-username identity) role-resource)))))))
 
 (defun confirm-rbac-binding-authorized (store identity object cluster-p namespace)
   "Reject a RoleBinding/ClusterRoleBinding write to a role whose permissions IDENTITY
 does not hold, unless IDENTITY has the 'bind' verb on the referenced role --
-upstream's privilege-escalation prevention for bindings. A NIL IDENTITY and
-system:masters are allowed."
+upstream's privilege-escalation prevention for bindings. A role that can't be resolved
+is refused, as upstream does, so a binding can't wait for a role created later
+(podster-g4nm.9). A NIL IDENTITY and system:masters are allowed."
   (when (and store identity)
     (let* ((ref (gethash "roleRef" object))
            (cluster-role-p (equal "ClusterRole" (gethash "kind" ref)))
@@ -322,13 +339,17 @@ system:masters are allowed."
                                             "rbac.authorization.k8s.io" role-resource role-name role-namespace)
         (let ((role (handler-case (get-core-resource store role-resource role-namespace role-name)
                       (kubernetes-error () nil))))
-          (when role
-            (loop for rule across (gethash "rules" role #())
-                  unless (rbac-identity-covers-rule-p store identity rule covering-namespace)
-                    do (core-resource-error
-                        403 "Forbidden"
-                        "User ~A may not bind role ~A whose permissions it does not itself hold (needs 'bind')"
-                        (api-identity-username identity) role-name))))))))
+          (unless role
+            (core-resource-error
+             403 "Forbidden"
+             "User ~A may not bind role ~A, which can't be resolved (needs 'bind')"
+             (api-identity-username identity) role-name))
+          (loop for rule across (gethash "rules" role #())
+                unless (rbac-identity-covers-rule-p store identity rule covering-namespace)
+                  do (core-resource-error
+                      403 "Forbidden"
+                      "User ~A may not bind role ~A whose permissions it does not itself hold (needs 'bind')"
+                      (api-identity-username identity) role-name)))))))
 
 (defun ensure-default-service-account (store namespace)
   "Create the namespace's default ServiceAccount without replacing an existing identity.

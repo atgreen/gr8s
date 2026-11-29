@@ -17,18 +17,37 @@
       "registry-1.docker.io"
       registry-host))
 
-(defun containerd-registry-hosts-text (registry-host mirror-port)
+(defvar *oci-mirror-token* nil
+  "This agent process's loopback mirror token, made when first needed, never at build time.")
+
+(defvar *oci-mirror-token-lock* (bt:make-lock "gr8s OCI mirror token"))
+
+(defun oci-mirror-process-token ()
+  "Return the random token that containerd sends the loopback mirror with every request.
+Any local process can connect to 127.0.0.1, so the mirror serves only a caller that
+read it from the root-only hosts.toml (podster-g4nm.31). A new agent process makes a
+new one, and rewrites hosts.toml before each pull."
+  (bt:with-lock-held (*oci-mirror-token-lock*)
+    (or *oci-mirror-token*
+        (setf *oci-mirror-token*
+              (ironclad:byte-array-to-hex-string (ironclad:random-data 32))))))
+
+(defun containerd-registry-hosts-text (registry-host mirror-port
+                                       &optional (token (oci-mirror-process-token)))
   "Render strict containerd hosts.toml with no direct-registry escape hatch.
 The original host is carried in a fixed header; only the lease-holding mirror
-may fetch a missing blob from it."
+may fetch a missing blob from it. TOKEN, in a second header, admits containerd
+to the mirror."
   (unless (valid-registry-host-p registry-host)
     (error "Invalid OCI registry host ~S" registry-host))
   (unless (typep mirror-port '(integer 1 65535))
     (error "Invalid OCI mirror port ~S" mirror-port))
+  (unless (and (stringp token) (plusp (length token)) (every #'alphanumericp token))
+    (error "Invalid OCI mirror token"))
   (let ((origin (registry-origin-host registry-host)))
    (format nil
-          "server = \"http://127.0.0.1:~D\"~%~%[host.\"http://127.0.0.1:~D\"]~%  capabilities = [\"pull\", \"resolve\"]~%  [host.\"http://127.0.0.1:~D\".header]~%    X-Gr8s-Upstream = [\"~A\"]~%"
-          mirror-port mirror-port mirror-port origin)))
+          "server = \"http://127.0.0.1:~D\"~%~%[host.\"http://127.0.0.1:~D\"]~%  capabilities = [\"pull\", \"resolve\"]~%  [host.\"http://127.0.0.1:~D\".header]~%    X-Gr8s-Upstream = [\"~A\"]~%    X-Gr8s-Mirror-Token = [\"~A\"]~%"
+          mirror-port mirror-port mirror-port origin token)))
 
 (defun registry-host-config-path (directory registry-host)
   (merge-pathnames (format nil "~A/hosts.toml" registry-host)
@@ -36,13 +55,37 @@ may fetch a missing blob from it."
 
 (defun ensure-containerd-registry-host-config
     (directory registry-host mirror-port)
-  (let ((path (registry-host-config-path directory registry-host)))
+  "Replace REGISTRY-HOST's hosts.toml under DIRECTORY. It holds the mirror token, so it
+is written mode 0600 through an exclusive temporary file and renamed into place: no
+other user ever opens it (podster-g4nm.31)."
+  (let* ((path (registry-host-config-path directory registry-host))
+         (text (containerd-registry-hosts-text registry-host mirror-port))
+         (temporary (make-pathname
+                     :name (format nil ".hosts-~A"
+                                   (ironclad:byte-array-to-hex-string (ironclad:random-data 12)))
+                     :type "tmp" :defaults path)))
     (ensure-directories-exist path)
-    (with-open-file (stream path :direction :output :if-exists :supersede
-                                 :if-does-not-exist :create)
-      (write-string (containerd-registry-hosts-text registry-host mirror-port)
-                    stream))
+    (unwind-protect
+         (let ((stream (sb-sys:make-fd-stream
+                        (sb-posix:open (namestring temporary)
+                                       (logior sb-posix:o-wronly sb-posix:o-creat sb-posix:o-excl)
+                                       #o600)
+                        :output t :element-type 'character :external-format :utf-8
+                        :auto-close t)))
+           (unwind-protect (write-string text stream)
+             (close stream))
+           (uiop:rename-file-overwriting-target temporary path))
+      (when (probe-file temporary)
+        (delete-file temporary)))
     path))
+
+(defun oci-mirror-token-valid-p (presented expected)
+  "True when PRESENTED, a request's mirror token header, is EXPECTED, compared in constant time."
+  (and (stringp presented) (stringp expected)
+       (= (length presented) (length expected))
+       (every (lambda (character) (char< character (code-char 128))) presented)
+       (ironclad:constant-time-equal (ironclad:ascii-string-to-byte-array presented)
+                                     (ironclad:ascii-string-to-byte-array expected))))
 
 (defun upstream-request-headers (headers)
   "Forward only registry negotiation and authorization headers. Hop-by-hop and
@@ -268,7 +311,7 @@ announcing this node as a peer without claiming the authoritative origin seed."
 
 (defstruct (oci-mirror (:constructor %make-oci-mirror))
   cache tracker-call peer-fetch origin-fetch publish-seed proxy-request
-  acceptor)
+  acceptor token)
 
 (defclass oci-mirror-acceptor (hunchentoot:easy-acceptor)
   ((mirror :initarg :mirror :reader acceptor-oci-mirror)))
@@ -280,7 +323,8 @@ so registry credentials remain request-scoped and peer transport remains mTLS."
   (%make-oci-mirror
    :cache (make-oci-blob-cache directory) :tracker-call tracker-call
    :peer-fetch peer-fetch :origin-fetch origin-fetch
-   :publish-seed publish-seed :proxy-request proxy-request))
+   :publish-seed publish-seed :proxy-request proxy-request
+   :token (oci-mirror-process-token)))
 
 (defun oci-blob-request (path)
   (multiple-value-bind (match captures)
@@ -341,6 +385,11 @@ all other endpoints are credential-preserving upstream proxy requests."
 
 (defmethod hunchentoot:acceptor-dispatch-request
     ((acceptor oci-mirror-acceptor) request)
+  ;; Only containerd, which read the token from root-only hosts.toml, is served.
+  (unless (oci-mirror-token-valid-p (hunchentoot:header-in* :x-gr8s-mirror-token request)
+                                    (oci-mirror-token (acceptor-oci-mirror acceptor)))
+    (setf (hunchentoot:return-code*) 403)
+    (return-from hunchentoot:acceptor-dispatch-request "forbidden"))
   (handle-oci-mirror-request
    (acceptor-oci-mirror acceptor)
    (hunchentoot:request-method* request)
