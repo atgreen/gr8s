@@ -168,6 +168,9 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8 --hide PATH` (and a policy's `hide` list) shows the command files such as a
+  project's `.env` or `*.pem` empty and read-only, so their secrets can't reach what
+  it sends; a pattern without a slash matches at any depth (podster-biu5).
 - `gr8`'s question about a refused host takes **d**, deny always: the host goes into
   the policy file's new `refuse` list, and gr8 doesn't ask about it again
   (podster-wjki).

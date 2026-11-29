@@ -116,6 +116,12 @@ func buildView(hostRoot string, config Config) (*view, error) {
 			return nil, err
 		}
 	}
+	// Last, so a hidden file inside a grant or the working directory stays hidden.
+	for _, path := range config.Hide {
+		if err := hide(hostRoot, filepath.Join(hostRoot, path)); err != nil {
+			return nil, fmt.Errorf("hiding %s: %w", path, err)
+		}
+	}
 	for _, name := range []string{"/etc/resolv.conf", "/etc/hosts", "/etc/hostname"} {
 		if _, err := os.Stat(name); err != nil {
 			continue
@@ -129,6 +135,31 @@ func buildView(hostRoot string, config Config) (*view, error) {
 		}
 	}
 	return result, nil
+}
+
+// hide covers target, a file or a directory, with an empty read-only one, so the
+// command reads nothing and a write fails rather than going anywhere.
+func hide(hostRoot, target string) error {
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.IsDir() {
+		return unix.Mount("tmpfs", target, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "mode=0555")
+	}
+	empty := filepath.Join(hostRoot, trustDirectory, "hidden")
+	if _, err := os.Stat(empty); err != nil {
+		if err := os.MkdirAll(filepath.Dir(empty), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(empty, nil, 0o444); err != nil {
+			return err
+		}
+	}
+	return bindOver(empty, target, true)
 }
 
 type heldBind struct {

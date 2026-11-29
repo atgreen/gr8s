@@ -23,6 +23,9 @@ type Config struct {
 	Placeholders []string
 	ReadOnly     []string
 	ReadWrite    []string
+	// Hide are paths the command sees empty and can't write, such as a project's
+	// .env: a file reads as /dev/null, a directory as an empty one (podster-biu5).
+	Hide []string
 	// Sockets are the host's Wayland and audio sockets, bound at the same paths in
 	// the sandbox's fresh /run (podster-wv1w.15).
 	Sockets []string
@@ -59,6 +62,8 @@ func ParseArgs(args []string) (Config, error) {
 			config.ReadOnly = append(config.ReadOnly, value)
 		case "--rw":
 			config.ReadWrite = append(config.ReadWrite, value)
+		case "--hide":
+			config.Hide = append(config.Hide, value)
 		case "--socket":
 			if !strings.HasPrefix(value, "/run/user/") {
 				return Config{}, fmt.Errorf("--socket must be in a user's runtime directory, not %q", value)
