@@ -323,3 +323,16 @@ func TestProtectedMadeNamesOnlyNewOnes(t *testing.T) {
 		t.Errorf("made %v", got)
 	}
 }
+
+func TestParsePublish(t *testing.T) {
+	for spec, want := range map[string]Published{"3000": {3000, 3000}, "8080:3000": {8080, 3000}} {
+		if got, err := ParsePublish(spec); err != nil || got != want {
+			t.Errorf("%s: %v %v", spec, got, err)
+		}
+	}
+	for _, bad := range []string{"", "x", "0", "70000", "80:", ":80", "1:2:3"} {
+		if _, err := ParsePublish(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

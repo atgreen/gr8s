@@ -168,6 +168,9 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8 --publish PORT` (or `HOST:SANDBOX`) serves a dev server the command runs on
+  this machine's `127.0.0.1` for the run; gr8 users' grant now includes
+  `pods/portforward` (podster-rm2z).
 - Every gr8 command reads, read-only, the language runtimes people install in home
   (`~/.local/bin`, `~/.cargo/bin`, `~/.rustup`, `~/.nvm`, `~/.pyenv`, uv's Pythons,
   `~/go/bin` and others), leaving out the credentials kept beside them and caches,

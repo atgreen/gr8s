@@ -115,6 +115,7 @@ gr8 [flags] COMMAND [ARG...]
 | Flag | Meaning |
 |---|---|
 | `--allow HOSTNAME` | Let this run reach HOSTNAME. Repeatable; `*.example.com` matches subdomains. |
+| `--publish PORT` | Serve the sandbox's PORT on this machine's `127.0.0.1` while the run lasts; `HOST:SANDBOX` picks another host port. Repeatable. |
 | `--ro PATH` | Also allow reading PATH. Repeatable. |
 | `--rw PATH` | Also allow writing PATH. Repeatable. |
 | `--env NAME` | Pass environment variable NAME through. Repeatable. |
@@ -213,6 +214,21 @@ the host:
   `HOME`, `USER`, `LOGNAME`, `SHELL`, `EDITOR`, `VISUAL`, `PAGER` and `NO_COLOR`
   pass through. Anything else, such as `SSH_AUTH_SOCK`, `*_TOKEN` or `AWS_*`,
   passes only when named with `--env`; the profile can add stand-ins.
+
+## Dev servers
+
+A server the command starts listens inside its sandbox. `--publish` serves its port
+on this machine's loopback, for as long as the run lasts:
+
+```console
+$ gr8 --publish 5173 npm run dev
+gr8: http://127.0.0.1:5173 reaches the sandbox's port 5173
+```
+
+`--publish 8080:3000` serves the sandbox's port 3000 at `127.0.0.1:8080`. Only
+`127.0.0.1` is bound, so other machines can't reach the server. The connections go
+through the API server's `pods/portforward`, which a gr8 user's grant includes; a
+grant from before it did is renewed by `gr8 --setup`.
 
 ## CPU and memory
 
