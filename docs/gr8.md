@@ -244,6 +244,27 @@ the host:
   pass through. Anything else, such as `SSH_AUTH_SOCK`, `*_TOKEN` or `AWS_*`,
   passes only when named with `--env`; the profile can add stand-ins.
 
+## What each run did
+
+gr8 keeps a record of each run in `~/.local/state/gr8/history.jsonl`, which the
+sandbox can't reach: the command, where and when it ran, its exit status, the hosts
+it reached and was refused, and the files it changed.
+
+```console
+$ gr8 --history
+2026-11-29 03:31  curl -s -o /dev/null https://example.com        exit 0, 3s
+    in /home/you/project
+    reached example.com (1)
+2026-11-29 03:32  sh -c echo work >> README                         exit 0, 2s
+    in /home/you/project
+    changed README
+$ gr8 --history-verify
+gr8: the history's 2 runs are as gr8 wrote them
+```
+
+Each record holds the SHA-256 of the line before it, so a record changed or taken
+out breaks the chain, and `--history-verify` says where. Neither needs the cluster.
+
 ## Dev servers
 
 A server the command starts listens inside its sandbox. `--publish` serves its port
