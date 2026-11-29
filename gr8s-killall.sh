@@ -14,6 +14,8 @@ state_root=$root/var/lib/gr8s
 runtime_root=$root/run/gr8s
 cgroup_root=${GR8S_CGROUP_ROOT:-/sys/fs/cgroup}
 proc_root=${GR8S_PROC_ROOT:-/proc}
+# The uid gr8s's shims run as: root, unless a rootless test says otherwise.
+shim_uid=${GR8S_SHIM_UID:-0}
 
 case "$systemctl_timeout" in
   *[!0-9]*|''|0)
@@ -36,6 +38,12 @@ unit_has_processes() {
 # Containers run in cgroups of their own, outside the service units, and outlive
 # their shims. Find them through the shims gr8s started -- those run from its
 # state tree -- while the shims are still their parents.
+#
+# Any user can name a process whatever it likes, so a command line proves
+# nothing (podster-g4nm.30). A shim is one whose executable, as the kernel
+# records it, is in the state tree, and that runs as root; and only a container
+# cgroup of gr8s's containerd namespace is ever killed, never a service, a
+# session or the root.
 workload_cgroups=
 for cmdline in "$proc_root"/[0-9]*/cmdline; do
   [ -r "$cmdline" ] || continue
@@ -45,10 +53,20 @@ for cmdline in "$proc_root"/[0-9]*/cmdline; do
     *) continue ;;
   esac
   shim=${cmdline%/cmdline}
+  executable=$(readlink "$shim/exe" 2>/dev/null) || continue
+  executable=${executable%" (deleted)"}
+  case "$executable" in
+    "$state_root"/*/containerd-shim-*) ;;
+    *) continue ;;
+  esac
+  owner=$(stat -c %u "$shim" 2>/dev/null) || continue
+  [ "$owner" = "$shim_uid" ] || continue
   for child in $(cat "$shim"/task/*/children 2>/dev/null); do
     group=$(sed -n 's/^0:://p' "$proc_root/$child/cgroup" 2>/dev/null) || continue
     case "$group" in
-      ''|/) continue ;;
+      *..*) continue ;;
+      /k8s.io/?*) ;;
+      *) continue ;;
     esac
     workload_cgroups="$workload_cgroups
 $group"

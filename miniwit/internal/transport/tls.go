@@ -101,7 +101,7 @@ func (id *Identity) ServerTLS() *tls.Config {
 // when requireSAN, checks the fixed SAN. Used for the peers we dial.
 func verifyAgainstCA(pool *x509.CertPool, requireSAN bool) func([][]byte, [][]*x509.Certificate) error {
 	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-		leaf, err := chainToPool(rawCerts, pool)
+		leaf, err := chainToPool(rawCerts, pool, x509.ExtKeyUsageServerAuth)
 		if err != nil {
 			return err
 		}
@@ -119,12 +119,29 @@ func verifyClientIfPresent(pool *x509.CertPool) func([][]byte, [][]*x509.Certifi
 		if len(rawCerts) == 0 {
 			return nil // enrollment: no client certificate yet
 		}
-		_, err := chainToPool(rawCerts, pool)
+		_, err := chainToPool(rawCerts, pool, x509.ExtKeyUsageClientAuth)
 		return err
 	}
 }
 
-func chainToPool(rawCerts [][]byte, pool *x509.CertPool) (*x509.Certificate, error) {
+// apiCSRProfilePolicy is the certificate policy every leaf the gr8s API's CSR
+// signer issues carries (src/security/certificate-profiles.lisp:
+// +api-csr-profile-policy-oid+). Such a leaf is a tenant's, never a member's, so
+// it must not authenticate on the Raft port (podster-g4nm.14).
+var apiCSRProfilePolicy = mustParseOID("2.25.239647859381961005463536084722150751259")
+
+func mustParseOID(s string) x509.OID {
+	oid, err := x509.ParseOID(s)
+	if err != nil {
+		panic(err)
+	}
+	return oid
+}
+
+// chainToPool verifies that the leaf chains to pool for usage (client or server
+// authentication) and is not an API-issued leaf, as the gr8s members require of
+// each other (verify-raft-peer-certificate, require-internal-certificate-profile).
+func chainToPool(rawCerts [][]byte, pool *x509.CertPool, usage x509.ExtKeyUsage) (*x509.Certificate, error) {
 	if len(rawCerts) == 0 {
 		return nil, fmt.Errorf("transport: no peer certificate")
 	}
@@ -141,10 +158,15 @@ func chainToPool(rawCerts [][]byte, pool *x509.CertPool) (*x509.Certificate, err
 	_, err = leaf.Verify(x509.VerifyOptions{
 		Roots:         pool,
 		Intermediates: inter,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		KeyUsages:     []x509.ExtKeyUsage{usage},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("transport: peer certificate not trusted: %w", err)
+	}
+	for _, policy := range leaf.Policies {
+		if policy.Equal(apiCSRProfilePolicy) {
+			return nil, fmt.Errorf("transport: an API-issued certificate cannot authenticate a Raft member")
+		}
 	}
 	return leaf, nil
 }
@@ -179,7 +201,7 @@ func pinVerifier(caPinHex string) func([][]byte, [][]*x509.Certificate) error {
 		if ca == nil {
 			return fmt.Errorf("transport: server CA fingerprint does not match pin %s", want)
 		}
-		if _, err := chainToPool(rawCerts, pool); err != nil {
+		if _, err := chainToPool(rawCerts, pool, x509.ExtKeyUsageServerAuth); err != nil {
 			return err
 		}
 		return nil

@@ -28,6 +28,15 @@
 (defparameter +gr8-allowed-sysctls+ '("net.ipv4.ping_group_range")
   "The sysctls a gr8 Pod may set: unprivileged ping, which is namespaced and harmless.")
 
+(defparameter +gr8-host-path-types+ '("Directory" "File" "Socket" "CharDevice" "BlockDevice")
+  "The hostPath types a gr8 Pod may mount: ones the node checks are already there. The
+node, as root, would make the path of a DirectoryOrCreate or FileOrCreate, or of an
+untyped one that's missing, anywhere on the host (podster-g4nm.18).")
+
+(defparameter +gr8-run-agent-account+ "agent"
+  "The ServiceAccount a gr8 run's namespace has for its agent, whose token the egress
+proxy alone holds (podster-1prn).")
+
 (defun %gr8-field (object &rest keys)
   (loop for key in keys
         do (setf object (and (hash-table-p object) (gethash key object)))
@@ -47,14 +56,28 @@
                                   (uiop:split-string (or (%gr8-field annotations +gr8-owner-gids-annotation+) "")
                                                      :separator ",")))))))
 
+(defun default-gr8-pod-groups-policy (spec)
+  "Give SPEC, a gr8 Pod's (changed in place), supplementalGroupsPolicy Strict unless it
+names one: its groups are then the owner's alone, never ones the image's /etc/group
+adds, which with Merge could be any of the host's (podster-g4nm.4)."
+  (let ((security (or (gethash "securityContext" spec) (setf (gethash "securityContext" spec) (core-object)))))
+    (when (hash-table-p security)
+      (multiple-value-bind (current present) (gethash "supplementalGroupsPolicy" security)
+        (declare (ignore current))
+        (unless present (setf (gethash "supplementalGroupsPolicy" security) "Strict"))))))
+
 (defun default-gr8-run-pod (store namespace pod)
-  "In a gr8 run's own namespace (podster-1prn), fill in what POD (a Pod object, changed
-in place) leaves unset so that it runs as the namespace's owner under Pod Security
-restricted: runAsNonRoot, the owner's UID and first group, seccomp RuntimeDefault, and
-in each container no privilege escalation and no capabilities. An agent's plain kubectl
-run then just runs; what a Pod does set is checked as ever."
+  "In a gr8 user's namespace, run's or not, give POD (a Pod object, changed in place)
+supplementalGroupsPolicy Strict unless it names one (podster-g4nm.4). In a gr8 run's
+own namespace (podster-1prn), also fill in what POD leaves unset so that it runs as the
+namespace's owner under Pod Security restricted: runAsNonRoot, the owner's UID and
+first group, seccomp RuntimeDefault, and in each container no privilege escalation and
+no capabilities. An agent's plain kubectl run then just runs; what a Pod does set is
+checked as ever."
   (let ((object (ignore-errors (get-core-resource store "namespaces" nil namespace)))
         (spec (and (hash-table-p pod) (gethash "spec" pod))))
+    (when (and object (hash-table-p spec) (gr8-namespace-owner object))
+      (default-gr8-pod-groups-policy spec))
     (when (and object (hash-table-p spec)
                (%gr8-field object "metadata" "annotations" "gr8s.io/gr8-run-uid"))
       (multiple-value-bind (uid gids) (gr8-namespace-owner object)
@@ -82,6 +105,9 @@ run then just runs; what a Pod does set is checked as ever."
   "What in POD's spec breaks running as UID within GIDS without gaining privilege."
   (let* ((spec (%gr8-field pod "spec"))
          (security (%gr8-field spec "securityContext"))
+         (volumes (let ((volumes (%gr8-field spec "volumes"))) (if (vectorp volumes) (coerce volumes 'list) '())))
+         (host-volumes (loop for volume in volumes
+                             when (%gr8-field volume "hostPath") collect (%gr8-field volume "name")))
          (violations '()))
     (flet ((violation (control &rest arguments)
              (push (apply #'format nil control arguments) violations))
@@ -96,6 +122,15 @@ run then just runs; what a Pod does set is checked as ever."
       (let ((supplemental (%gr8-field security "supplementalGroups")))
         (unless (every #'group-p (if (vectorp supplemental) (coerce supplemental 'list) '()))
           (violation "spec.securityContext.supplementalGroups must be the owner's groups")))
+      ;; Merge, the default, also gives the groups the image's /etc/group lists for the
+      ;; UID, so an image could claim the host's docker or shadow group (podster-g4nm.4).
+      (unless (equal "Strict" (%gr8-field security "supplementalGroupsPolicy"))
+        (violation "spec.securityContext.supplementalGroupsPolicy must be Strict"))
+      (loop for volume in volumes
+            for host = (%gr8-field volume "hostPath")
+            when (and host (not (member (%gr8-field host "type") +gr8-host-path-types+ :test #'equal)))
+              do (violation "volume ~A hostPath type must be one of ~{~A~^, ~}"
+                            (%gr8-field volume "name") +gr8-host-path-types+))
       (when (%gr8-field security "fsGroup") (violation "spec.securityContext.fsGroup"))
       (when (%gr8-field security "seLinuxOptions") (violation "spec.securityContext.seLinuxOptions"))
       (let ((sysctls (%gr8-field security "sysctls")))
@@ -118,6 +153,18 @@ run then just runs; what a Pod does set is checked as ever."
                        (violation "container ~A runAsUser must be ~D" name uid))
                      (when (and group (not (group-p group)))
                        (violation "container ~A runAsGroup must be one of the owner's groups" name))
+                     ;; The node makes a missing subPath, as root, so one of a hostPath
+                     ;; would make it on the host (podster-g4nm.18).
+                     (let ((mounts (%gr8-field container "volumeMounts")))
+                       (when (vectorp mounts)
+                         (loop for mount across mounts
+                               when (and (member (%gr8-field mount "name") host-volumes :test #'equal)
+                                         (some (lambda (key)
+                                                 (let ((path (%gr8-field mount key)))
+                                                   (and (stringp path) (plusp (length path)))))
+                                               '("subPath" "subPathExpr")))
+                                 do (violation "container ~A subPath of hostPath volume ~A"
+                                               name (%gr8-field mount "name")))))
                      (when (%gr8-true-p (%gr8-field context "privileged"))
                        (violation "container ~A privileged" name))
                      ;; Without no_new_privs, the host's setuid programs under the mounted /
@@ -142,13 +189,36 @@ run then just runs; what a Pod does set is checked as ever."
                          (violation "container ~A hostPort" name))))))))
     (nreverse violations)))
 
+(defun gr8-agent-token-violations (pod)
+  "What in POD, bound for a gr8 run's namespace, would hand it the agent account's
+token: running as +GR8-RUN-AGENT-ACCOUNT+ with the token mounted, automatically or by a
+projected volume. Only the egress proxy holds it (podster-g4nm.26); a Pod the agent can
+exec into that held it would let the sandbox carry it off."
+  (let ((spec (%gr8-field pod "spec")))
+    (when (and (member +gr8-run-agent-account+
+                       (list (%gr8-field spec "serviceAccountName") (%gr8-field spec "serviceAccount"))
+                       :test #'equal)
+               (or (%gr8-true-p (%gr8-field spec "automountServiceAccountToken"))
+                   (let ((volumes (%gr8-field spec "volumes")))
+                     (and (vectorp volumes)
+                          (some (lambda (volume)
+                                  (let ((sources (%gr8-field volume "projected" "sources")))
+                                    (and (vectorp sources)
+                                         (some (lambda (source) (%gr8-field source "serviceAccountToken"))
+                                               sources))))
+                                volumes)))))
+      (list (format nil "spec.serviceAccountName ~A with its token mounted" +gr8-run-agent-account+)))))
+
 (defun admit-gr8-namespace-pod (store namespace pod)
   "Refuse POD, a Pod object bound for NAMESPACE, when NAMESPACE is a gr8 user's and POD
-could run as anyone but its owner or gain privilege there."
+could run as anyone but its owner or gain privilege there, or, NAMESPACE being a gr8
+run's, would hold its agent's token."
   (let ((object (ignore-errors (get-core-resource store "namespaces" nil namespace))))
     (multiple-value-bind (uid gids) (gr8-namespace-owner object)
       (when uid
-        (let ((violations (gr8-pod-violations pod uid gids)))
+        (let ((violations (append (gr8-pod-violations pod uid gids)
+                                  (and (%gr8-field object "metadata" "annotations" "gr8s.io/gr8-run-uid")
+                                       (gr8-agent-token-violations pod)))))
           (when violations
             (core-resource-error
              403 "Forbidden"
@@ -197,6 +267,19 @@ when it names exactly one; else NIL."
   "True when OBJECT is for the Pods of one namespace USERNAME owns. Holds STORE's lock."
   (let ((namespace (%gr8-object-namespace resource object)))
     (and namespace (gr8-namespace-owned-by-p store namespace username))))
+
+(defun gr8-user-may-see-p (store resource object identity)
+  "Whether IDENTITY may read OBJECT, a cluster-scoped RESOURCE. A gr8 user may not read
+a ClusterNetworkPolicy or SandboxProfile for another namespace's Pods alone: another
+user's names their runs, hosts and home (podster-g4nm.25). One for no single namespace,
+as an administrator's for everyone or by label is, stays readable."
+  (or (not (gr8-user-identity-p identity))
+      (not (member resource '("clusternetworkpolicies" "sandboxprofiles") :test #'equal))
+      (let ((namespace (%gr8-object-namespace resource object)))
+        (or (null namespace)
+            (equal (api-user-identity-username identity)
+                   (%gr8-field (ignore-errors (get-core-resource store "namespaces" nil namespace))
+                               "metadata" "annotations" +gr8-owner-annotation+))))))
 
 (defun %gr8-refuse-cluster-object (resource name username)
   (core-resource-error

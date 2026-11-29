@@ -15,6 +15,9 @@ so a client change the server would refuse fails here.")
   "gr8's Pod for alice, changed by EDIT, as the API server's model returns it."
   (let ((object (com.inuoe.jzon:parse *gr8-tenancy-pod-fixture*)))
     (setf (gethash "apiVersion" object) "v1" (gethash "kind" object) "Pod")
+    ;; Admission gives a gr8 Pod that names none supplementalGroupsPolicy Strict
+    ;; (podster-g4nm.4), as it does gr8's own.
+    (gr8s.resources::default-gr8-pod-groups-policy (gethash "spec" object))
     (funcall edit object)
     (gr8s.kubelet::pod-to-object (gr8s.kubelet::parse-pod (com.inuoe.jzon:stringify object)))))
 

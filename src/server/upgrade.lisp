@@ -129,9 +129,13 @@ can't reach, or one too old to be upgraded through it."
    (lambda (username password)
      ;; The gr8s the services run, wherever this command runs from.
      (let* ((program (gr8s.upgrade:installed-gr8s-program))
+            ;; An older release only with --allow-downgrade (podster-g4nm.27).
             (prepared (gr8s.upgrade:prepare-host-upgrade (release-reference options)
                                                          :format (gr8s.upgrade:host-package-format program)
-                                                         :username username :password password)))
+                                                         :username username :password password
+                                                         :running-version (ignore-errors
+                                                                           (gr8s.upgrade:installed-program-version program))
+                                                         :allow-downgrade (getf options :allow-downgrade))))
        (format output "release ~A verified; installing its ~A package over ~A~%"
                (getf prepared :version) (getf prepared :format) program)
        (finish-output output)
@@ -291,8 +295,10 @@ pinned-reference hosts steps problems)."
                     options (lambda (username password)
                               (gr8s.upgrade:fetch-release-artifact reference :username username :password password))))
          (target (gr8s.upgrade:release-artifact-version artifact))
-         (pinned (format nil "~A@~A" (subseq reference 0 (position #\: reference :from-end t))
-                         (gr8s.upgrade:release-artifact-digest artifact)))
+         ;; Rebuilt from its parts: a --to already naming a digest has a colon in it
+         ;; (podster-g4nm.27).
+         (pinned (multiple-value-bind (registry repository) (gr8s.upgrade:parse-artifact-reference reference)
+                   (format nil "~A/~A@~A" registry repository (gr8s.upgrade:release-artifact-digest artifact))))
          (hosts (gather-upgrade-hosts api)))
     (multiple-value-bind (steps problems)
         (gr8s.upgrade:plan-cluster-upgrade hosts target :allow-quorum-loss (getf options :allow-quorum-loss)

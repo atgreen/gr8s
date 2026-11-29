@@ -330,7 +330,9 @@
     (ensure-directories-exist directory)
     (gr8s.security::write-private-text-atomically
      certificate (gr8s.security::issue-raft-member-certificate
-                  (gr8s.security::raft-credentials-pki founder) id (gr8s.security::generate-node-key-and-csr id key)))
+                  (gr8s.security::raft-credentials-pki founder) id (gr8s.security::generate-node-key-and-csr id key)
+                  ;; Join admits a member only up to the role it was enrolled as (podster-g4nm.2).
+                  :role (if (equal id "w") :witness :voter)))
     (gr8s.security::make-raft-credentials
      :ca-path (gr8s.security::raft-credentials-ca-path founder) :ca (gr8s.security::raft-credentials-ca founder)
      :certificate-path certificate :key-path key)))

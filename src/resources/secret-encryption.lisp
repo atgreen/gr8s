@@ -148,8 +148,11 @@
         copy)))
 
 (defun decrypt-secret-object (store resource object)
-  "Return a live Secret object from an authenticated durable envelope."
-  (let ((envelope (and (hash-table-p object)
+  "Return a live Secret object from an authenticated durable envelope. Any other
+RESOURCE's object is returned untouched, before any key lookup: the envelope's field
+name is an ordinary top-level field to other kinds (podster-g4nm.23)."
+  (let ((envelope (and (equal resource "secrets")
+                       (hash-table-p object)
                        (gethash +secret-encrypted-data-field+ object))))
     (if (null envelope)
         object
@@ -172,6 +175,10 @@
                        (eql 1 (gethash "version" envelope))
                        (equal "aes-gcm" (gethash "provider" envelope)))
             (error "Invalid Secret encryption envelope"))
+          ;; Ironclad checks only as many tag bytes as it is given; an empty tag
+          ;; would authenticate nothing.
+          (unless (= 16 (length tag))
+            (error "Invalid Secret encryption envelope tag"))
           (reinitialize-instance mode
                                  :cipher-name :aes
                                  :key (derive-secret-encryption-key store record)

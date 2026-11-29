@@ -85,6 +85,19 @@ func (f *Follower) Membership() map[string]string {
 	return cp
 }
 
+// IsMember reports whether id belongs to the membership this member has
+// adopted, and whether that membership is known at all. Messages from anyone
+// else are dropped (podster-g4nm.14).
+func (f *Follower) IsMember(id string) (member, known bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.st.Members) == 0 {
+		return false, false
+	}
+	_, member = f.st.Members[id]
+	return member, true
+}
+
 func (f *Follower) learnAddresses(addrs map[string]string) {
 	if f.onAddresses != nil && len(addrs) > 0 {
 		f.onAddresses(addrs)

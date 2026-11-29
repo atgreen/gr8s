@@ -81,9 +81,13 @@ else \"binary\"."
         (and (uiop:string-suffix-p unit ".service") unit)))))
 
 (defun prepare-host-upgrade (reference &key (directory *upgrade-directory*) (keys *trusted-release-keys*)
-                                            format architecture username password)
+                                            format architecture username password
+                                            running-version allow-downgrade)
   "Fetch the release REFERENCE names and, checked against its signature, the package
-this host installs: a plist of :version :format :architecture :path :digest."
+this host installs: a plist of :version :format :architecture :path :digest. A release
+older than RUNNING-VERSION, when given, is refused unless ALLOW-DOWNGRADE: an older
+release is signed as well as a newer one, and may be one whose flaws the newer fixed
+(podster-g4nm.27)."
   (let* ((artifact (fetch-release-artifact reference :keys keys :username username :password password))
          (format (or format (host-package-format)))
          (architecture (or architecture (host-architecture)))
@@ -93,6 +97,10 @@ this host installs: a plist of :version :format :architecture :path :digest."
                                (release-artifact-packages artifact))
                       (upgrade-fail "release ~A has no ~A package for ~A"
                                     (release-artifact-version artifact) format architecture))))
+    (when (and running-version (not allow-downgrade)
+               (eql -1 (compare-gr8s-versions (release-artifact-version artifact) running-version)))
+      (upgrade-fail "release ~A is older than ~A, which this host runs; a downgrade must be allowed explicitly"
+                    (release-artifact-version artifact) running-version))
     (list :version (release-artifact-version artifact) :format format :architecture architecture
           :digest (release-artifact-digest artifact)
           :path (namestring (fetch-release-package
@@ -139,7 +147,12 @@ its output."
 (defun run-host-upgrade (reference say)
   "Install the signed release REFERENCE names on this host, calling SAY with each step:
 fetch and check it, then install it, unless this host runs that release already. The
-install restarts gr8s, ending the caller with it (podster-igs.3)."
+install restarts gr8s, ending the caller with it (podster-igs.3). REFERENCE must name
+the release by digest, as the cluster's upgrade plan pins it: a tag can be moved, to
+another signed release, between the plan and this host's fetch (podster-g4nm.27)."
+  (unless (uiop:string-prefix-p "sha256:" (nth-value 2 (parse-artifact-reference reference)))
+    (upgrade-fail "~A names its release by tag; a host upgrade must name the planned release by digest, as REGISTRY/REPOSITORY@sha256:..."
+                  reference))
   (funcall say (format nil "fetching ~A" reference))
   (let ((prepared (prepare-host-upgrade reference)))
     (funcall say (format nil "release ~A verified; ~A package ~A for ~A"

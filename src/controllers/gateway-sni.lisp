@@ -70,8 +70,12 @@
                     (incf list-pos 3)
                     (gw-sni-need bytes (+ list-pos name-len))
                     (when (= name-type 0)  ; host_name
+                      ;; A host_name that is no DNS host name -- control bytes, say --
+                      ;; names nothing, so it is never routed on, admitted or shown in a
+                      ;; flow (podster-g4nm.16).
                       (return-from parse-tls-client-hello-sni
-                        (map 'string #'code-char (subseq bytes list-pos (+ list-pos name-len)))))
+                        (let ((name (map 'string #'code-char (subseq bytes list-pos (+ list-pos name-len)))))
+                          (and (gr8s.network::dns-host-name-p name) name))))
                     (incf list-pos name-len))))
               (return-from parse-tls-client-hello-sni nil))
             (incf pos ext-len)))

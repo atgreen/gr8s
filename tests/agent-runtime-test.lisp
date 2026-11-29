@@ -196,8 +196,8 @@
         (network (gr8s.agent::node-network-object (node-network-for-test)))
         (calls 0))
     (setf (gethash "underlayAddress" network) "192.0.2.1")
-    (flet ((ensure (cidr &key interface port)
-             (declare (ignore cidr interface port))
+    (flet ((ensure (cidr &key interface port peers)
+             (declare (ignore cidr interface port peers))
              (incf calls)
              t))
       (gr8s.agent::ensure-node-runtime-overlay-firewall runtime network :ensure #'ensure)
@@ -214,10 +214,12 @@
           (gethash "underlayAddress" wireguard) "192.0.2.1"
           (gethash "overlayBackend" wireguard) "wireguard"
           (gethash "wireguardListenPort" wireguard) 51820)
-    (flet ((ensure (cidr &key interface port)
+    (flet ((ensure (cidr &key interface port peers)
+             (declare (ignore peers))
              (push (list cidr interface port) ensured)
              t)
-           (withdraw (cidr &key interface port)
+           (withdraw (cidr &key interface port peers)
+             (declare (ignore peers))
              (push (list cidr interface port) removed)
              t))
       (gr8s.agent::ensure-node-runtime-overlay-firewall

@@ -113,7 +113,8 @@ terms, a one-line body, and the trace a Gateway request was recorded in."
 (defun export-log-records (configuration records)
   "Send RECORDS to the configured logs endpoint; true when the collector took them."
   (otel-post (otel-logs-endpoint configuration) (otel-logs-headers configuration)
-             (logs-request-object configuration records)))
+             (logs-request-object configuration records)
+             :ca-file (otel-logs-certificate configuration)))
 
 (defun otel-metrics-text ()
   "Prometheus text for the OTLP exporters' counters."

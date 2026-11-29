@@ -58,6 +58,57 @@
             (subseq host 0 colon)
             host)))))
 
+(defun gateway-remove-dot-segments (path)
+  "PATH, which begins with /, without its . and .. segments (RFC 3986 5.2.4)."
+  (let ((out '()) (trailing nil))
+    (dolist (segment (cl-ppcre:split "/" path :start 1 :limit (1+ (length path))))
+      (setf trailing nil)
+      (cond ((string= segment ".") (setf trailing t))
+            ((string= segment "..") (pop out) (setf trailing t))
+            (t (push segment out))))
+    (format nil "/~{~A~^/~}~:[~;/~]" (reverse out) (and trailing out))))
+
+(defun gateway-normalize-path (target)
+  "The path of TARGET, a raw request-target, as the Gateway routes on and forwards it
+(podster-g4nm.33), normalized as Envoy normalizes one: only unreserved characters are
+percent-decoded (the rest keep their encoding, in upper-case hex), and dot-segments are
+removed. NIL for a target to refuse: one with an encoded /, \\, ? or # or NUL, a
+raw \\, a malformed percent-encoding, a control character or space, or no path. Routing on the
+decoded path instead would let /public/..%2Fadmin match /public and reach /admin."
+  (let* ((target (cond ((and (plusp (length target)) (char= (char target 0) #\/)) target)
+                       ;; Absolute-form: its path, or / when it has none.
+                       ((search "://" target)
+                        (let ((slash (position #\/ target :start (+ 3 (search "://" target)))))
+                          (if slash (subseq target slash) "/")))))
+         (path (and target (subseq target 0 (or (position #\? target) (length target))))))
+    (when path
+      (gateway-remove-dot-segments
+       (with-output-to-string (out)
+         (loop with i = 0
+               while (< i (length path))
+               do (let ((char (char path i)))
+                    (cond ((or (<= (char-code char) 32) (= (char-code char) 127) (char= char #\#) (char= char #\\))
+                           (return-from gateway-normalize-path nil))
+                          ((char= char #\%)
+                           (unless (and (<= (+ i 3) (length path))
+                                        (find (char path (+ i 1)) "0123456789abcdefABCDEF")
+                                        (find (char path (+ i 2)) "0123456789abcdefABCDEF"))
+                             (return-from gateway-normalize-path nil))
+                           (let ((code (parse-integer path :start (1+ i) :end (+ i 3) :radix 16)))
+                             (cond ((member code '(#x00 #x23 #x2f #x3f #x5c))
+                                    (return-from gateway-normalize-path nil))
+                                   ((or (<= #x30 code #x39) (<= #x41 code #x5a) (<= #x61 code #x7a)
+                                        (member code '(#x2d #x2e #x5f #x7e)))
+                                    (write-char (code-char code) out))
+                                   (t (format out "%~2,'0X" code))))
+                           (incf i 3))
+                          (t (write-char char out) (incf i))))))))))
+
+(defun gateway-request-path (request)
+  "REQUEST's path as the Gateway routes on and forwards it (GATEWAY-NORMALIZE-PATH), or
+NIL when it is to be refused."
+  (gateway-normalize-path (or (hunchentoot:request-uri request) "")))
+
 (defun gateway-request-headers (request)
   "The inbound headers as an alist of (lowercase-name . value) for route matching."
   (mapcar (lambda (header) (cons (string-downcase (string (car header))) (cdr header)))
@@ -67,10 +118,10 @@
   "Run the listener's compiled router against REQUEST. Returns a GW-DISPATCH
    (backend + matched rule's filters + matched GW-MATCH) or NIL."
   (let ((router (gateway-connection-router acceptor (gateway-request-host request))))
-    (when router
+    (when (and router (gateway-request-path request))
       (funcall router
                (or (gateway-request-host request) "")
-               (hunchentoot:script-name request)
+               (gateway-request-path request)
                (string (hunchentoot:request-method request))
                (gateway-request-headers request)))))
 
@@ -121,7 +172,7 @@ names its node, not a Pod."
                                  "type" "http"
                                  "method" (symbol-name (hunchentoot:request-method request))
                                  "host" (or (gateway-request-host request) "")
-                                 "path" (hunchentoot:script-name request)
+                                 "path" (or (gateway-request-path request) "")
                                  "code" (hunchentoot:return-code*)
                                  "latencyNs" (round (* (- (get-internal-real-time) started) 1000000000)
                                                     internal-time-units-per-second)
@@ -231,7 +282,7 @@ names its node, not a Pod."
          (host (or (getf data :hostname) (gateway-request-host request)))
          (port (getf data :port))
          (authority (if port (format nil "~A:~A" host port) host))
-         (path (gateway-apply-path-modifier (hunchentoot:script-name request)
+         (path (gateway-apply-path-modifier (gateway-request-path request)
                                             (gw-dispatch-match dispatch) (getf data :path)))
          (query (hunchentoot:query-string request))
          (location (format nil "~A://~A~A~@[?~A~]" scheme authority path
@@ -243,9 +294,9 @@ names its node, not a Pod."
   "The path and query REQUEST is forwarded with, after the matched rule's URL rewrite."
   (let* ((rewrite (gateway-find-filter (gw-dispatch-filters dispatch) :rewrite))
          (path (if rewrite
-                   (gateway-apply-path-modifier (hunchentoot:script-name request)
+                   (gateway-apply-path-modifier (gateway-request-path request)
                                                 (gw-dispatch-match dispatch) (getf rewrite :path))
-                   (hunchentoot:script-name request)))
+                   (gateway-request-path request)))
          (query (hunchentoot:query-string request)))
     (format nil "~A~@[?~A~]" path (and query (plusp (length query)) query))))
 
@@ -262,7 +313,7 @@ names its node, not a Pod."
                                 (hunchentoot:remote-addr request)))
                   (cons "X-Forwarded-Host" orig-host)
                   (cons "X-Forwarded-Proto" scheme)
-                  (cons "X-Forwarded-Uri" (hunchentoot:script-name request)))
+                  (cons "X-Forwarded-Uri" (gateway-request-path request)))
             ;; The Gateway is a pass-through proxy: the client's Authorization is meant
             ;; for the backend app (e.g. an S3 server's SigV4 check), so keep it.
             (gateway-trace-headers
@@ -293,7 +344,7 @@ Named, as OTel's HTTP conventions ask, by the method and the route that matched.
      :traceparent (hunchentoot:header-in* :traceparent request)
      :tracestate (hunchentoot:header-in* :tracestate request)
      :attributes `(("http.request.method" . ,method)
-                   ("url.path" . ,(hunchentoot:script-name request))
+                   ("url.path" . ,(or (gateway-request-path request) ""))
                    ("url.scheme" . ,(if (hunchentoot:acceptor-ssl-p acceptor) "https" "http"))
                    ("server.address" . ,(or (gateway-request-host request) ""))
                    ("server.port" . ,(hunchentoot:acceptor-port acceptor))
@@ -537,7 +588,7 @@ Named, as OTel's HTTP conventions ask, by the method and the route that matched.
 (defun gateway-acme-challenge-answer (acceptor request)
   "The key authorization REQUEST asks ACCEPTOR's port for, or NIL when it is
    not a GET for a token this port may answer for the request's host."
-  (let ((path (hunchentoot:script-name request))
+  (let ((path (or (gateway-request-path request) ""))
         (tokens (gethash (hunchentoot:acceptor-port acceptor) *gateway-acme-challenges*)))
     (when (and tokens
                (member (hunchentoot:request-method request) '(:get :head))
@@ -564,9 +615,12 @@ Named, as OTel's HTTP conventions ask, by the method and the route that matched.
          (backend-host nil) (backend-port nil))
     (prog1
         (cond
+          ;; A path the Gateway can't route on unambiguously is refused (podster-g4nm.33).
+          ((null (gateway-request-path request))
+           (gateway-error-response 400 "Bad Request: the request path is malformed or encodes a / ? # or \\"))
           ((null dispatch)
            (gateway-error-response 404 "No route matched for ~A ~A"
-                                   (hunchentoot:host request) (hunchentoot:script-name request)))
+                                   (hunchentoot:host request) (gateway-request-path request)))
           ;; Per-route token-bucket rate limit (gr8s.io/rate-limit-rps annotation).
           ((and (gw-dispatch-rate-limit dispatch)
                 (not (gateway-rate-allow-p (gw-dispatch-route-key dispatch)

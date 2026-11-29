@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Anthony Green
+# SPDX-License-Identifier: Apache-2.0
+#
+# The privileged dataplane tests, on a root-capable self-hosted runner.
+#
+# Hosted runners cannot load BPF, attach cgroups or create veths. Trigger this
+# by hand (Actions tab -> privileged dataplane -> Run workflow, branch main) on
+# a self-hosted runner labelled `gr8s-root`. It is never part of the PR gate.
+#
+# The runner runs as root, so this job lives apart from test.yml, which every
+# pull request runs (podster-g4nm.24). A file in the repository can't protect
+# the runner on its own: a pull request may add a workflow of its own naming
+# the runner's labels. The runner's group must also be restricted to this
+# workflow on refs/heads/main (Settings -> Actions -> Runner groups), and
+# workflows from fork pull requests must need approval (Settings -> Actions ->
+# General -> "Require approval for all outside collaborators").
+
+name: privileged dataplane
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privileged:
+    name: privileged dataplane (self-hosted, opt-in)
+    # Only main's own code runs as root here, never a branch's.
+    if: github.ref == 'refs/heads/main' && github.repository == 'atgreen/gr8s'
+    runs-on: [self-hosted, gr8s-root]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Dataplane + CNI + kernel tests
+        run: |
+          make test-endpoint-policy-kernel
+          make test-service-lb
+          make smoke-service-lb
+          make smoke-service-lb-agent

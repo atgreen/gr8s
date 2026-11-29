@@ -207,13 +207,41 @@ spamming the log on every poll.")
       (funcall terminator process :urgent t)))
   (ignore-errors (funcall waiter process)))
 
-(defun default-shim-socket-directory (state-directory)
-  "A /tmp shim-socket directory path unique to STATE-DIRECTORY (keyed by a hash
-   of its namestring), so two managed containerds on one host do not collide."
-  (format nil "/tmp/gr8s-shims-~8,'0X/"
+(defun default-shim-socket-directory (state-directory &key (euid (sb-posix:geteuid)))
+  "A short shim-socket directory path unique to STATE-DIRECTORY (keyed by a hash
+   of its namestring), so two managed containerds on one host do not collide.
+   It is short because a socket path must fit sun_path's 108 bytes. As root it
+   is under /run, where no other user can create it first (podster-g4nm.13);
+   otherwise, as in development and tests, under /tmp, where
+   ENSURE-PRIVATE-SHIM-SOCKET-DIRECTORY refuses one another user made."
+  (format nil "~A/gr8s-shims-~8,'0X/"
+          (if (zerop euid) "/run" "/tmp")
           (logand #xffffffff
                   (sxhash (namestring
                            (uiop:ensure-directory-pathname state-directory))))))
+
+(defun ensure-private-shim-socket-directory (directory)
+  "Create DIRECTORY with mode 0700, or accept one already there only when it is a real
+   directory, not a symlink, owned by this process's user, whom containerd and its shims
+   run as; then lock it to 0700 through a descriptor for that inode. A directory someone
+   else made would let them remove the shims' sockets or plant one containerd dials
+   (podster-g4nm.13)."
+  (let ((name (string-right-trim "/" (namestring directory))))
+    (ensure-directories-exist (uiop:pathname-parent-directory-pathname
+                               (uiop:ensure-directory-pathname directory)))
+    (handler-case (sb-posix:mkdir name #o700)
+      (sb-posix:syscall-error (condition)
+        (unless (= (sb-posix:syscall-errno condition) sb-posix:eexist)
+          (error condition))))
+    (let ((descriptor (sb-posix:open name (logior sb-posix:o-rdonly sb-posix:o-directory
+                                                  sb-posix:o-nofollow))))
+      (unwind-protect
+           (let ((owner (sb-posix:stat-uid (sb-posix:fstat descriptor))))
+             (unless (= owner (sb-posix:geteuid))
+               (error "the shim socket directory ~A belongs to UID ~D, not to this agent's UID ~D; remove it"
+                      name owner (sb-posix:geteuid)))
+             (sb-posix:fchmod descriptor #o700))
+        (sb-posix:close descriptor)))))
 
 (defun make-managed-containerd
     (&key state-directory executable oci-runtime cni-bin-directory
@@ -720,11 +748,7 @@ PID reuse. Return true when an owned live process was reclaimed."
      (merge-pathnames
       ".state-directory"
       (managed-containerd-directory manager "containerd/cni/state/")))
-    (ensure-directories-exist
-     (merge-pathnames ".socket-directory"
-                      (uiop:ensure-directory-pathname
-                       (managed-containerd-shim-socket-directory manager))))
-    (sb-posix:chmod (managed-containerd-shim-socket-directory manager) #o700)
+    (ensure-private-shim-socket-directory (managed-containerd-shim-socket-directory manager))
     (with-open-file (stream path
                             :direction :output
                             :if-exists :supersede

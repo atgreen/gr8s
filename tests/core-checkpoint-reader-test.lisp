@@ -250,7 +250,12 @@
           (setf (gethash "kind" foreign) "ConfigMap"
                 (gethash "items" state) (vector foreign) (gethash "templateHistory" state) #())
           (write-checkpoint-reader-fixture path state '("items" "secretsEncryption"))
-          (signals error (gr8s.resources::read-core-checkpoint store path)))))))
+          ;; Only a Secret's envelope is opened (podster-g4nm.23): another kind's field of
+          ;; that name is ordinary data, left sealed and as it is.
+          (let ((item (aref (gethash "items" (gr8s.resources::read-core-checkpoint store path)) 0)))
+            (is (equal "ConfigMap" (gethash "kind" item)))
+            (is (null (gethash "data" item)))
+            (is (hash-table-p (gethash gr8s.resources::+secret-encrypted-data-field+ item)))))))))
 
 (test checkpoint-reader-rejects-malformed-truncated-and-duplicate-content
   (with-temporary-store (store root)

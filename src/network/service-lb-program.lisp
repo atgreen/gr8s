@@ -192,7 +192,15 @@ other address outside gr8s-egress-exempt-v4 is refused with EPERM."
      1))
 
 (defun gr8s.network::service-lb-v6-steer-program (name section)
-  "Return an IPv6 socket-address hook equivalent to SERVICE-LB-STEER-PROGRAM."
+  "Return an IPv6 socket-address hook equivalent to SERVICE-LB-STEER-PROGRAM.
+A captured Pod's IPv6 (podster-g4nm.17) can't be steered to the egress proxy, which
+listens on IPv4, so outside Services it is held to what the IPv4 hook allows: an
+IPv4-mapped address (::ffff:a.b.c.d, IPv4 from an IPv6 socket) is steered or refused
+exactly as the IPv4 hook does, except that its DNS to the node gateway, which the DNS gate
+couldn't answer as the gateway, is refused; native IPv6 TCP may reach only loopback,
+link-local fe80::/10 and unique-local fc00::/7 (the cluster's own) addresses; DNS to a
+link-local address, which would pass the DNS gate by, and UDP to port 443 are refused
+with EPERM."
   `(defprog ,name (:type :cgroup-sock-addr :section ,section :license "GPL")
      (let ((key (make-gr8s-lb-v6-service-key)))
        (setf (gr8s-lb-v6-service-key-address key 0) (ctx user-ip6 0)
@@ -201,6 +209,47 @@ other address outside gr8s-egress-exempt-v4 is refused with EPERM."
              (gr8s-lb-v6-service-key-address key 3) (ctx user-ip6 3)
              (gr8s-lb-v6-service-key-port key) (cast u16 (ctx user-port))
              (gr8s-lb-v6-service-key-protocol key) (cast u8 (ctx protocol)))
+       (when (= (map-lookup-ptr gr8s-service-v6 key) 0)
+         (when-let ((capture u64 (map-lookup gr8s-egress-capture (get-netns-cookie (ctx-ptr)))))
+           ;; Each word is four network-order octets read as a little-endian integer,
+           ;; as the IPv4 hook reads user-ip4.
+           (let ((proto u32 (logand (cast u32 (ctx protocol)) #xff))
+                 (vport u32 (logand (cast u32 (ctx user-port)) #xffff))
+                 (w0 u32 (ctx user-ip6 0))
+                 (w1 u32 (ctx user-ip6 1))
+                 (w2 u32 (ctx user-ip6 2))
+                 (w3 u32 (ctx user-ip6 3)))
+             (when (and (= proto 17) (= vport #xbb01)) ; port 443, network order
+               (set-retval #xffffffff)                 ; -EPERM
+               (return 0))
+             ;; ::ffff:0:0/96, the third word's octets 00 00 ff ff. Compared in halves:
+             ;; a 32-bit immediate above #x7fffffff would be sign-extended.
+             (when (and (= w0 0) (= w1 0) (= (logand w2 #xffff) 0) (= (>> w2 16) #xffff))
+               (when (and (= vport #x3500) (= w3 %node-gateway-network-order%)) ; the node gateway:53
+                 (set-retval #xffffffff)
+                 (return 0))
+               (when (= proto 6)
+                 (let ((exempt (make-gr8s-egress-lpm-key)))
+                   (setf (gr8s-egress-lpm-key-prefixlen exempt) 32
+                         (gr8s-egress-lpm-key-address exempt) w3)
+                   (when (= (map-lookup-ptr gr8s-egress-exempt-v4 exempt) 0)
+                     (when (= (load u8 capture 0) 2)
+                       (when (= (logand w3 #xfeff) #x12c6) ; 198.18.0.0/15, network order
+                         (return 1))
+                       (set-retval #xffffffff)
+                       (return 0))
+                     (setf (ctx user-ip6 3) %node-proxy-network-order%) ; ::ffff:the egress proxy
+                     (return 1))))
+               (return 1))
+             (when (and (= vport #x3500) (= (logand w0 #xc0ff) #x80fe)) ; fe80::/10, port 53
+               (set-retval #xffffffff)
+               (return 0))
+             (when (= proto 6)
+               (when (and (/= (logand w0 #xc0ff) #x80fe)                   ; fe80::/10
+                          (/= (logand w0 #xfe) #xfc)                       ; fc00::/7
+                          (or (/= w0 0) (/= w1 0) (/= w2 0) (/= w3 #x01000000))) ; ::1
+                 (set-retval #xffffffff)
+                 (return 0))))))
        (when-let ((service (map-lookup-ptr gr8s-service-v6 key)))
          (let ((count u32 (cast u32 (load u16 service 0))))
            (when (and (= count 0) (> (logand (load u32 service 12) 1) 0))

@@ -99,6 +99,9 @@
       (setf (gethash "ephemeralContainers" (gethash "spec" object)) requested)
       (let ((replacement (parse-pod object)))
         (validate-pod-ephemeral-update pod replacement)
+        ;; This file precedes the apiserver's admission in ASDF's load order (podster-g4nm.7).
+        (gr8s.apiserver::admit-pod-subresource-result store "ephemeralcontainers" replacement
+                                                      :dry-run (core-resource-dry-run-p))
         (if (core-resource-dry-run-p)
             (json-response (pod-response-object replacement (reconcile-pod reconciler namespace name)))
             (let ((updated (let ((*pod-ephemeral-update* t))

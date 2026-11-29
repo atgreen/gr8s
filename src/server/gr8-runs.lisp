@@ -41,11 +41,19 @@ another run.")
     (string-right-trim "-" (subseq name 0 (min 63 (length name))))))
 
 (defun gr8-run-pod-p (pod)
-  "Whether POD asks for a namespace of its own: a gr8 sandbox, labelled for one."
+  "Whether POD asks for a namespace of its own: a gr8 sandbox, labelled for one. Its
+namespace must not itself be a run's (see GR8-RUN-SOURCE-NAMESPACE-P)."
   (let ((labels (gethash "labels" (gethash "metadata" (gr8s.model:pod-to-object pod)) (core-object))))
     (and (gethash gr8s.network::+gr8-sandbox-label+ labels)
          (equal "true" (gethash +gr8-cluster-label+ labels))
          (equal (gr8s.model:pod-name pod) (gethash +gr8-run-label+ labels)))))
+
+(defun gr8-run-source-namespace-p (namespace)
+  "Whether NAMESPACE (an object) may hold a run Pod that gets a namespace of its own:
+any but a run's. A Pod the agent makes in its run's namespace, labelled as a run, would
+otherwise get a run namespace of its own, and its agent's token in a Secret the first
+agent may read (podster-g4nm.26), and so on without end."
+  (null (gethash +gr8-run-uid-annotation+ (gethash "annotations" (gethash "metadata" namespace) (core-object)))))
 
 (defun gr8-run-limits (pod)
   "POD's CPU and memory limits, summed over its containers: (values cpu memory),
@@ -136,13 +144,17 @@ that names none."
 
 (defun gr8-run-allowed-hosts (store pod)
   "The names the ClusterNetworkPolicies selecting run POD alone (by gr8s.io/gr8-run)
-let it reach."
+let it reach. Only one whose subject names POD's own namespace counts: tenancy
+admission lets no gr8 user write one for a namespace not theirs, so another user's,
+naming the same run, can't widen it (podster-g4nm.5)."
   (let ((hosts nil))
     (dolist (policy (gr8s.resources::list-core-resources store "clusternetworkpolicies"))
       (let* ((spec (gethash "spec" policy (core-object)))
              (pods (gethash "pods" (gethash "subject" spec (core-object)) (core-object)))
              (selector (gethash "matchLabels" (gethash "podSelector" pods (core-object)) (core-object))))
-        (when (equal (gr8s.model:pod-name pod) (gethash +gr8-run-label+ selector))
+        (when (and (equal (gr8s.model:pod-name pod) (gethash +gr8-run-label+ selector))
+                   (equal (gr8s.model:pod-namespace pod)
+                          (gr8s.resources::%gr8-object-namespace "clusternetworkpolicies" policy)))
           (loop for rule across (gethash "egress" spec #())
                 when (equal "Accept" (gethash "action" rule))
                   do (loop for peer across (gethash "to" rule #())
@@ -259,7 +271,8 @@ gone, with their cluster-scoped network policies."
                (existing-uid (and existing (gethash +gr8-run-uid-annotation+
                                                     (gethash "annotations" (gethash "metadata" existing) (core-object))))))
           ;; A namespace of this name from another run, or terminating, waits its turn.
-          (when (and source
+          ;; A run Pod inside a run's namespace gets none.
+          (when (and source (gr8-run-source-namespace-p source)
                      (or (null existing)
                          (and (equal existing-uid (gr8s.model:pod-uid pod))
                               (null (gethash "deletionTimestamp" (gethash "metadata" existing))))))

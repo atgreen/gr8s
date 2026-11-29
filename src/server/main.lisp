@@ -141,6 +141,41 @@ unwind, so a startup that fails before READY=1 does not leak the thread."
     (error "~A requires a value" option))
   (second arguments))
 
+(defun read-join-token-file (path)
+  "The one-time join token in the file at PATH: its first line, trimmed. A token
+given as --token is readable by every local user in /proc/PID/cmdline; a file only
+its owner can read, or GR8S_JOIN_TOKEN, keeps it from them (podster-g4nm.22)."
+  (let ((token (string-trim '(#\Space #\Tab #\Return #\Newline)
+                            (or (with-open-file (in path) (read-line in nil)) ""))))
+    (when (zerop (length token))
+      (error "join token file ~A is empty" path))
+    token))
+
+(defun hidden-command-line-token (token)
+  "Return TOKEN, a secret given on the command line, after writing over it in this
+process's own argument strings, which every local user can read in /proc/PID/cmdline.
+An installation made before --token-file still passes it so (podster-g4nm.22)."
+  (when (and (stringp token) (plusp (length token)))
+    (let ((argv (sb-alien:extern-alien "posix_argv" (* (* (sb-alien:unsigned 8)))))
+          (secret (map 'list #'char-code token)))
+      (loop for i from 0
+            for argument = (sb-alien:deref argv i)
+            until (sb-alien:null-alien argument)
+            do (let* ((octets (loop for j from 0 for octet = (sb-alien:deref argument j)
+                                    until (zerop octet) collect octet))
+                      (at (search secret octets)))
+                 (when at
+                   (loop for j from at below (+ at (length secret))
+                         do (setf (sb-alien:deref argument j) (char-code #\*))))))))
+  token)
+
+(defun join-token-from-environment ()
+  "The join token in GR8S_JOIN_TOKEN, or NIL. The variable is removed, so the
+processes this one starts don't inherit it (podster-g4nm.22)."
+  (let ((token (sb-posix:getenv "GR8S_JOIN_TOKEN")))
+    (when token (sb-posix:unsetenv "GR8S_JOIN_TOKEN"))
+    (and token (plusp (length token)) token)))
+
 (defun parse-dns-forward-rule (value)
   "Parse ZONE=IP[:PORT] into a canonical zone and one IPv4 upstream."
   (let ((equals (position #\= value)))
@@ -515,7 +550,9 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                      ((string= option "--join")
                       (setf (getf options :raft-join) value))
                      ((string= option "--token")
-                      (setf (getf options :raft-token) value))
+                      (setf (getf options :raft-token) (hidden-command-line-token value)))
+                     ((string= option "--token-file")
+                      (setf (getf options :raft-token) (read-join-token-file value)))
                      ((string= option "--ca-pin")
                       (setf (getf options :raft-ca-pin) value))
                      ((string= option "--local-storage-path")
@@ -526,6 +563,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                       (setf (getf options :audit-log-path) value))
                      (t (error "unknown serve option: ~A" option)))
                    (setf arguments (cddr arguments)))))
+    (unless (getf options :raft-token)
+      (setf (getf options :raft-token) (join-token-from-environment)))
     (when (getf options :cluster-reset)
       (when (getf options :raft-join)
         (error "--cluster-reset recovers this member alone; it cannot be combined with --join"))
@@ -605,7 +644,9 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                   (error "--pod-masquerade must be outside or off"))
                 (setf (getf options :pod-masquerade) value))
                ((string= option "--token")
-                (setf (getf options :token) value))
+                (setf (getf options :token) (hidden-command-line-token value)))
+               ((string= option "--token-file")
+                (setf (getf options :token) (read-join-token-file value)))
                ((string= option "--ca-pin")
                 (setf (getf options :ca-pin) value))
                ((string= option "--node-name")
@@ -665,6 +706,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                       (add-dns-serve-zone (getf options :dns-serve-zones) value)))
                (t (error "unknown agent option: ~A" option)))
              (setf arguments (cddr arguments)))
+    (unless (getf options :token)
+      (setf (getf options :token) (join-token-from-environment)))
     (dolist (required '(:server :node-name :state-directory))
       (unless (getf options required)
         (error "agent requires --~(~A~)" required)))
@@ -716,13 +759,16 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                ((string= option "--node-name")
                 (setf (getf options :node-name) (ensure-valid-node-name value)))
                ((string= option "--member-id") (setf (getf options :member-id) value))
-               ((string= option "--token") (setf (getf options :token) value))
+               ((string= option "--token") (setf (getf options :token) (hidden-command-line-token value)))
+               ((string= option "--token-file") (setf (getf options :token) (read-join-token-file value)))
                ((string= option "--ca-pin") (setf (getf options :ca-pin) value))
                ((string= option "--listen") (setf (getf options :listen) value))
                ((string= option "--port") (setf (getf options :port) (parse-port value)))
                ((string= option "--state-directory") (setf (getf options :state-directory) value))
                (t (error "unknown witness option: ~A" option)))
              (setf arguments (cddr arguments)))
+    (unless (getf options :token)
+      (setf (getf options :token) (join-token-from-environment)))
     (unless (getf options :join) (error "witness requires --join HOST:PORT"))
     (unless (getf options :member-id)
       (setf (getf options :member-id)
@@ -1082,6 +1128,43 @@ default its current context."
                        (selected-ready-node-name (gethash "items" response #()) selector)))))
        (format nil "/apis/gr8s.io/v1/nodes/~A/slynk" node)))))
 
+(defun loopback-tcp-peer-uid (socket)
+  "The uid owning the client end of SOCKET, a connection accepted on 127.0.0.1, read
+from /proc/net/tcp, or NIL when the kernel no longer lists it. SLY and ICL connect over
+TCP, where SO_PEERCRED has nothing to say, but the kernel records each socket's owner."
+  (flet ((endpoint-p (field port)
+           ;; The address is printed in host byte order, so on either endianness.
+           (member field (list (format nil "0100007F:~4,'0X" port) (format nil "7F000001:~4,'0X" port))
+                   :test #'string-equal)))
+    (let ((client (usocket:get-peer-port socket))
+          (server (usocket:get-local-port socket)))
+      (with-open-file (in "/proc/net/tcp" :if-does-not-exist nil)
+        (when in
+          (read-line in nil)
+          (loop for line = (read-line in nil)
+                while line
+                do (let ((fields (remove "" (uiop:split-string line :separator '(#\Space #\Tab))
+                                         :test #'string=)))
+                     ;; sl local_address rem_address st tx:rx tr:when retrnsmt uid ...
+                     (when (and (< 7 (length fields))
+                                (endpoint-p (second fields) client)
+                                (endpoint-p (third fields) server))
+                       (return (parse-integer (nth 7 fields) :junk-allowed t))))))))))
+
+(defun accept-own-loopback-connection (listener)
+  "Accept the first connection on LISTENER, a 127.0.0.1 listener, made by a process
+running as this one's uid, closing any other. Whatever connects first is handed an
+authenticated remote REPL, and another local user or a hostNetwork Pod could race the
+debugger to the port (podster-g4nm.3)."
+  (loop
+    (let ((socket (usocket:socket-accept listener)))
+      (unless socket (return nil))
+      (if (eql (ignore-errors (loopback-tcp-peer-uid socket)) (sb-posix:getuid))
+          (return socket)
+          (progn
+            (format *error-output* "~&gr8s: refused a connection to the local Slynk relay from another user~%")
+            (ignore-errors (usocket:socket-close socket)))))))
+
 (defun relay-local-slynk-to-websocket (local remote write-lock)
   (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8)))
         (fd (sb-sys:fd-stream-fd local)))
@@ -1143,7 +1226,7 @@ default its current context."
                                 (getf options :icl-binary) condition
                                 (getf options :icl-binary) port)))))
                  (finish-output))
-               (setf local-socket (usocket:socket-accept listener)
+               (setf local-socket (accept-own-loopback-connection listener)
                      local (usocket:socket-stream local-socket)
                      writer (bt:make-thread
                              (lambda ()
@@ -2271,7 +2354,7 @@ needs no shell/coreutils/util-linux. Returns 0."
                        ((string= option "--selector") (setf (getf options :selector) value))
                        ((string= option "--duration")
                         (setf (getf options :duration-milliseconds) (parse-trace-duration value)))
-                       ((string= option "--token") (setf (getf options :token) value))
+                       ((string= option "--token") (setf (getf options :token) (hidden-command-line-token value)))
                        ((string= option "--ca-file") (setf (getf options :ca-file) value))
                        (t (error "unknown trace option: ~A" option))))))
     (unless (= 1 (length rest))
@@ -4590,6 +4673,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--cluster-reset" "Rewrite HA membership to this member alone (quorum lost forever)")
                         ("--join HOST:PORT" "Join an HA control-plane cluster through a member's Raft address")
                         ("--token TOKEN" "Control-plane join token for --node-name")
+                        ("--token-file FILE" "Read the join token from FILE, kept out of the process list (or set GR8S_JOIN_TOKEN)")
                         ("--ca-pin SHA256" "Raft CA fingerprint the joined member must present")
                         ("--raft-compaction" "Enable automatic HA checkpoints (the HA default)")
                         ("--no-raft-compaction" "Disable automatic HA checkpoints for diagnostics")
@@ -4615,6 +4699,7 @@ No HA API may start from member-local certificate state before this converges."
        (page "Run a node agent" "[OPTIONS]"
              :options '(("--server HOST:PORT" "Control-plane supervisor address")
                         ("--token TOKEN" "Cluster join token") ("--ca-pin SHA256" "Cluster CA fingerprint")
+                        ("--token-file FILE" "Read the join token from FILE, kept out of the process list (or set GR8S_JOIN_TOKEN)")
                         ("--node-name NAME" "Node name") ("--state-directory DIR" "Folder holding node state")
                         ("--node-address IPV4" "Node address to advertise")
                         ("--node-gateway IPV4" "Link-local node gateway, as the server's (default 169.254.1.1, or 169.254.2.1 inside a gr8s Pod or VM)")

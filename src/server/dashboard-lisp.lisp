@@ -97,7 +97,7 @@ session once ICL has said where its page is."
       (setf tunnel
             (bt:make-thread
              (lambda ()
-               (let ((local-socket (ignore-errors (usocket:socket-accept (lisp-session-listener session)))))
+               (let ((local-socket (ignore-errors (accept-own-loopback-connection (lisp-session-listener session)))))
                  (when local-socket
                    (let* ((local (usocket:socket-stream local-socket))
                           (outbound (bt:make-thread

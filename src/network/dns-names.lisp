@@ -26,13 +26,73 @@
     (0conf:a-record (flow-event-ipv4-text (0conf:a-address record) 0))
     (0conf:aaaa-record (flow-event-ipv6-text (0conf:aaaa-address record) 0))))
 
+(defun dns-host-name-p (name)
+  "True when NAME is a DNS host name, as flows and the egress proxy take one
+(podster-g4nm.16): at most 253 characters, ignoring one trailing dot, of dot-separated
+labels of 1 to 63 ASCII letters, digits, hyphens or underscores. A name holding anything
+else -- a control character, a space, a dot or backslash escaped inside a label -- names
+no host, and mustn't reach a flow's reader as if it did."
+  (and (stringp name)
+       (let ((name (if (and (plusp (length name)) (char= #\. (char name (1- (length name)))))
+                       (subseq name 0 (1- (length name)))
+                       name)))
+         (and (<= 1 (length name) 253)
+              (every (lambda (label)
+                       (and (<= 1 (length label) 63)
+                            (every (lambda (char)
+                                     (or (char<= #\a char #\z) (char<= #\A char #\Z) (char<= #\0 char #\9)
+                                         (char= char #\-) (char= char #\_)))
+                                   label)))
+                     (cl-ppcre:split "\\." name :limit (1+ (length name))))))))
+
+(defun dns-cname-target (octets record)
+  "The name the CNAME RECORD, which 0conf leaves as raw rdata, points to in the DNS
+message OCTETS, downcased and without its trailing dot, or NIL. Its rdata may hold
+compression pointers into OCTETS, so it is read where it lies there."
+  (let ((rdata (0conf:rr-rdata record))
+        (octets (coerce octets '(simple-array (unsigned-byte 8) (*)))))
+    (when (plusp (length rdata))
+      (loop for start = (search rdata octets) then (search rdata octets :start2 (1+ start))
+            while start
+            thereis (ignore-errors
+                     (let ((reader (0conf:make-reader octets)))
+                       (setf (0conf:reader-pos reader) start)
+                       (let ((name (0conf:read-name reader)))
+                         (and (= (0conf:reader-pos reader) (+ start (length rdata)))
+                              (string-downcase (string-right-trim "." name))))))))))
+
+(defun dns-answer-chain (octets name answers)
+  "NAME, the question, and each name its CNAME chain among ANSWERS (of the DNS message
+OCTETS) leads to: the owners an answer for NAME may have (podster-g4nm.36)."
+  (let ((chain (list name)))
+    (loop repeat 16
+          while (let ((added nil))
+                  (dolist (record answers added)
+                    (when (and (typep record '0conf:unknown-record)
+                               (= (0conf:rr-type record) 0conf:+type-cname+)
+                               (member (string-downcase (string-right-trim "." (0conf:rr-name record))) chain
+                                       :test #'string=))
+                      (let ((target (dns-cname-target octets record)))
+                        (when (and target (not (member target chain :test #'string=)))
+                          (push target chain)
+                          (setf added t)))))))
+    chain))
+
 (defun note-dns-response (octets &optional (now (get-universal-time)))
-  "Remember the addresses the DNS response OCTETS gives for the name it was asked about."
+  "Remember the addresses the DNS response OCTETS gives for the host name it was asked
+about: those of its answers owned by that name or a name its CNAME chain leads to, never
+another name's a response also carries (podster-g4nm.36)."
   (let* ((message (0conf:decode-message octets))
          (question (first (0conf:dns-message-questions message))))
-    (when question
-      (let ((name (string-downcase (string-right-trim "." (0conf:question-name question))))
-            (addresses (remove nil (mapcar #'dns-answer-address-text (0conf:dns-message-answers message)))))
+    (when (and question (dns-host-name-p (0conf:question-name question)))
+      (let* ((name (string-downcase (string-right-trim "." (0conf:question-name question))))
+             (answers (0conf:dns-message-answers message))
+             (chain (dns-answer-chain octets name answers))
+             (addresses (remove nil (mapcar (lambda (record)
+                                              (and (member (string-downcase (string-right-trim "." (0conf:rr-name record)))
+                                                           chain :test #'string=)
+                                                   (dns-answer-address-text record)))
+                                            answers))))
         (when (and addresses (plusp (length name)))
           (bt:with-lock-held (*dns-names-lock*)
             (dolist (address addresses)

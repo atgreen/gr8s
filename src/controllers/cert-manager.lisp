@@ -6,16 +6,17 @@
 ;;;; describe how to mint certificates; a Certificate requests one and names the
 ;;;; kubernetes.io/tls Secret it should land in. This control-plane controller
 ;;;; reconciles Certificates: it issues an EC P-256 leaf through the referenced
-;;;; issuer (selfSigned, or ca signing from the in-image cluster PKI), writes the
+;;;; issuer (selfSigned, or ca signing from its Secret-held CA), writes the
 ;;;; Secret, records status (Ready, notBefore/notAfter/renewalTime), and reissues
 ;;;; before expiry. The resulting Secret is exactly what a Gateway HTTPS listener
 ;;;; consumes, so a Certificate closes the TLS loop end to end.
 ;;;;
 ;;;; Scope: this is a compatible subset, not full cert-manager. selfSigned, ca and
 ;;;; acme issuers are implemented; vault/venafi are rejected at admission. The ca
-;;;; issuer signs from the gr8s cluster CA rather than an arbitrary Secret-held CA
-;;;; (reusing the in-image PKI); Secret-sourced CAs and standalone
-;;;; CertificateRequest issuance are tracked follow-ups.
+;;;; issuer signs with the EC P-256 CA in the Secret named by spec.ca.secretName,
+;;;; and never with the gr8s cluster CA. Every leaf carries the API issuance
+;;;; profile, so internal protocols refuse it. Standalone CertificateRequest
+;;;; issuance is a tracked follow-up.
 ;;;;
 ;;;; The acme issuer (Let's Encrypt or any RFC 8555 server) supports HTTP-01
 ;;;; through http01.gatewayHTTPRoute solvers only. It drives the pure-tls ACME
@@ -84,7 +85,7 @@
 
 (defun cm-server-leaf-extensions (dns-names &key ip-addresses uris email-addresses)
   "basicConstraints CA:FALSE (critical), keyUsage digitalSignature+keyEncipherment,
-   EKU serverAuth, and a SAN over DNS-NAMES, IP-ADDRESSES, URIS and EMAIL-ADDRESSES."
+   EKU serverAuth, the API issuance profile policy, and a SAN over DNS-NAMES, IP-ADDRESSES, URIS and EMAIL-ADDRESSES."
   (let ((extensions
           (list (pure-tls/acme::encode-critical-extension +oid-basic-constraints+
                   (pure-tls/acme::encode-sequence))
@@ -92,7 +93,11 @@
                   (pure-tls/acme::encode-bit-string (vector #xA0) 5))  ; digitalSignature + keyEncipherment
                 (pure-tls/acme::encode-extension +oid-extended-key-usage+
                   (pure-tls/acme::encode-sequence
-                   (pure-tls/acme::encode-oid '(1 3 6 1 5 5 7 3 1))))))  ; serverAuth
+                   (pure-tls/acme::encode-oid '(1 3 6 1 5 5 7 3 1))))  ; serverAuth
+                ;; The API issuance profile: internal verifiers
+                ;; (require-internal-certificate-profile) refuse these leaves
+                ;; as node or control-server credentials (podster-g4nm.1).
+                (gr8s.security::api-csr-profile-extension)))
         (alt-names (cm-subject-alt-names :dns-names dns-names :ip-addresses ip-addresses
                                          :uris uris :email-addresses email-addresses)))
     (when alt-names
@@ -156,13 +161,95 @@
                          (get-core-resource store "issuers" namespace name)))))
         (and object (values (gethash "spec" object) object))))))
 
-(defun cm-issuer-signer (pki issuer-spec)
-  "Classify an issuer spec. Returns :self-signed, or (values ca-subject-der
-   ca-key) for a ca issuer, or NIL for an unsupported/unknown type."
-  (cond ((gethash "selfSigned" issuer-spec) :self-signed)
-        ((gethash "ca" issuer-spec)
-         (values (csr-ca-subject-der pki) (cluster-pki-ca-private-key pki) (cluster-pki-ca-certificate pki)))
-        (t nil)))
+(defparameter *cm-cluster-resource-namespace* "kube-system"
+  "Where a ClusterIssuer's Secrets live (cert-manager's
+   --cluster-resource-namespace): its ca keypair and its ACME account key.
+   kube-system always exists in gr8s.")
+
+(defun cm-issuer-secret-namespace (issuer)
+  "An Issuer reads its Secrets from its own namespace, a ClusterIssuer from
+   *cm-cluster-resource-namespace*."
+  (or (gethash "namespace" (gethash "metadata" issuer)) *cm-cluster-resource-namespace*))
+
+(defun cm-certificate-name-der (certificate &key issuer)
+  "The raw DER subject Name of the parsed CERTIFICATE (its issuer Name with
+   ISSUER), as a leaf's issuer field or for comparing with one."
+  (let* ((root (pure-tls::parse-der (pure-tls::x509-certificate-raw-der certificate)))
+         (parts (pure-tls::asn1-children (first (pure-tls::asn1-children root))))
+         (version (pure-tls::asn1-context-p (first parts) 0)))
+    (pure-tls::asn1-node-raw-bytes (nth (+ (if version 1 0) (if issuer 2 4)) parts))))
+
+(defun cm-cluster-ca-public-key-p (pki certificate)
+  "True when CERTIFICATE carries the public key of a CA in PKI's trust bundle."
+  (and pki
+       (let ((key (getf (pure-tls::x509-certificate-subject-public-key-info certificate) :public-key)))
+         (some (lambda (ca)
+                 (equalp key (getf (pure-tls::x509-certificate-subject-public-key-info ca) :public-key)))
+               (cons (cluster-pki-ca-certificate pki)
+                     (ignore-errors (gr8s.security::cluster-pki-trust-certificates pki)))))))
+
+(defun cm-ca-issuer-keypair (store pki issuer)
+  "Load a ca ISSUER's signing CA from the Secret named by spec.ca.secretName
+   (tls.crt and tls.key) in the issuer's Secret namespace, as cert-manager
+   does. Returns (values ca-certificate ca-key). Signals when the Secret is
+   missing, its key is not EC P-256 or does not match tls.crt, tls.crt is not
+   a CA, or it is a gr8s cluster CA: tenant leaves never chain to the root
+   the control plane trusts (podster-g4nm.1)."
+  (let* ((secret-name (gethash "secretName" (gethash "ca" (gethash "spec" issuer))))
+         (namespace (cm-issuer-secret-namespace issuer))
+         (secret (and (stringp secret-name)
+                      (ignore-errors (get-core-resource store "secrets" namespace secret-name))))
+         (data (and secret (gethash "data" secret))))
+    (flet ((field (name)
+             (let ((encoded (and (hash-table-p data) (gethash name data))))
+               (unless (stringp encoded)
+                 (error "ca issuer Secret ~A/~A has no ~A" namespace secret-name name))
+               (ag-grpc:base64-decode encoded))))
+      (unless secret
+        (error "ca issuer Secret ~A/~A not found" namespace secret-name))
+      (let* ((certificate (pure-tls:parse-certificate (pure-tls::pem-decode (field "tls.crt") "CERTIFICATE")))
+             (key-octets (field "tls.key"))
+             (key-text (trivial-utf-8:utf-8-bytes-to-string key-octets))
+             (key (cond ((search "-----BEGIN EC PRIVATE KEY-----" key-text)
+                         (pure-tls::parse-ec-private-key (pure-tls::pem-decode key-octets "EC PRIVATE KEY")))
+                        ((search "-----BEGIN PRIVATE KEY-----" key-text)
+                         (pure-tls::parse-pkcs8-private-key (pure-tls::pem-decode key-octets "PRIVATE KEY"))))))
+        (unless (typep key 'ironclad:secp256r1-private-key)
+          (error "ca issuer Secret ~A/~A: tls.key must be an EC P-256 key" namespace secret-name))
+        (unless (equalp (getf (ironclad:destructure-private-key key) :y)
+                        (getf (pure-tls::x509-certificate-subject-public-key-info certificate) :public-key))
+          (error "ca issuer Secret ~A/~A: tls.key does not match tls.crt" namespace secret-name))
+        (unless (pure-tls::certificate-is-ca-p certificate)
+          (error "ca issuer Secret ~A/~A: tls.crt is not a CA certificate" namespace secret-name))
+        (when (cm-cluster-ca-public-key-p pki certificate)
+          (error "ca issuer Secret ~A/~A holds the gr8s cluster CA, which never signs cert-manager leaves"
+                 namespace secret-name))
+        (values certificate key)))))
+
+(defun cm-issuer-signer (store pki issuer)
+  "Classify ISSUER. Returns :self-signed, or (values ca-subject-der ca-key
+   ca-certificate) for a ca issuer signing from its spec.ca.secretName Secret,
+   or NIL for an unsupported/unknown type."
+  (let ((issuer-spec (gethash "spec" issuer)))
+    (cond ((gethash "selfSigned" issuer-spec) :self-signed)
+          ((gethash "ca" issuer-spec)
+           (multiple-value-bind (certificate key) (cm-ca-issuer-keypair store pki issuer)
+             (values (cm-certificate-name-der certificate) key certificate)))
+          (t nil))))
+
+(defun cm-cluster-ca-signed-p (pki cert-pem)
+  "True when CERT-PEM verifies under a gr8s cluster CA: a leaf the ca issuer
+   minted before it signed from its own Secret, which must be replaced."
+  (and pki (stringp cert-pem)
+       (ignore-errors
+        (let ((leaf (pure-tls:parse-certificate
+                     (pure-tls::pem-decode (trivial-utf-8:string-to-utf-8-bytes cert-pem) "CERTIFICATE"))))
+          ;; Only a leaf naming the cluster CA as issuer pays for a signature check.
+          (and (equalp (cm-certificate-name-der leaf :issuer t) (csr-ca-subject-der pki))
+               (some (lambda (ca)
+                       (ignore-errors (pure-tls::verify-certificate-signature leaf ca)))
+                     (cons (cluster-pki-ca-certificate pki)
+                           (ignore-errors (gr8s.security::cluster-pki-trust-certificates pki)))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Secret + status writes.
@@ -256,10 +343,11 @@
 ;;; ---------------------------------------------------------------------------
 ;;; Reconciliation.
 
-(defun cm-certificate-needs-issue-p (store certificate)
+(defun cm-certificate-needs-issue-p (store certificate &optional pki)
   "True when CERTIFICATE has no usable Secret, its Secret was issued for a
-   different identity (or before the identity was recorded), it has no status,
-   or its renewalTime has arrived."
+   different identity (or before the identity was recorded), its leaf is signed
+   by PKI's cluster CA (minted before the ca issuer used its own Secret), it
+   has no status, or its renewalTime has arrived."
   (let* ((metadata (gethash "metadata" certificate))
          (namespace (gethash "namespace" metadata))
          (spec (gethash "spec" certificate))
@@ -270,6 +358,10 @@
     (cond ((null secret) t)
           ((null (and (hash-table-p (gethash "data" secret))
                       (gethash "tls.crt" (gethash "data" secret)))) t)
+          ((cm-cluster-ca-signed-p pki (ignore-errors
+                                         (trivial-utf-8:utf-8-bytes-to-string
+                                          (ag-grpc:base64-decode (gethash "tls.crt" (gethash "data" secret))))))
+           t)
           ((not (equal (cm-certificate-identity spec)
                        (and (hash-table-p annotations)
                             (gethash +cm-identity-annotation+ annotations))))
@@ -291,7 +383,7 @@
       (when (and issuer-spec (gethash "acme" issuer-spec))
         (return-from cm-issue-certificate (cm-acme-reconcile store certificate issuer)))
       (when issuer-spec
-        (multiple-value-bind (issuer-subject-der signer-key issuer-certificate) (cm-issuer-signer pki issuer-spec)
+        (multiple-value-bind (issuer-subject-der signer-key issuer-certificate) (cm-issuer-signer store pki issuer)
           (when issuer-subject-der                       ; NIL => unsupported issuer type
             (multiple-value-bind (cert-pem key-pem not-before not-after)
                 (cm-issue-leaf :common-name (gethash "commonName" spec)
@@ -326,7 +418,7 @@
       (cm-acme-note-leadership (car leadership)))
     (dolist (certificate (list-core-resources store "certificates"))
       (handler-case
-          (when (cm-certificate-needs-issue-p store certificate)
+          (when (cm-certificate-needs-issue-p store certificate pki)
             (cm-issue-certificate store pki certificate))
         (error (condition)
           (format *error-output* "gr8s: Certificate reconcile failed: ~A~%" condition))))

@@ -136,9 +136,12 @@
          config))
     (is (<= (length (gr8s.kubelet::managed-containerd-shim-socket-directory manager))
             42))
+    ;; As root, under /run, where no other user can create it first (podster-g4nm.13).
     (is (uiop:string-prefix-p
-         "/tmp/gr8s-shims-"
+         (if (zerop (sb-posix:geteuid)) "/run/gr8s-shims-" "/tmp/gr8s-shims-")
          (gr8s.kubelet::managed-containerd-shim-socket-directory manager)))
+    (is (uiop:string-prefix-p "/run/gr8s-shims-"
+                              (gr8s.kubelet::default-shim-socket-directory "/var/lib/gr8s/" :euid 0)))
     (is (search "BinaryName = '/opt/gr8s/bin/runc'" config))
     (is (search "Root = '/var/lib/gr8s/containerd/run/runc'" config))
     (is (search "restrict_oom_score_adj = true" config))

@@ -110,15 +110,46 @@ CLIENT-ADDRESS:CLIENT-PORT, dotted strings and port numbers, to the reply table.
                    (netlink-attribute 23 (netlink-octets (netlink-integer pod-port 2) (netlink-integer pod-port 2)))
                    (netlink-attribute 24 (netlink-octets (netlink-integer client-port 2) (netlink-integer client-port 2)))))
 
+;;; A relayed flow the node sends from its own address must not leave from the node
+;;; gateway (169.254.1.1), the preferred source of every local Pod route: a Pod's guard
+;;; exempts that address from ingress policy, for probes and the node's own traffic, so
+;;; a tenant reaching another's Pod through a node port or host port would pass that
+;;; Pod's policy unchecked (podster-g4nm.15). Such a flow is sent from the node's own
+;;; address instead, which ingress policy decides like any other.
+
+(defun relay-source-address (address)
+  "The source a relay's upstream socket to ADDRESS (a dotted string) must bind, as four
+octets: NIL when the kernel's choice is no link-local address, else the node's primary
+address (its default route's source) or another of its own. Signals when the node has
+no such address, rather than relay from the node gateway."
+  (flet ((link-local-p (octets) (and (= 169 (aref octets 0)) (= 254 (aref octets 1))))
+         (probe (destination)
+           ;; A connected UDP socket's name is the source the kernel picks; nothing is sent.
+           (ignore-errors
+            (let ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :datagram :protocol :udp)))
+              (unwind-protect
+                   (progn (sb-bsd-sockets:socket-connect socket destination 9)
+                          (copy-seq (sb-bsd-sockets:socket-name socket)))
+                (ignore-errors (sb-bsd-sockets:socket-close socket)))))))
+    (let ((chosen (probe (sb-bsd-sockets:make-inet-address address))))
+      (when (and chosen (link-local-p chosen))
+        (flet ((usable (octets) (and octets (not (link-local-p octets)) (/= 127 (aref octets 0)) octets)))
+          (or (usable (probe #(192 0 2 1)))
+              (loop for candidate in (host-ipv4-addresses)
+                    thereis (usable (sb-bsd-sockets:make-inet-address candidate)))
+              (error "no node address to relay to ~A from but the node gateway" address)))))))
+
 (defun open-relay-upstream (protocol address port &key source)
   "Open a socket to the Pod at ADDRESS:PORT over PROTOCOL (TCP, UDP or SCTP), connected.
 With SOURCE, the client's address as four octets, and when the node can, the socket keeps the
-client's address as its source. Returns the socket and a function that releases what keeping
-the address took."
+client's address as its source. Otherwise it is sent from the node's own address, never the
+node gateway's (RELAY-SOURCE-ADDRESS). Returns the socket and a function that releases what
+keeping the address took."
   (let* ((udp (equal protocol "UDP"))
          (socket (make-instance 'sb-bsd-sockets:inet-socket :type (if udp :datagram :stream)
                                                             :protocol (host-port-socket-protocol protocol)))
-         (release (lambda ())))
+         (release (lambda ()))
+         (bound nil))
     (handler-case
         (progn
           (when (and source (not (equal protocol "SCTP")) (ensure-transparent-reply-route))
@@ -129,6 +160,7 @@ the address took."
                                                       0 19 (sb-alien:addr one) 4)) ; SOL_IP, IP_TRANSPARENT
                       (error "IP_TRANSPARENT: ~A" (sb-int:strerror (sb-alien:get-errno)))))
                   (sb-bsd-sockets:socket-bind socket source 0)
+                  (setf bound t)
                   (let ((local-port (nth-value 1 (sb-bsd-sockets:socket-name socket))))
                     (transparent-reply-rule t address port client local-port protocol)
                     (setf release (lambda ()
@@ -139,8 +171,12 @@ the address took."
                 (format *error-output* "gr8s: relay to ~A:~D cannot keep the client address: ~A~%"
                         address port condition)
                 (ignore-errors (sb-bsd-sockets:socket-close socket))
-                (setf socket (make-instance 'sb-bsd-sockets:inet-socket :type (if udp :datagram :stream)
+                (setf bound nil
+                      socket (make-instance 'sb-bsd-sockets:inet-socket :type (if udp :datagram :stream)
                                                                         :protocol (host-port-socket-protocol protocol))))))
+          (unless bound
+            (let ((node-source (relay-source-address address)))
+              (when node-source (sb-bsd-sockets:socket-bind socket node-source 0))))
           (sb-bsd-sockets:socket-connect socket (sb-bsd-sockets:make-inet-address address) port)
           (values socket release))
       (error (condition)

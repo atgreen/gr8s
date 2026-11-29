@@ -10,7 +10,11 @@
     (is-false (search "server = \"https://registry.example:5443\"" text))
     (is (search "[host.\"http://127.0.0.1:18443\"]" text))
     (is (search "capabilities = [\"pull\", \"resolve\"]" text))
-    (is (search "X-Gr8s-Upstream = [\"registry.example:5443\"]" text))))
+    (is (search "X-Gr8s-Upstream = [\"registry.example:5443\"]" text))
+    ;; The token admitting containerd to the loopback mirror (podster-g4nm.31).
+    (is (search (format nil "X-Gr8s-Mirror-Token = [\"~A\"]"
+                        (gr8s.image-distribution::oci-mirror-process-token))
+                text))))
 
 (test image-pull-prepares-the-exact-containerd-registry-namespace
   (let* ((directory (merge-pathnames
@@ -162,7 +166,8 @@
                        (format nil "http://127.0.0.1:~D/v2/team/image/blobs/~A"
                                port digest)
                        :additional-headers
-                       '(("X-Gr8s-Upstream" . "registry.example"))
+                       `(("X-Gr8s-Upstream" . "registry.example")
+                         ("X-Gr8s-Mirror-Token" . ,(gr8s.image-distribution::oci-mirror-token mirror)))
                        :force-binary t :proxy nil)))
            (is (equalp bytes body))
            (is (= 1 origin-calls))
@@ -197,7 +202,8 @@
            (multiple-value-bind (response status response-headers)
                (drakma:http-request
                 (format nil "http://127.0.0.1:~D/v2/team/image/manifests/latest" port)
-                :additional-headers '(("X-Gr8s-Upstream" . "registry.example"))
+                :additional-headers `(("X-Gr8s-Upstream" . "registry.example")
+                                      ("X-Gr8s-Mirror-Token" . ,(gr8s.image-distribution::oci-mirror-token mirror)))
                 :force-binary t :proxy nil)
              (is (= 401 status))
              (is (equalp body response))
@@ -214,7 +220,8 @@
   "Write a server leaf for DNS-NAMES/IP-ADDRESSES signed by PKI's CA into
 DIRECTORY; return the certificate and key paths."
   (multiple-value-bind (subject signer issuer)
-      (gr8s.controllers::cm-issuer-signer pki (gr8s.resources::core-object "ca" (gr8s.resources::core-object)))
+      (values (gr8s.resources::csr-ca-subject-der pki) (gr8s.security::cluster-pki-ca-private-key pki)
+              (gr8s.security::cluster-pki-ca-certificate pki))
     (multiple-value-bind (certificate key)
         (gr8s.controllers::cm-issue-leaf :dns-names dns-names :ip-addresses ip-addresses
                                          :duration-seconds 3600 :issuer-subject-der subject

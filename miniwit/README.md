@@ -204,7 +204,8 @@ miniwit \
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `-join-address` | — | `host:port` of a current cluster member to enroll and join through. |
-| `-join-token` | — | One-time Raft join token (from `gr8s join-token --role witness`). |
+| `-join-token` | — | One-time Raft join token (from `gr8s join-token --role witness`). Arguments are visible to every local user; prefer `-join-token-file` or `MINIWIT_JOIN_TOKEN`. |
+| `-join-token-file` | — | Read the join token from this file instead. |
 | `-ca-pin` | — | SHA-256 hex fingerprint of the cluster CA (the join token's `caPin`). |
 | `-member-id` | — | This witness's member id (becomes its certificate CN). |
 | `-node-name` | — | The node name the join token is bound to. |

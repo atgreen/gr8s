@@ -63,17 +63,24 @@
 
 (defun egress-http-host (head)
   "The host an HTTP/1.x request HEAD (octets) names in its Host header, lowercased and
-without a port, or NIL when it has none."
+without a port, or NIL when it has none, or names no host: neither a DNS host name nor
+a bracketed IPv6 literal (podster-g4nm.16)."
   (let* ((text (ignore-errors (trivial-utf-8:utf-8-bytes-to-string head)))
          (lines (and text (cl-ppcre:split "\\r?\\n" text))))
     (loop for line in (rest lines)
           for colon = (position #\: line)
           when (and colon (string-equal "host" (string-trim " " (subseq line 0 colon))))
-            do (let ((value (string-trim " " (subseq line (1+ colon)))))
-                 (return (string-downcase
-                          (if (and (plusp (length value)) (char= (char value 0) #\[))
-                              (subseq value 0 (1+ (or (position #\] value) (1- (length value)))))
-                              (subseq value 0 (or (position #\: value) (length value))))))))))
+            do (let* ((value (string-trim " " (subseq line (1+ colon))))
+                      (host (string-downcase
+                             (if (and (plusp (length value)) (char= (char value 0) #\[))
+                                 (subseq value 0 (1+ (or (position #\] value) (1- (length value)))))
+                                 (subseq value 0 (or (position #\: value) (length value)))))))
+                 (return (and (if (and (> (length host) 2) (char= (char host 0) #\[))
+                                  (and (char= (char host (1- (length host))) #\])
+                                       (every (lambda (char) (find char "0123456789abcdef:."))
+                                              (subseq host 1 (1- (length host)))))
+                                  (gr8s.network::dns-host-name-p host))
+                              host))))))
 
 (defun %egress-read-http-head (socket first)
   "Read from SOCKET, after the already-read octet FIRST, through the end of the request
@@ -125,11 +132,15 @@ upstream."
      (format nil "~{~D~^.~}" (coerce address 'list)))))
 
 (defun egress-default-connect (address port)
-  "Open a TCP connection to ADDRESS:PORT, or NIL."
+  "Open a TCP connection to ADDRESS:PORT, or NIL. A connection to one of this node's Pods
+leaves from the node's address, not the node gateway its Pod route prefers, which that
+Pod's ingress policy exempts (podster-g4nm.15)."
   (ignore-errors
    (let ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
-     (handler-case (progn (sb-bsd-sockets:socket-connect socket (sb-bsd-sockets:make-inet-address address) port)
-                          socket)
+     (handler-case (let ((source (gr8s.network::relay-source-address address)))
+                     (when source (sb-bsd-sockets:socket-bind socket source 0))
+                     (sb-bsd-sockets:socket-connect socket (sb-bsd-sockets:make-inet-address address) port)
+                     socket)
        (error () (ignore-errors (sb-bsd-sockets:socket-close socket)) nil)))))
 
 (defun egress-default-dialed (client)
@@ -573,6 +584,12 @@ PATTERNS don't allow but whose connection the proxy holds for the user to decide
   (let* ((query (ignore-errors (0conf:decode-message packet)))
          (questions (and query (0conf:dns-message-questions query))))
     (cond ((null query) nil)
+          ;; A question that names no host -- control bytes, an escaped dot -- is
+          ;; refused, for a client whose names policy decides (podster-g4nm.16).
+          ((and (not (eq patterns :all))
+                (notevery (lambda (question) (gr8s.network::dns-host-name-p (0conf:question-name question)))
+                          questions))
+           (cl-dns-proxy::dns-authoritative-response query :rcode 5))
           ((and reserve questions (null (rest questions))
                 (not (egress-dns-name-allowed-p (0conf:question-name (first questions)) patterns)))
            (let ((question (first questions)))
@@ -1009,6 +1026,14 @@ from then on."
                      (egress-write-response client 400 "Bad Request")
                      (funcall report method target 400 nil)
                      (return))
+                   ;; Only an origin-form target (or OPTIONS *) is relayed: an absolute-URI
+                   ;; one names an authority of its own, which the upstream routes on in
+                   ;; place of the Host checked here (podster-g4nm.10).
+                   (unless (or (and (plusp (length target)) (char= (char target 0) #\/))
+                               (and (string= target "*") (string-equal method "OPTIONS")))
+                     (egress-write-response client 400 "Bad Request" "only origin-form request-targets are relayed")
+                     (funcall report method target 400 nil)
+                     (return))
                    ;; A Host other than the name the connection was admitted by (domain
                    ;; fronting) is refused, or under Audit reported and never injected.
                    (when fronted
@@ -1018,7 +1043,14 @@ from then on."
                            (egress-write-response client 421 "Misdirected Request")
                            (funcall report method target 421 nil)
                            (return))))
-                   (multiple-value-bind (rule-name names value refresh swaps) (and (not fronted) (funcall inject method target))
+                   (multiple-value-bind (rule-name names value refresh swaps)
+                       ;; A target a path-scoped credential rule can't safely compare is
+                       ;; refused, never relayed with or without the credential (podster-g4nm.10).
+                       (handler-case (and (not fronted) (funcall inject method target))
+                         (gr8s.network::injection-path-ambiguous (condition)
+                           (egress-write-response client 400 "Bad Request" (princ-to-string condition))
+                           (funcall report method target 400 nil)
+                           (return)))
                      (when (and rule-name (null value))
                        (egress-write-response client 403 "Forbidden: the credential for this request is unavailable")
                        (funcall report method target 403 rule-name)

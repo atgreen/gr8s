@@ -422,9 +422,35 @@ with a FailedMount Event, rather than failing the Pod's whole sync and saying no
              :message (format nil "MountVolume.SetUp failed for volume ~S : ~A"
                               (gethash "name" volume) (volume-setup-failure-cause volume condition))))))
 
+(defun gr8-owned-pod-p (runtime pod)
+  "True when POD's namespace, as this node holds it, is a gr8 user's. Tenancy admission
+holds such a Pod to hostPaths that already exist; the node holds it there too, for a Pod
+that reached it some other way, as from a checkpoint (podster-g4nm.18)."
+  (let ((namespace (ignore-errors (get-core-resource (containerd-runtime-resource-store runtime)
+                                                     "namespaces" nil (pod-namespace pod)))))
+    (and (hash-table-p namespace)
+         (let ((annotations (gethash "annotations" (gethash "metadata" namespace (core-object)))))
+           (and (hash-table-p annotations)
+                (gethash gr8s.resources::+gr8-owner-annotation+ annotations)
+                t)))))
+
+(defun gr8-host-volume-p (runtime pod volume-name)
+  "True when VOLUME-NAME is a hostPath volume of POD, a gr8 user's Pod (GR8-OWNED-POD-P)."
+  (and (gr8-owned-pod-p runtime pod)
+       (let ((volume (find volume-name (gethash "volumes" (gethash "spec" (pod-to-object pod)) #())
+                           :key (lambda (volume) (gethash "name" volume)) :test #'equal)))
+         (and volume (gethash "hostPath" volume) t))))
+
 (defun materialize-pod-volume (runtime pod volume)
   "Create a volume's directories and projected files with enforced fsGroup access."
   (when (gethash "hostPath" volume)
+    ;; The node, as root, would make a missing path anywhere on the host for a gr8
+    ;; user (podster-g4nm.18).
+    (when (and (not (member (gethash "type" (gethash "hostPath" volume) "")
+                            gr8s.resources::+gr8-host-path-types+ :test #'equal))
+               (gr8-owned-pod-p runtime pod))
+      (error 'runtime-error :message (format nil "A gr8 user's Pod may mount a hostPath only of type ~{~A~^, ~}"
+                                             gr8s.resources::+gr8-host-path-types+)))
     (return-from materialize-pod-volume (materialize-host-storage-source (gethash "hostPath" volume))))
   (when (or (gethash "persistentVolumeClaim" volume) (gethash "ephemeral" volume))
     (let* ((ephemeral (gethash "ephemeral" volume))

@@ -111,6 +111,35 @@ case "$exec_args" in
     ;;
 esac
 
+# A join token in ExecStart's arguments would be readable by every local user
+# in /proc/PID/cmdline. Move it to GR8S_JOIN_TOKEN in the 0600 environment file,
+# which gr8s reads and then removes from its environment (podster-g4nm.22).
+join_token=
+persisted_args=
+token_follows=false
+set -f
+for word in $exec_args; do
+  if [ "$token_follows" = true ]; then
+    join_token=$word
+    token_follows=false
+  elif [ "$word" = --token ]; then
+    token_follows=true
+  else
+    persisted_args="${persisted_args:+$persisted_args }$word"
+  fi
+done
+set +f
+if [ "$token_follows" = true ]; then
+  echo "install-gr8s: --token in INSTALL_GR8S_EXEC_ARGS requires a value" >&2
+  exit 2
+fi
+case "$join_token" in
+  *[!0-9A-Za-z._-]*)
+    echo "install-gr8s: the --token value in INSTALL_GR8S_EXEC_ARGS is not a join token" >&2
+    exit 2
+    ;;
+esac
+
 root=${INSTALL_GR8S_ROOT:-}
 root=${root%/}
 systemctl=${INSTALL_GR8S_SYSTEMCTL:-systemctl}
@@ -274,7 +303,10 @@ if [ -n "$expected_sha256" ]; then
 fi
 
 umask 077
-printf 'GR8S_EXEC_ARGS=%s\n' "$exec_args" >"$environment_temporary"
+{
+  printf 'GR8S_EXEC_ARGS=%s\n' "$persisted_args"
+  [ -z "$join_token" ] || printf 'GR8S_JOIN_TOKEN=%s\n' "$join_token"
+} >"$environment_temporary"
 chmod 0600 "$environment_temporary"
 
 cat >"$unit_temporary" <<EOF

@@ -42,23 +42,30 @@
          :message (format nil "Volume subpath ~A failed: ~A (~D)"
                           operation (sb-int:strerror code) code)))
 
-(defun open-beneath-subpath (directory path &key directory-only)
-  "Pin PATH beneath DIRECTORY; the kernel rejects escaping links and procfs magic links."
+(defun open-beneath-subpath (directory path &key directory-only read-file)
+  "Pin PATH beneath DIRECTORY; the kernel rejects escaping links and procfs magic links.
+With READ-FILE, open PATH for reading instead, without following any symlink at all and
+without blocking on a FIFO, so the caller can fstat what it got (podster-g4nm.12)."
   #+linux
   (sb-alien:with-alien ((how subpath-open-how))
     ;; Linux openat2 UAPI: O_PATH|O_CLOEXEC, optionally O_DIRECTORY;
     ;; RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS. syscall437 is shared by the
     ;; supported Linux x86-64 and arm64 native targets. No unsafe fallback.
-    (setf (sb-alien:slot how 'flags) (logior #x200000 #x80000 (if directory-only #x10000 0))
+    ;; O_DIRECTORY and O_NOFOLLOW differ between x86-64 and arm64, so they come from
+    ;; sb-posix (podster-g4nm.37).
+    ;; READ-FILE: O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK, adding RESOLVE_NO_SYMLINKS.
+    (setf (sb-alien:slot how 'flags) (if read-file
+                                         (logior #x80000 sb-posix:o-nofollow sb-posix:o-nonblock)
+                                         (logior #x200000 #x80000 (if directory-only sb-posix:o-directory 0)))
           (sb-alien:slot how 'mode) 0
-          (sb-alien:slot how 'resolve) #x0a)
+          (sb-alien:slot how 'resolve) (if read-file #x0e #x0a))
     (loop repeat 8
           for descriptor = (%subpath-openat2 437 directory path (sb-alien:addr how) 24)
           when (not (minusp descriptor)) return descriptor
           unless (= (sb-alien:get-errno) sb-posix:eagain)
             do (subpath-system-error "open")
           finally (subpath-system-error "open" sb-posix:eagain)))
-  #-linux (declare (ignore directory path directory-only))
+  #-linux (declare (ignore directory path directory-only read-file))
   #-linux (error 'runtime-error :message "Safe volume subpaths require Linux openat2"))
 
 (defun container-mount-subpath (mount environment)
@@ -115,7 +122,7 @@
   (unless (valid-container-subpath-p relative)
     (error 'runtime-error :message "Volume subpath must be relative without parent traversal"))
   (let* ((root (concatenate 'string (string-right-trim "/" (canonical-linux-subpath base)) "/"))
-         (descriptor (sb-posix:open (namestring root) (logior #x200000 #x80000 #x10000 #x20000)))
+         (descriptor (sb-posix:open (namestring root) (logior #x200000 #x80000 sb-posix:o-directory sb-posix:o-nofollow)))
          (result nil))
     (unwind-protect
          (progn
@@ -192,7 +199,10 @@
 
 (defun stage-container-volume-subpath (runtime pod container mount index source relative)
   "Bind the pinned source inode to a private, recoverable UID/container/mount-index target."
-  (let* ((descriptor (pin-volume-subpath source relative :create-directory t))
+  ;; A gr8 user's hostPath subPath must exist already: the node, as root, would make it
+  ;; on the host (podster-g4nm.18).
+  (let* ((descriptor (pin-volume-subpath source relative
+                                         :create-directory (not (gr8-host-volume-p runtime pod (gethash "name" mount)))))
          (target (namestring (merge-pathnames
                     (format nil "~A/~A/~D" (gethash "name" mount) (container-spec-name container) index)
                     (pod-subpath-directory runtime (pod-uid pod)))))

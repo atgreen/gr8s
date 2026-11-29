@@ -37,9 +37,6 @@
   "What the acme issuer talks to. :pure-tls is the real client; tests bind an
    object with their own methods on the CM-ACME-* generic functions.")
 
-(defparameter *cm-cluster-resource-namespace* "kube-system"
-  "Where a ClusterIssuer's account key Secret lives (cert-manager's
-   --cluster-resource-namespace). kube-system always exists in gr8s.")
 
 (defparameter *cm-acme-present-delay* 10
   "Seconds between writing Challenges and asking the server to validate them,
@@ -130,23 +127,51 @@
 (defparameter *cm-acme-transport* 'drakma:http-request
   "The HTTP function under CM-ACME-HTTP-REQUEST; tests stand in for the server.")
 
+(defvar *cm-acme-origin* nil
+  "While a client's requests run, the (scheme host port) of its directory URL.
+   Every URL the directory or the server's objects name must share it.")
+
+(defun cm-acme-url-origin (url)
+  "URL's (scheme host port), the port defaulted from the scheme, or NIL when
+   URL is not an absolute http(s) URL."
+  (let ((uri (ignore-errors (puri:parse-uri url))))
+    (when (and uri (member (puri:uri-scheme uri) '(:http :https)) (puri:uri-host uri))
+      (list (puri:uri-scheme uri) (string-downcase (puri:uri-host uri))
+            (or (puri:uri-port uri) (if (eq :https (puri:uri-scheme uri)) 443 80))))))
+
+(defun cm-acme-check-origin (url)
+  "Refuse URL unless it is on the directory's scheme, host and port: a tenant's
+   ACME server could otherwise point newNonce, an order, an authorization,
+   finalize or the certificate at any address the control plane reaches
+   (podster-g4nm.29)."
+  (when *cm-acme-origin*
+    (unless (and (stringp url) (equal *cm-acme-origin* (cm-acme-url-origin url)))
+      (error "ACME URL ~A is not on the directory's origin ~{~(~A~)://~A:~D~}" url *cm-acme-origin*))))
+
 (defun cm-acme-http-request (url &rest arguments)
   "The client's HTTP transport: verified TLS, a bounded connect and a bounded
-   total time, so an unreachable or trickling server can't stall a step."
+   total time, so an unreachable or trickling server can't stall a step. Only
+   the directory's origin is reached, and redirects are not followed."
+  (cm-acme-check-origin url)
   (handler-case
       (sb-sys:with-deadline (:seconds *cm-acme-request-deadline*)
         (apply *cm-acme-transport* url :verify *cm-acme-tls-verify*
-                                       :connection-timeout *cm-acme-connection-timeout* arguments))
+                                       :connection-timeout *cm-acme-connection-timeout*
+                                       :redirect nil arguments))
     (sb-sys:deadline-timeout ()
       (error "the ACME server at ~A did not answer within ~D seconds" url *cm-acme-request-deadline*))))
 
 (defmacro with-cm-acme-io ((client) &body body)
-  "Run BODY's ACME requests for CLIENT with verified, bounded connections and
-   no in-step sleeping: any wait the server asks for becomes a deferral."
+  "Run BODY's ACME requests for CLIENT with verified, bounded connections to
+   the directory's origin only, and no in-step sleeping: any wait the server
+   asks for becomes a deferral."
   `(let ((pure-tls/acme::*sleep-function* #'cm-acme-defer)
          (pure-tls/acme::*default-retry-after* *cm-acme-rate-limit-floor*)
          (pure-tls/acme::*http-request-function* #'cm-acme-http-request)
-         (*cm-acme-tls-verify* (if (pure-tls/acme::acme-client-skip-tls-verify ,client) nil :required)))
+         (*cm-acme-tls-verify* (if (pure-tls/acme::acme-client-skip-tls-verify ,client) nil :required))
+         (*cm-acme-origin* (or (cm-acme-url-origin (pure-tls/acme::acme-client-directory-url ,client))
+                               (error "ACME directory ~A is not an http(s) URL"
+                                      (pure-tls/acme::acme-client-directory-url ,client)))))
      ;; The client waits itself only up to its own budget; past that it gives
      ;; up on a rate limit, which still means "come back after Retry-After".
      (handler-bind ((pure-tls/acme:acme-rate-limited
@@ -234,7 +259,7 @@
 (defun cm-acme-account-secret-namespace (issuer)
   "An Issuer keeps its account key in its own namespace, a ClusterIssuer in
    *cm-cluster-resource-namespace*."
-  (or (gethash "namespace" (gethash "metadata" issuer)) *cm-cluster-resource-namespace*))
+  (cm-issuer-secret-namespace issuer))
 
 (defun cm-acme-account-key (store issuer)
   "Load the issuer's EC P-256 account key from its privateKeySecretRef Secret,
