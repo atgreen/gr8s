@@ -116,6 +116,13 @@ func Enter(hostRoot string, args []string) int {
 	for _, problem := range view.saveBack() {
 		fmt.Fprintf(os.Stderr, "gr8: %v\n", problem)
 	}
+	if config.PrivateHome() {
+		var kept []string
+		for _, file := range view.saved {
+			kept = append(kept, file.path)
+		}
+		reportLost(filepath.Base(config.Command[0]), lostInHome(config.Home, kept))
+	}
 	return status
 }
 
