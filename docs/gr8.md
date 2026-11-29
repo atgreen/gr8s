@@ -169,6 +169,16 @@ the host:
   the Pod's own, so it can't see your other processes. `/run` and `/tmp` are
   fresh: your host's sockets, such as your SSH agent, are not there, only the
   display and audio sockets the sandbox is given (see below).
+- **Files that run code later.** Some files in a writable directory run programs
+  later, on the host, outside any sandbox: git's hooks and config (`core.hooksPath`,
+  filters and `fsmonitor` name programs), husky's hooks, `.vscode` and `.idea`,
+  direnv's `.envrc`, and the agent configuration that starts MCP servers and hooks
+  (`.mcp.json`, `.claude/settings.json`). The command can read these but not change
+  them, in the working directory and in each writable grant, including a worktree's
+  shared git directory; `.git` and `.claude` can't be moved aside either. So git
+  commits, branches and checkouts work, but `git remote add` and `git push -u`,
+  which write `.git/config`, fail. Only a file that exists can be kept read-only:
+  one the command makes is named when the run ends, to check before you trust it.
 - **Git worktrees.** Started in a git worktree, the command may also write the
   repository's shared git directory, where commits and refs go, and its `.beads`
   database, beside the main checkout. Neither is under the worktree, and without

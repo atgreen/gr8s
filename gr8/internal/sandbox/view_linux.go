@@ -165,6 +165,39 @@ func readPlaceholders(hostRoot string, placeholders []string) []placeholderFile 
 	return files
 }
 
+type protection struct {
+	path     string
+	readOnly bool
+}
+
+// protectedPaths are the binds that keep ProtectedInWorkspace read-only in the
+// working directory and each writable grant, including a worktree's shared git
+// directory, whose hooks and config it uses (podster-si8g). Paths that don't exist
+// are left alone.
+func protectedPaths(hostRoot string, config Config) []protection {
+	var protections []protection
+	roots := append([]string{config.Cwd}, config.ReadWrite...)
+	for _, root := range roots {
+		if !isDir(filepath.Join(hostRoot, root)) {
+			continue
+		}
+		for _, name := range pinnedInWorkspace {
+			if isDir(filepath.Join(hostRoot, root, name)) {
+				protections = append(protections, protection{filepath.Join(root, name), false})
+			}
+		}
+		for _, name := range ProtectedInWorkspace {
+			protections = append(protections, protection{filepath.Join(root, name), true})
+		}
+		// A git directory itself, as a worktree's shared one is granted.
+		if isFile(filepath.Join(hostRoot, root, "HEAD")) && isDir(filepath.Join(hostRoot, root, "objects")) {
+			protections = append(protections, protection{filepath.Join(root, "hooks"), true},
+				protection{filepath.Join(root, "config"), true})
+		}
+	}
+	return protections
+}
+
 func holdBinds(hostRoot string, config Config) ([]heldBind, error) {
 	type wanted struct {
 		path     string
@@ -183,6 +216,9 @@ func holdBinds(hostRoot string, config Config) ([]heldBind, error) {
 				wants = append(wants, wanted{path, false, false})
 			}
 		}
+	}
+	for _, protect := range protectedPaths(hostRoot, config) {
+		wants = append(wants, wanted{protect.path, protect.readOnly, false})
 	}
 	// The display and audio sockets live in /run, which the sandbox gets fresh.
 	for _, path := range config.Sockets {
@@ -403,6 +439,11 @@ func remountReadOnly(target string) error {
 func isDir(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // The sandbox's CA bundles, in its private /run.
