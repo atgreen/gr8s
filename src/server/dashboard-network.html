@@ -78,7 +78,7 @@ main { flex: 1; display: flex; min-height: 0; margin: 12px 16px; gap: 12px; }
 .policy { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
 .policy.denied { border-color: var(--bad); background: var(--bad-soft); }
 .policy .conn { font-weight: 600; word-break: break-all; }
-.policy .verdict { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-left: 6px; }
+.policy .verdict { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-left: 6px; white-space: nowrap; }
 .policy.denied .verdict { color: var(--bad); }
 .policy .side { margin-top: 6px; color: var(--muted); }
 .policy .side b { color: var(--text); font-weight: 500; }
@@ -121,6 +121,8 @@ aside h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; word-break: break
 aside h3 { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 16px 0 6px; }
 aside .sub { color: var(--muted); margin-bottom: 10px; }
 aside td, aside th { overflow-wrap: anywhere; }
+/* Times, ports and codes are short: break the names beside them instead. */
+aside td.tight, aside th.tight { white-space: nowrap; overflow-wrap: normal; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; }
@@ -533,7 +535,7 @@ function select(what) { selected = what; mark(); showDetails(); saveView(); }
 
 function cell(text, cls) { return el('td', cls, text); }
 function row(...cells) { const tr = el('tr'); tr.append(...cells); return tr; }
-function head(...names) { return row(...names.map((n) => el('th', null, n))); }
+function head(...names) { return row(...names.map((n) => Array.isArray(n) ? el('th', n[1], n[0]) : el('th', null, n))); }
 
 // The panel is redrawn on every poll only when what it shows has changed, built whole
 // before it replaces the old one, and keeps where the reader had scrolled: rebuilding it
@@ -605,7 +607,7 @@ async function showDetails() {
   for (const [label, key] of [['Flows', 'flows'], ['Dropped', 'dropped'], ['HTTP 5xx', 'errors']])
     counts.append(row(cell(label), ...['m1', 'm5', 'm15'].map((w) => cell(edge[w][key], 'num'))));
   const flows = el('table');
-  flows.append(head('Time', 'From → to', 'Port', 'Verdict'));
+  flows.append(head(['Time', 'tight'], 'From → to', ['Port', 'tight'], 'Verdict'));
   // The policy view keeps its element across redraws and re-reads the policies every
   // 15 s, in place, so a suggestion being copied stays put.
   if (!policyView || policyView.edge !== edge.id) policyView = { edge: edge.id, at: 0, node: el('div') };
@@ -622,8 +624,8 @@ async function showDetails() {
       const [from, to, port] = flowSides(f);
       const dns = f.l7 && f.l7.type === 'dns';
       const http = f.l7 ? ' ' + l7Detail(f.l7) : '';
-      flows.append(row(cell((f.time || '').slice(11, 19)), cell(dns ? from + ' · ' + l7Detail(f.l7) : from + ' → ' + to + http),
-        cell(dns ? 'DNS' : (port == null ? '' : port + '/') + (f.protocol || '')),
+      flows.append(row(cell((f.time || '').slice(11, 19), 'tight'), cell(dns ? from + ' · ' + l7Detail(f.l7) : from + ' → ' + to + http),
+        cell(dns ? 'DNS' : (port == null ? '' : port + '/') + (f.protocol || ''), 'tight'),
         cell(f.verdict.toLowerCase() + dropReason(f), f.verdict === 'DROPPED' ? 'dropped' : '')));
     }
   } else flows.append(row(cell('Cannot read the flows: ' + latest.error)));
@@ -647,7 +649,7 @@ function showTraces(flows, into) {
   if (!traced.length) { into.replaceChildren(); return; }
   const tab = traceTab();
   const table = el('table');
-  table.append(head('Time', 'Request', 'Status', 'Latency'));
+  table.append(head(['Time', 'tight'], 'Request', ['Status', 'tight'], ['Latency', 'tight']));
   for (const f of traced) {
     const request = cell(f.l7.method + ' ' + f.l7.path);
     if (tab) {
@@ -659,8 +661,8 @@ function showTraces(flows, into) {
       };
       request.replaceChildren(a);
     }
-    table.append(row(cell((f.time || '').slice(11, 19)), request,
-      cell(String(f.l7.code), f.l7.code >= 500 ? 'dropped' : ''), cell((f.l7.latencyNs / 1e6).toFixed(0) + ' ms', 'num')));
+    table.append(row(cell((f.time || '').slice(11, 19), 'tight'), request,
+      cell(String(f.l7.code), 'tight' + (f.l7.code >= 500 ? ' dropped' : '')), cell((f.l7.latencyNs / 1e6).toFixed(0) + ' ms', 'num tight')));
   }
   into.replaceChildren(el('h3', null, 'Traces'), table,
     el('div', 'note', tab ? 'The slowest recent requests; each opens its trace in ' + tab.textContent + '.'
