@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.11] — 2026-11-29
+
 ### Added
 
 - `gr8s doctor host` checks what else on the host would conflict with gr8s: the
@@ -1607,7 +1609,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.10...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.11...HEAD
+[v1.37.2-gr8s.11]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.10...v1.37.2-gr8s.11
 [v1.37.2-gr8s.10]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.9...v1.37.2-gr8s.10
 [v1.37.2-gr8s.9]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.8...v1.37.2-gr8s.9
 [v1.37.2-gr8s.8]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.7...v1.37.2-gr8s.8
