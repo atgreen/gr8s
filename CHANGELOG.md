@@ -7,6 +7,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Changed
+
+- `gr8` with no kubeconfig makes this machine a gr8s node without asking, since
+  installing gr8 asked for it, unless it is a node already: it waits for a starting
+  `gr8s-server`, and refuses a machine whose `gr8s-agent` belongs to another cluster
+  or that already serves a Kubernetes API on 6443 (podster-7otl).
+
 ### Security
 
 - Containerd's state directory, which holds each container's OCI bundle and so any

@@ -168,3 +168,36 @@ func TestSetupAsksTheServerAndPassesOnWhyNot(t *testing.T) {
 		t.Errorf("a refusal came back as %v", err)
 	}
 }
+
+func TestStartServerOnlyOnAMachineThatIsNoNodeYet(t *testing.T) {
+	machine := func(server, agentActive, agentEnabled string, apiPort bool) Machine {
+		return Machine{
+			Unit: func(name string) (string, string) {
+				if name == "gr8s-agent.service" {
+					return agentActive, agentEnabled
+				}
+				return server, "disabled"
+			},
+			Listening: func(string) bool { return apiPort },
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		machine Machine
+		start   bool
+		refuses string
+	}{
+		{"a fresh install", machine("inactive", "inactive", "disabled", false), true, ""},
+		{"a server that failed before", machine("failed", "inactive", "disabled", false), true, ""},
+		{"a server starting", machine("activating", "inactive", "disabled", true), false, ""},
+		{"a server running", machine("active", "inactive", "disabled", true), false, ""},
+		{"an agent of another cluster", machine("inactive", "active", "enabled", false), false, "gr8s-agent"},
+		{"an agent enabled but stopped", machine("inactive", "inactive", "enabled", false), false, "gr8s-agent"},
+		{"another Kubernetes on 6443", machine("inactive", "inactive", "disabled", true), false, "6443"},
+	} {
+		start, err := c.machine.StartServer()
+		if start != c.start || (c.refuses == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.refuses)) {
+			t.Errorf("%s: start %v, error %v", c.name, start, err)
+		}
+	}
+}
