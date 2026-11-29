@@ -287,7 +287,7 @@ func Run(options Options) (int, error) {
 	}
 	argv := append([]string{HostRoot + launcher, sandbox.Internal, "launch", "--cwd", cwd, "--home", home},
 		launchFlags(options)...)
-	argv = append(append(argv, "--"), options.Command...)
+	argv = append(append(argv, "--"), WithAgentContext(options.Command)...)
 	var status int
 	if interactive {
 		// At a terminal the command runs in a session the Pod keeps, which outlives

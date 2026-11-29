@@ -169,6 +169,17 @@ such as Claude Code draws itself again, what you had typed still there.
 Without a terminal, as in a script, the command runs on the exec stream as before,
 and ends with it.
 
+## What an agent is told
+
+An agent that doesn't know it's sandboxed treats a refused host as a network
+fault: it retries, tries mirrors, or looks for another way round. So gr8 tells the
+agents it knows, for now Claude Code, through `--append-system-prompt`: which hosts
+it can reach and what to tell you when one is refused (answer gr8's prompt, or
+`gr8 --allow HOST`); which files are read-only and why; that its tokens may be
+stand-ins; that a server it starts needs `--publish`; and that `gr8 --undo` puts
+its changes back. A command that already passes `--append-system-prompt` keeps its
+own.
+
 ## What the command sees
 
 The command runs as you, with your user ID and groups, but in its own view of

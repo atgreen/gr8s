@@ -175,6 +175,9 @@ the Kubernetes API version with a gr8s release suffix (see
   `gr8 --redo` puts the run's changes back. gr8 snapshots the directory into a git
   repository of its own before each run, and says at the end what the run changed
   (podster-juq8).
+- `gr8 claude` tells Claude Code it's in a gr8 sandbox (`--append-system-prompt`):
+  what to tell you when a host is refused, which files are read-only and why, that
+  its tokens may be stand-ins, `--publish` and `gr8 --undo` (podster-dz4q).
 - Every gr8 command reads, read-only, the language runtimes people install in home
   (`~/.local/bin`, `~/.cargo/bin`, `~/.rustup`, `~/.nvm`, `~/.pyenv`, uv's Pythons,
   `~/go/bin` and others), leaving out the credentials kept beside them and caches,

@@ -336,3 +336,23 @@ func TestParsePublish(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsAreToldTheyreSandboxed(t *testing.T) {
+	got := WithAgentContext([]string{"/home/u/.local/bin/claude", "-p", "hi"})
+	if len(got) != 5 || got[1] != "--append-system-prompt" || got[2] != sandboxContext || got[3] != "-p" {
+		t.Errorf("claude: %q", got[:2])
+	}
+	for _, own := range [][]string{{"claude", "--append-system-prompt", "mine"}, {"claude", "--append-system-prompt=mine"}} {
+		if got := WithAgentContext(own); !reflect.DeepEqual(got, own) {
+			t.Errorf("a user's own flag was overridden: %q", got)
+		}
+	}
+	if got := WithAgentContext([]string{"curl", "-s"}); !reflect.DeepEqual(got, []string{"curl", "-s"}) {
+		t.Errorf("curl: %q", got)
+	}
+	for _, rule := range []string{"gr8 --allow HOST", "gr8 --undo", "--publish PORT", ".git/config", "stand-ins"} {
+		if !strings.Contains(sandboxContext, rule) {
+			t.Errorf("the agent isn't told about %s", rule)
+		}
+	}
+}
