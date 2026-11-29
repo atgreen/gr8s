@@ -115,6 +115,7 @@ gr8 [flags] COMMAND [ARG...]
 | Flag | Meaning |
 |---|---|
 | `--allow HOSTNAME` | Let this run reach HOSTNAME. Repeatable; `*.example.com` matches subdomains. |
+| `--hide PATH` | Show the command PATH empty and read-only: a file, a directory, or a pattern such as `.env*` or `*.pem`, which without a slash matches at any depth. Repeatable; a policy's `hide` list adds to it. |
 | `--publish PORT` | Serve the sandbox's PORT on this machine's `127.0.0.1` while the run lasts; `HOST:SANDBOX` picks another host port. Repeatable. |
 | `--ro PATH` | Also allow reading PATH. Repeatable. |
 | `--rw PATH` | Also allow writing PATH. Repeatable. |
@@ -202,6 +203,13 @@ the host:
   commits, branches and checkouts work, but `git remote add` and `git push -u`,
   which write `.git/config`, fail. Only a file that exists can be kept read-only:
   one the command makes is named when the run ends, to check before you trust it.
+- **Hidden files.** A file the command can read can end up in what it sends to an
+  allowed host, the model's API included: a project's `.env` is the usual one.
+  `--hide .env`, or `hide: [".env*", "*.pem", secrets/]` in its policy file, shows
+  each match empty and read-only, and gr8 says what it hides. A pattern without a
+  slash matches a name at any depth, outside `.git` and `node_modules`; files made
+  after the command starts aren't covered. Hiding a `.env` a dev server needs stops
+  it from starting, so this is for what the command doesn't need.
 - **Git worktrees.** Started in a git worktree, the command may also write the
   repository's shared git directory, where commits and refs go, and its `.beads`
   database, beside the main checkout. Neither is under the worktree, and without

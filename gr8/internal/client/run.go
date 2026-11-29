@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -42,6 +43,7 @@ type Options struct {
 	Env        []string
 	Allow      []string    // hostnames this run alone may reach
 	Publish    []Published // sandbox ports served on this host's loopback
+	Hide       []string    // patterns of files the command sees empty, such as .env
 	NoDisplay  bool        // withhold the Wayland display
 	NoAudio    bool        // withhold the audio sockets
 	NoGPU      bool        // withhold the GPU render nodes
@@ -56,6 +58,8 @@ type Options struct {
 	PlaceholderFiles []string
 	// policyFile is the policy file this run uses, when it has one.
 	policyFile *PolicyFile
+	// hidden are the paths Hide and the policy's hide name, found at the start.
+	hidden []string
 }
 
 // Run runs options.Command in a gr8 Pod and returns its exit status.
@@ -98,8 +102,20 @@ func Run(options Options) (int, error) {
 		return 0, err
 	}
 	var refuse []string // hosts the user said not to ask about again
+	hidePatterns := options.Hide
 	if policy != nil {
 		refuse = policy.Spec.Refuse
+		hidePatterns = append(hidePatterns, policy.Spec.Hide...)
+	}
+	if options.hidden = ExpandHide(cwd, hidePatterns); len(options.hidden) > 0 {
+		var names []string
+		for _, path := range options.hidden {
+			if relative, err := filepath.Rel(cwd, path); err == nil && !strings.HasPrefix(relative, "..") {
+				path = relative
+			}
+			names = append(names, path)
+		}
+		fmt.Fprintf(os.Stderr, "gr8: hiding %s from %s\n", strings.Join(names, ", "), filepath.Base(options.Command[0]))
 	}
 	logins, err := Logins(home)
 	if err != nil {
@@ -437,6 +453,9 @@ func launchFlags(options Options) []string {
 	}
 	for _, path := range options.ReadWrite {
 		flags = append(flags, "--rw", absolute(path))
+	}
+	for _, path := range options.hidden {
+		flags = append(flags, "--hide", path)
 	}
 	for _, entry := range SelectEnv(os.Environ(), options.Env) {
 		flags = append(flags, "--env", entry)

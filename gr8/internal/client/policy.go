@@ -51,7 +51,9 @@ type PolicySpec struct {
 	Hosts []string `json:"hosts,omitempty"`
 	// Refuse are hosts the user said not to ask about again: still refused, as
 	// anything not in Hosts is, but without a question (podster-wjki).
-	Refuse      []string           `json:"refuse,omitempty"`
+	Refuse []string `json:"refuse,omitempty"`
+	// Hide are files the command sees empty, as --hide names them.
+	Hide        []string           `json:"hide,omitempty"`
 	Credentials []PolicyCredential `json:"credentials,omitempty"`
 	Home        struct {
 		ReadWrite    []string `json:"readWrite,omitempty"`

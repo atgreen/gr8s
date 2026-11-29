@@ -44,7 +44,7 @@ func main() {
 
 func run() int {
 	var options client.Options
-	var readOnly, readWrite, env, allow, publishes stringList
+	var readOnly, readWrite, env, allow, publishes, hides stringList
 	var login, logout string
 	var logins, setup, sessions, undo, redo bool
 	var attach string
@@ -80,6 +80,7 @@ func run() int {
 	flags.Var(&readOnly, "ro", "also allow reading `PATH` (repeatable)")
 	flags.Var(&readWrite, "rw", "also allow writing `PATH` (repeatable)")
 	flags.Var(&allow, "allow", "also allow reaching `HOSTNAME` (repeatable; *.example.com for subdomains)")
+	flags.Var(&hides, "hide", "show the command `PATH` (or a pattern, such as .env* or *.pem at any depth) empty and read-only (repeatable)")
 	flags.Var(&publishes, "publish", "serve the sandbox's `PORT`, or HOST:SANDBOX, on this machine's 127.0.0.1 (repeatable)")
 	flags.Var(&env, "env", "also pass environment variable `NAME` (repeatable)")
 	_ = flags.Parse(os.Args[1:])
@@ -159,6 +160,7 @@ func run() int {
 		return 2
 	}
 	options.ReadOnly, options.ReadWrite, options.Env, options.Allow = readOnly, readWrite, env, allow
+	options.Hide = hides
 	for _, spec := range publishes {
 		published, err := client.ParsePublish(spec)
 		if err != nil {
