@@ -164,6 +164,15 @@ func RefusalFooter(refusals []Refusal) string {
 // AddHostsToPolicy returns the policy RAW with HOSTS appended to spec.hosts, keeping
 // its comments and layout; hosts it already names are left out.
 func AddHostsToPolicy(raw []byte, hosts []string) ([]byte, error) {
+	return addToPolicyList(raw, "hosts", hosts)
+}
+
+// AddRefusedToPolicy is AddHostsToPolicy for spec.refuse.
+func AddRefusedToPolicy(raw []byte, hosts []string) ([]byte, error) {
+	return addToPolicyList(raw, "refuse", hosts)
+}
+
+func addToPolicyList(raw []byte, list string, hosts []string) ([]byte, error) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(raw, &document); err != nil {
 		return nil, err
@@ -172,20 +181,24 @@ func AddHostsToPolicy(raw []byte, hosts []string) ([]byte, error) {
 		return nil, errors.New("the policy is not a YAML mapping")
 	}
 	_, spec := mappingValue(document.Content[0], "spec", yaml.MappingNode)
-	key, list := mappingValue(spec, "hosts", yaml.SequenceNode)
+	key, items := mappingValue(spec, list, yaml.SequenceNode)
+	if items.Kind != yaml.SequenceNode {
+		// An empty "hosts:" is null, not a list: make it one.
+		items.Kind, items.Tag, items.Value, items.Style = yaml.SequenceNode, "", "", 0
+	}
 	// A block list reads one host to a line, as an edited file should; a comment
 	// on the line of a flow list moves to its key's line.
-	if list.Style&yaml.FlowStyle != 0 && list.LineComment != "" && key.LineComment == "" {
-		key.LineComment, list.LineComment = list.LineComment, ""
+	if items.Style&yaml.FlowStyle != 0 && items.LineComment != "" && key.LineComment == "" {
+		key.LineComment, items.LineComment = items.LineComment, ""
 	}
-	list.Style = 0
+	items.Style = 0
 	var have []string
-	for _, item := range list.Content {
+	for _, item := range items.Content {
 		have = append(have, item.Value)
 	}
 	for _, host := range hosts {
 		if !slices.Contains(have, host) {
-			list.Content = append(list.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: host})
+			items.Content = append(items.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: host})
 			have = append(have, host)
 		}
 	}
@@ -253,6 +266,23 @@ func offerToAllow(refusals []Refusal, file *PolicyFile, command, home string, as
 // allowInPolicy adds hosts to the policy the run used (file), or to a new one for
 // command in ~/.config/gr8/policies.
 func allowInPolicy(hosts []string, file *PolicyFile, command, home string) error {
+	return addToPolicy(hosts, file, command, home, AddHostsToPolicy, NewPolicy)
+}
+
+// refuseInPolicy is allowInPolicy for hosts not to ask about again.
+func refuseInPolicy(hosts []string, file *PolicyFile, command, home string) error {
+	return addToPolicy(hosts, file, command, home, AddRefusedToPolicy, func(command string, hosts []string) []byte {
+		var out strings.Builder
+		fmt.Fprintf(&out, "apiVersion: %s\nkind: %s\nmetadata:\n  name: %s\nspec:\n  refuse:\n", PolicyAPIVersion, PolicyKind, command)
+		for _, host := range hosts {
+			fmt.Fprintf(&out, "    - %s\n", host)
+		}
+		return []byte(out.String())
+	})
+}
+
+func addToPolicy(hosts []string, file *PolicyFile, command, home string,
+	add func([]byte, []string) ([]byte, error), create func(string, []string) []byte) error {
 	path := filepath.Join(home, ".config", "gr8", "policies", filepath.Base(command)+".yaml")
 	if file != nil {
 		path = file.Path
@@ -261,9 +291,9 @@ func allowInPolicy(hosts []string, file *PolicyFile, command, home string) error
 	raw, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		updated, err = AddHostsToPolicy(raw, hosts)
+		updated, err = add(raw, hosts)
 	case errors.Is(err, os.ErrNotExist) && file == nil:
-		updated, err = NewPolicy(filepath.Base(command), hosts), nil
+		updated, err = create(filepath.Base(command), hosts), nil
 	}
 	if err == nil {
 		_, err = ParsePolicy(updated)
@@ -294,4 +324,29 @@ func writePolicy(path string, raw []byte, file *PolicyFile, home string) error {
 		return err
 	}
 	return os.WriteFile(record, raw, 0o600)
+}
+
+// refusedBy says whether one of patterns, as spec.refuse holds them, names host: a
+// host itself, or *.domain for the hosts below domain.
+func refusedBy(patterns []string, host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, pattern := range patterns {
+		pattern = strings.ToLower(pattern)
+		if pattern == host || (strings.HasPrefix(pattern, "*.") && strings.HasSuffix(host, pattern[1:])) {
+			return true
+		}
+	}
+	return false
+}
+
+// notRefusedBy are the refusals for hosts patterns doesn't name: those the user
+// said not to ask about aren't offered again at the end of a run either.
+func notRefusedBy(patterns []string, refusals []Refusal) []Refusal {
+	var kept []Refusal
+	for _, refusal := range refusals {
+		if !refusedBy(patterns, refusal.Host) {
+			kept = append(kept, refusal)
+		}
+	}
+	return kept
 }

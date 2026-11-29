@@ -48,7 +48,10 @@ type Policy struct {
 
 // PolicySpec is what a command gets.
 type PolicySpec struct {
-	Hosts       []string           `json:"hosts,omitempty"`
+	Hosts []string `json:"hosts,omitempty"`
+	// Refuse are hosts the user said not to ask about again: still refused, as
+	// anything not in Hosts is, but without a question (podster-wjki).
+	Refuse      []string           `json:"refuse,omitempty"`
 	Credentials []PolicyCredential `json:"credentials,omitempty"`
 	Home        struct {
 		ReadWrite    []string `json:"readWrite,omitempty"`

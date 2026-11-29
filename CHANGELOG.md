@@ -168,6 +168,9 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8`'s question about a refused host takes **d**, deny always: the host goes into
+  the policy file's new `refuse` list, and gr8 doesn't ask about it again
+  (podster-wjki).
 - A `gr8` run says what the command saved in its private home and lost when it
   exited, such as a tool's settings, and how to keep it with `--rw`; caches aren't
   reported (podster-gvz8).

@@ -97,6 +97,10 @@ func Run(options Options) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	var refuse []string // hosts the user said not to ask about again
+	if policy != nil {
+		refuse = policy.Spec.Refuse
+	}
 	logins, err := Logins(home)
 	if err != nil {
 		return 0, err
@@ -227,14 +231,21 @@ func Run(options Options) (int, error) {
 		}, nil)
 		command := filepath.Base(options.Command[0])
 		onPending = func(host string) {
-			answer := gate.Ask(fmt.Sprintf("%s wants %s, which its policy doesn't allow.", command, host),
-				" Allow [o]nce, [a]lways, [n]o?", "oan", 'n')
-			made, err := decideRunHost(ctx, clientset, options.Namespace, pod.Name, host, answer != 'n')
+			// A host the user said not to ask about again is refused without a word.
+			answer := byte('n')
+			if !refusedBy(refuse, host) {
+				answer = gate.Ask(fmt.Sprintf("%s wants %s, which its policy doesn't allow.", command, host),
+					" Allow [o]nce, [a]lways, [n]o, [d]eny always?", "oand", 'n')
+			}
+			made, err := decideRunHost(ctx, clientset, options.Namespace, pod.Name, host, answer == 'o' || answer == 'a')
 			if made {
 				madePolicy.Store(true)
 			}
-			if err == nil && answer == 'a' {
+			switch {
+			case err == nil && answer == 'a':
 				err = allowInPolicy([]string{host}, options.policyFile, command, home)
+			case err == nil && answer == 'd':
+				err = refuseInPolicy([]string{host}, options.policyFile, command, home)
 			}
 			if err != nil {
 				gate.Say(fmt.Sprintf("%s: %v", host, err))
@@ -317,7 +328,7 @@ func Run(options Options) (int, error) {
 	if undo != nil {
 		reportUndo(ctx, undo, before, filepath.Base(options.Command[0]), options.logf)
 	}
-	offerToAllow(refused.Stop(), options.policyFile, options.Command[0], home, ask)
+	offerToAllow(notRefusedBy(refuse, refused.Stop()), options.policyFile, options.Command[0], home, ask)
 	return status, err
 }
 
