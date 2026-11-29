@@ -108,7 +108,12 @@ within one path segment and ** for any across segments."
 is allowed by its SandboxProfile's spec.egress.binaries (podster-wv1w.13). Returns
 (values allowed-p reason): T when no entry names HOST, or when one does and lists a
 pattern one of EXECUTABLES matches; else NIL with why. Policy still decides first:
-this only narrows what it allows."
+this only narrows what it allows. A run awaiting its own profile is refused every host
+until it arrives (podster-1npq)."
+  (let ((awaited (gr8-sandbox-awaited-profile pod sandbox-profiles namespace-labels)))
+    (when awaited
+      (return-from gr8-sandbox-binary-verdict
+        (values nil (format nil "the run's SandboxProfile ~A hasn't reached this node" awaited)))))
   (let* ((profile (gr8-sandbox-profile pod sandbox-profiles namespace-labels))
          (egress (and profile (gethash "egress" (gethash "spec" profile (core-object)))))
          (entries (and (hash-table-p egress)
