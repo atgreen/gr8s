@@ -204,10 +204,17 @@ when it names exactly one; else NIL."
    "~A ~S is forbidden: ~A may make, change or delete one only for the Pods of a namespace of their own, named by kubernetes.io/metadata.name (podster-tcr8)"
    resource (or name "") username))
 
+(defparameter +gr8-user-policy-priority-floor+ 10
+  "The highest Admin-tier priority, numerically the lowest, a gr8 user's
+ClusterNetworkPolicy may take: the one gr8 writes for a run. An administrator's below it
+holds whatever a run asks for (podster-uvu0).")
+
 (defun admit-gr8-user-cluster-object (store resource object identity)
   "Refuse a cluster-scoped OBJECT a gr8 user writes unless it, and any object it
 replaces, is for their own namespace's Pods alone: a ClusterNetworkPolicy's subject,
-a SandboxProfile's namespaceSelector. Called from resource validation, under STORE's lock."
+a SandboxProfile's namespaceSelector. A ClusterNetworkPolicy in the Admin tier must also
+not outrank +GR8-USER-POLICY-PRIORITY-FLOOR+. Called from resource validation, under
+STORE's lock."
   (when (and store (member resource '("clusternetworkpolicies" "sandboxprofiles") :test #'equal)
              (gr8-user-identity-p identity))
     (let* ((username (api-user-identity-username identity))
@@ -215,7 +222,16 @@ a SandboxProfile's namespaceSelector. Called from resource validation, under STO
            (old (and (stringp name) (ignore-errors (get-core-resource-unlocked store resource nil name)))))
       (unless (and (%gr8-object-owned-p store resource object username)
                    (or (null old) (%gr8-object-owned-p store resource old username)))
-        (%gr8-refuse-cluster-object resource name username)))))
+        (%gr8-refuse-cluster-object resource name username))
+      (when (equal resource "clusternetworkpolicies")
+        (let ((tier (%gr8-field object "spec" "tier"))
+              (priority (%gr8-field object "spec" "priority")))
+          (unless (or (equal tier "Baseline")
+                      (and (integerp priority) (>= priority +gr8-user-policy-priority-floor+)))
+            (core-resource-error
+             403 "Forbidden"
+             "clusternetworkpolicies ~S is forbidden: ~A may give an Admin-tier policy a priority of ~D or more, so an administrator's at a lower number holds (podster-uvu0)"
+             (or name "") username +gr8-user-policy-priority-floor+)))))))
 
 (defun admit-gr8-user-cluster-delete (store resource name identity)
   "Refuse a gr8 user's deletion of another user's ClusterNetworkPolicy or SandboxProfile."
