@@ -97,6 +97,28 @@ so a client change the server would refuse fails here.")
         ;; An administrator's are as before.
         (finishes (create admin "sandboxprofiles" (gr8-tenancy-sandbox-profile "site-wide" nil)))))))
 
+(test a-gr8-users-policy-cannot-outrank-an-administrators
+  ;; podster-uvu0: an administrator's Admin-tier policy at a priority below gr8's 10
+  ;; holds whatever a run asks for, so a gr8 user may not write one there.
+  (with-temporary-store (store path)
+    (values path)
+    (gr8-tenancy-namespace store "gr8-bob" "gr8:bob" 1001 "1001")
+    (let ((bob (gr8s.resources::make-api-user-identity :username "gr8:bob" :groups #("system:authenticated")))
+          (admin (gr8s.resources::make-api-user-identity :username "system:admin"
+                                                         :groups #("system:masters" "system:authenticated"))))
+      (flet ((create (identity name edit)
+               (let ((object (gr8-tenancy-allow-policy "gr8-bob" name))
+                     (gr8s.resources::*authenticated-api-identity* identity))
+                 (funcall edit (gethash "spec" object))
+                 (gr8s.resources::create-core-resource store "clusternetworkpolicies" object nil))))
+        (finishes (create bob "at-ten" #'identity))
+        (finishes (create bob "lower" (lambda (spec) (setf (gethash "priority" spec) 50))))
+        (finishes (create bob "baseline" (lambda (spec) (setf (gethash "tier" spec) "Baseline" (gethash "priority" spec) 0))))
+        (signals gr8s.model::kubernetes-error (create bob "above" (lambda (spec) (setf (gethash "priority" spec) 0))))
+        (signals gr8s.model::kubernetes-error (create bob "unset" (lambda (spec) (remhash "priority" spec))))
+        (signals gr8s.model::kubernetes-error (create bob "no-tier" (lambda (spec) (remhash "tier" spec) (setf (gethash "priority" spec) 0))))
+        (finishes (create admin "site" (lambda (spec) (setf (gethash "priority" spec) 0))))))))
+
 (test a-gr8-user-cannot-repoint-or-delete-another-users-cluster-objects
   ;; podster-tcr8: RBAC lets a gr8 user update and delete ClusterNetworkPolicies, so the
   ;; one they change or delete must be theirs too, or bob could break alice's runs.
