@@ -82,3 +82,33 @@
       (gr8s.kubelet::send-image-archive input (lambda (message) message)
                                 (lambda () (gr8s.kubelet::containerd-any "containerd.types.transfer.Data"
                                                                  (make-instance 'gr8s.containerd.transfer.v1::data)))))))
+
+(test carried-image-archives-are-imported-before-the-nodes-own
+  ;; The pause image every Pod's sandbox needs comes with gr8s (podster-dp04), imported
+  ;; before the node's own archives, which may replace it.
+  (let* ((root (uiop:ensure-directory-pathname
+                (format nil "/tmp/gr8s-carried-~36R/" (random (expt 36 8) (make-random-state t)))))
+         (source (merge-pathnames "source/" root))
+         (state (merge-pathnames "state/" root)))
+    (unwind-protect
+         (progn
+           (dolist (name '("pause-3.10.tar" "notes.txt"))
+             (ensure-directories-exist (merge-pathnames name source))
+             (with-open-file (stream (merge-pathnames name source) :direction :output)
+               (write-string "pause" stream)))
+           (ensure-directories-exist (merge-pathnames "images/own.tar" state))
+           (with-open-file (stream (merge-pathnames "images/own.tar" state) :direction :output)
+             (write-string "own" stream))
+           (let ((gr8s.runtime::*embedded-image-archives* nil))
+             (is (equal '("pause-3.10.tar")
+                        (mapcar #'gr8s.runtime::runtime-asset-name (gr8s.runtime::embed-image-archives source))))
+             (let* ((manager (gr8s.kubelet::make-managed-containerd
+                             :state-directory state :executable "/opt/gr8s/containerd"
+                             :oci-runtime "/opt/gr8s/runc" :cni-bin-directory "/opt/gr8s/cni/"))
+                    (paths (gr8s.kubelet::preload-image-archive-paths manager)))
+               (is (equal '("pause-3.10.tar" "own.tar") (mapcar #'file-namestring paths)))
+               (is (equal "pause" (uiop:read-file-string (first paths))))
+               (is (search "embedded-images/" (namestring (first paths)))))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))
+  (is (null (gr8s.runtime::embed-image-archives "/nonexistent/gr8s-images/")))
+  (setf gr8s.runtime::*embedded-image-archives* nil))

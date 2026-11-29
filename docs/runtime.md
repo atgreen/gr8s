@@ -117,7 +117,14 @@ with its airgap images. For `serve`'s local agent that directory is
 OCI image layouts or `docker save` output; they go into containerd's `k8s.io`
 namespace under the names they carry, so a Pod that asks for one by that name
 doesn't pull it (with the default `IfNotPresent` policy for tagged images). Use
-this for nodes without registry access or to skip slow pulls:
+this for nodes without registry access or to skip slow pulls.
+
+gr8s carries one archive itself: `registry.k8s.io/pause:3.10`, which containerd runs
+as every Pod's sandbox and gr8 names for its containers. It is imported first, from
+`embedded-images/` in the same state directory, so no node fetches it and the first
+Pod on a new node doesn't wait for a registry; an archive of the same name in
+`images/` replaces it.
+
 
 ```sh
 sudo mkdir -p /var/lib/gr8s-worker-b/images

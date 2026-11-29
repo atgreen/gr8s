@@ -24,6 +24,12 @@
 
 (in-package #:gr8s.kubelet)
 
+(defparameter +sandbox-image+ "registry.k8s.io/pause:3.10"
+  "The image containerd runs as every Pod's sandbox: the pause gr8s carries and imports
+before any Pod (scripts/fetch-pause-image.sh), and the one gr8 names for its own
+containers. Named here rather than left to containerd, whose default moved to 3.10.2
+and was pulled by every new node (podster-dp04).")
+
 (defstruct (runtime-availability (:constructor make-runtime-availability ()))
   "Whether the node's container runtime can serve CRI calls, and why not while it can't.
 The managed containerd supervisor writes it; the agent reads it to pause Pod
@@ -557,6 +563,7 @@ Pods are gone or it restarts; dead state, as after a reboot, is removed first. R
      nil
      "version = 4~%root = '~A'~%state = '~A'~%temp = '~A'~%~
 [plugins]~%~:[~;  [plugins.'io.containerd.metadata.v1.bolt']~%    no_sync = true~%~]  [plugins.'io.containerd.cri.v1.images']~%    snapshotter = '~A'~%~
+    [plugins.'io.containerd.cri.v1.images'.pinned_images]~%      sandbox = '~A'~%~
     [plugins.'io.containerd.cri.v1.images'.registry]~%      config_path = '~A'~%~
   [plugins.'io.containerd.cri.v1.runtime']~%    disable_apparmor = true~%    disable_hugetlb_controller = ~:[true~;false~]~%    tolerate_missing_hugetlb_controller = false~%    restrict_oom_score_adj = true~%    netns_mounts_under_state_dir = true~%~
     [plugins.'io.containerd.cri.v1.runtime'.containerd]~%      default_runtime_name = 'runc'~%~A~
@@ -567,7 +574,7 @@ Pods are gone or it restarts; dead state, as after a reboot, is removed first. R
     [[plugins.'io.containerd.transfer.v1.local'.unpack_config]]~%      platform = '~A'~%      snapshotter = '~A'~%~
   [plugins.'io.containerd.server.v1.grpc']~%    address = '~A'~%~
   [plugins.'io.containerd.server.v1.ttrpc']~%    address = '~A.ttrpc'~%"
-     root state temporary (managed-containerd-metadata-no-sync manager) snapshotter registry-config
+     root state temporary (managed-containerd-metadata-no-sync manager) snapshotter +sandbox-image+ registry-config
      (hugetlb-controller-present-p)
      runtimes
      (toml-string-list (managed-containerd-cni-bin-directory-list manager))

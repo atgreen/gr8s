@@ -19,6 +19,11 @@
 (asdf:load-asd (truename "gr8s.asd"))
 (asdf:load-system :gr8s)
 (gr8s.runtime::embed-runtime-assets #P"build/containerd/")
+;; The pause image every Pod's sandbox needs, imported before any Pod starts (podster-dp04).
+(let ((archives (gr8s.runtime::embed-image-archives #P"build/containerd/images/")))
+  (if archives
+      (format t "build-native: embedded ~{~A~^, ~}~%" (mapcar #'gr8s.runtime::runtime-asset-name archives))
+      (format t "build-native: WARNING no image archives in build/containerd/images/: nodes will pull pause (make fetches it)~%")))
 
 ;; All endpoint pipelines use fixed in-image source. Preserve their compiled
 ;; specs in the dumped heap so the first CNI ADD only creates/loads kernel

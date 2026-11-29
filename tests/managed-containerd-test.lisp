@@ -159,6 +159,8 @@
             :cni-bin-directory "/opt/gr8s/bin/cni/"))
          (config (gr8s.kubelet::managed-containerd-config-text manager)))
     (is (search "[plugins.'io.containerd.cri.v1.images'.registry]" config))
+    ;; The sandbox is the pause gr8s carries, never one a new node must pull (podster-dp04).
+    (is (search (format nil "[plugins.'io.containerd.cri.v1.images'.pinned_images]~%      sandbox = 'registry.k8s.io/pause:3.10'") config))
     (is (search "config_path = '/var/lib/gr8s/containerd/certs.d'" config))))
 
 (test managed-containerd-can-delegate-cni-configuration-to-operator-owned-plugins

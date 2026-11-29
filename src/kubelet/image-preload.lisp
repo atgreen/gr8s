@@ -135,9 +135,29 @@ credit containerd grants in WindowUpdate messages that RECEIVE returns."
       (when stream-channel (ag-grpc:channel-close stream-channel))
       (when sender (ignore-errors (bt:join-thread sender))))))
 
+(defun embedded-image-archive-paths (manager)
+  "Write the image archives this executable carries (gr8s.runtime::*embedded-image-archives*)
+into MANAGER's state, beside its own images directory, and return their paths."
+  (let ((directory (merge-pathnames "embedded-images/" (managed-containerd-state-directory manager))))
+    (when gr8s.runtime::*embedded-image-archives*
+      (ensure-directories-exist directory)
+      (sb-posix:chmod (namestring directory) #o700))
+    (loop for archive in gr8s.runtime::*embedded-image-archives*
+          for path = (merge-pathnames (gr8s.runtime::runtime-asset-name archive) directory)
+          do (with-open-file (out path :direction :output :element-type '(unsigned-byte 8)
+                                       :if-exists :supersede :if-does-not-exist :create)
+               (write-sequence (gr8s.runtime::runtime-asset-octets archive) out))
+          collect path)))
+
+(defun preload-image-archive-paths (manager)
+  "The archives MANAGER's containerd imports at startup, in order: those this executable
+carries, then those in its images directory, which may replace them."
+  (append (embedded-image-archive-paths manager)
+          (image-archive-paths (managed-containerd-images-directory manager))))
+
 (defun preload-managed-containerd-images (manager)
-  "Import each archive in MANAGER's images directory, logging rather than failing on a bad one."
-  (let ((archives (image-archive-paths (managed-containerd-images-directory manager))))
+  "Import PRELOAD-IMAGE-ARCHIVE-PATHS, logging rather than failing on a bad one."
+  (let ((archives (preload-image-archive-paths manager)))
     (dolist (path archives)
       (let ((start (get-internal-real-time)))
         (handler-case
