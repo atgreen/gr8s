@@ -46,7 +46,7 @@ func run() int {
 	var options client.Options
 	var readOnly, readWrite, env, allow, publishes stringList
 	var login, logout string
-	var logins, setup, sessions bool
+	var logins, setup, sessions, undo, redo bool
 	var attach string
 	flags := flag.NewFlagSet("gr8", flag.ExitOnError)
 	flags.Usage = func() {
@@ -75,12 +75,24 @@ func run() int {
 	flags.BoolVar(&logins, "logins", false, "list the logins gr8 knows and which are stored")
 	flags.StringVar(&attach, "attach", "", "come back to the running command in the run `POD` (see --sessions)")
 	flags.BoolVar(&sessions, "sessions", false, "list your runs, which --attach comes back to")
+	flags.BoolVar(&undo, "undo", false, "put this directory back as it was before the last gr8 run in it")
+	flags.BoolVar(&redo, "redo", false, "put back what the last gr8 run here changed, after --undo")
 	flags.Var(&readOnly, "ro", "also allow reading `PATH` (repeatable)")
 	flags.Var(&readWrite, "rw", "also allow writing `PATH` (repeatable)")
 	flags.Var(&allow, "allow", "also allow reaching `HOSTNAME` (repeatable; *.example.com for subdomains)")
 	flags.Var(&publishes, "publish", "serve the sandbox's `PORT`, or HOST:SANDBOX, on this machine's 127.0.0.1 (repeatable)")
 	flags.Var(&env, "env", "also pass environment variable `NAME` (repeatable)")
 	_ = flags.Parse(os.Args[1:])
+	if undo || redo {
+		// Snapshots are gr8's own, on this host: no cluster needed.
+		dir, _ := os.Getwd()
+		home, _ := os.UserHomeDir()
+		if err := client.UndoLastRun(dir, home, redo); err != nil {
+			fmt.Fprintf(os.Stderr, "gr8: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	// With no kubeconfig at all, set this machine up rather than fail: installing gr8
 	// asked for it. Setup makes it a node only when it isn't one already.
 	home, _ := os.UserHomeDir()
