@@ -222,8 +222,12 @@ the host:
   `~/.cargo/bin`, `~/.rustup`, `~/.nvm`, `~/.fnm`, `~/.volta`, `~/.bun`, `~/.deno`,
   pnpm's, `~/.pyenv`, uv's Pythons and tools, pipx's, `~/.conda`, `~/go/bin`,
   `~/sdk` and Nix's profile links. Credentials kept beside them aren't among them
-  (`~/.cargo/credentials.toml`, `~/.npmrc`, `~/.pypirc`, uv's), nor are caches: a
-  tool fills a fresh cache in the private home. A granted file the command saves
+  (`~/.cargo/credentials.toml`, `~/.npmrc`, `~/.pypirc`, uv's). Caches start from
+  yours: `~/.npm`, `~/.cargo/registry` and `git`, `~/go/pkg/mod`,
+  `~/.cache/go-build`, `pip`, `uv` and `yarn`, pnpm's store, `~/.m2/repository` and
+  `~/.gradle/caches` are each an overlay with your cache below, read-only, and a
+  tmpfs above. A build reuses what you already downloaded, even offline, and what it
+  adds goes when it exits, so your cache is never written. A granted file the command saves
   is copied back when it exits. Anything else it saves there, such as a tool's
   settings, goes when it exits, so gr8 says what went and how to keep it:
 

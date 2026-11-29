@@ -49,9 +49,10 @@ var builtinProfiles = []SandboxProfile{
 // works on (cargo, node, python, go). Where a toolchain keeps a credential beside
 // itself, only its other parts are named: ~/.cargo/bin, not credentials.toml or
 // config.toml; uv's python and tools, not its credentials; nothing of ~/.npmrc or
-// ~/.pypirc. Caches (~/.npm, ~/.cargo/registry, ~/go/pkg/mod) are left out: the
-// private home is writable, so a tool fills a fresh one there, where a read-only
-// host cache would only make it fail to add anything. Missing paths are skipped.
+// ~/.pypirc. Caches (~/.npm, ~/.cargo/registry, ~/go/pkg/mod) aren't granted: the
+// sandbox overlays them, the host's below and a tmpfs above, so a tool reuses what
+// was downloaded and adds to it without writing the host's. Missing paths are
+// skipped.
 var defaultReadOnly = []string{
 	".gitconfig", ".gitignore_global", ".config/git",
 	".local/bin", ".local/lib",

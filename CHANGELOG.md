@@ -168,6 +168,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- A `gr8` command's caches start from yours: `~/.npm`, `~/.cargo/registry`,
+  `~/go/pkg/mod`, pip's, uv's and the like are overlays with your cache below,
+  read-only, so a build reuses what was downloaded, offline too, without writing
+  your cache (podster-xikv).
 - `gr8 --history` lists what each run did: its command, directory, times and exit
   status, the hosts it reached and was refused, and the files it changed, from a
   hash-chained record out of the sandbox's reach that `gr8 --history-verify` checks
