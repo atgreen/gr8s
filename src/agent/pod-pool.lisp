@@ -239,6 +239,35 @@ links instead of leaving a crash loop (podster-a5g)."
                      (getf violation :interface)))))
   t)
 
+(defparameter +fallback-cluster-pod-cidrs+
+  '("10.112.0.0/12" "10.128.0.0/12" "10.144.0.0/12" "10.160.0.0/12")
+  "The Pod pools a new cluster tries, in order, when the default overlaps a host route:
+private ranges clear of the default ServiceCIDR (10.96.0.0/12) and of each other.")
+
+(defun free-new-cluster-pool (configuration runtime-directory &key route-reader link-reader)
+  "CONFIGURATION, a new cluster's default pool, or when a host route overlaps it, the
+first of +FALLBACK-CLUSTER-POD-CIDRS+ that none does, said on standard error
+(podster-b75u). A host on another gr8s cluster's Pod network, as a KubeVirt VM is,
+has its address in the default. When every fallback overlaps too, CONFIGURATION, and
+the usual refusal follows."
+  (flet ((violations (cidrs)
+           (pod-pool-host-route-violations cidrs runtime-directory
+                                           :route-reader route-reader :link-reader link-reader)))
+    (let ((overlap (first (violations (node-pool-cluster-cidrs configuration)))))
+      (if (null overlap)
+          configuration
+          (let ((free (find-if (lambda (cidr) (null (violations (vector cidr))))
+                               +fallback-cluster-pod-cidrs+)))
+            (if (null free)
+                configuration
+                (progn
+                  (format *error-output* "gr8s: Pod pool ~{~A~^, ~} overlaps host route ~A, so this new ~
+cluster uses ~A (--cluster-pod-cidr chooses another)~%"
+                          (coerce (node-pool-cluster-cidrs configuration) 'list)
+                          (getf overlap :cidr) free)
+                  (validate-node-pool-config
+                   (make-node-pool-config free (aref (node-pool-prefixes configuration) 0))))))))))
+
 (defun ensure-controller-node-pool
     (store state-directory options &key (route-reader #'read-ip-host-routes)
                                         (link-reader #'network-link-attributes-by-index))
@@ -276,6 +305,14 @@ links instead of leaving a crash loop (podster-a5g)."
                  (not (node-pool-settings-equal-p configuration base)))
         (invalid-cni "refusing to change Pod-pool geometry while node allocations exist"))
       (validate-node-pool-assignments configuration nodes)
+      ;; A new cluster that named no range of its own may take another (podster-b75u).
+      (when (and (not stored) (not legacy) (null nodes)
+                 (not (getf options :cluster-pod-cidr-supplied-p)))
+        (setf configuration
+              (free-new-cluster-pool
+               configuration
+               (merge-pathnames "agent/runtime/" (uiop:ensure-directory-pathname state-directory))
+               :route-reader route-reader :link-reader link-reader)))
       (validate-pod-pool-host-routes
        (node-pool-cluster-cidrs configuration)
        (merge-pathnames "agent/runtime/" (uiop:ensure-directory-pathname state-directory))

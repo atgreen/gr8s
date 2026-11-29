@@ -166,9 +166,10 @@
     (dolist (route '((:cidr "10.84.0.0/24" :index 7 :table 254)
                      (:cidr "10.95.255.255/32" :index 7 :table 255)
                      (:cidr "10.80.0.0/16" :index 0 :table 100)))
+      ;; Named explicitly: a new cluster with the default would pick another range.
       (signals gr8s.network::cni-error
         (gr8s.agent::ensure-controller-node-pool
-         store path (parse-cli-options '("serve"))
+         store path (parse-cli-options '("serve" "--cluster-pod-cidr" "10.80.0.0/12"))
          :route-reader (lambda () (list route)))))
     (is-false (probe-file (merge-pathnames "network/pool.json" path)))
     (is-true
@@ -176,6 +177,37 @@
       "10.80.0.0/12" path :route-reader
       (lambda () '((:cidr "0.0.0.0/0" :index 2 :table 254)
                     (:cidr "192.0.2.0/24" :index 2 :table 254)))))))
+
+(test a-new-cluster-picks-a-free-pod-pool-when-the-default-overlaps-the-host
+  ;; podster-b75u: a VM on another gr8s cluster's Pod network has its address in
+  ;; 10.80.0.0/12, and gr8s-server crash-looped there. A new cluster with no range of
+  ;; its own takes the first free fallback and keeps it; one that names its range,
+  ;; or already has one, is still refused.
+  (let ((routes (lambda () '((:cidr "10.80.32.11/32" :index 2 :table 255)
+                             (:cidr "10.112.5.0/24" :index 2 :table 254)))))
+    (with-temporary-store (store path)
+      (let ((pool (gr8s.agent::ensure-controller-node-pool
+                   store path (parse-cli-options '("serve")) :route-reader routes)))
+        (is (equalp #("10.128.0.0/12") (gr8s.agent::node-pool-cluster-cidrs pool))))
+      (is (search "10.128.0.0/12"
+                  (uiop:read-file-string (merge-pathnames "network/pool.json" path))))
+      ;; The next start keeps it, whatever the routes then.
+      (let ((pool (gr8s.agent::ensure-controller-node-pool
+                   store path (parse-cli-options '("serve"))
+                   :route-reader (lambda () nil))))
+        (is (equalp #("10.128.0.0/12") (gr8s.agent::node-pool-cluster-cidrs pool)))))
+    (with-temporary-store (store path)
+      (signals gr8s.network::cni-error
+        (gr8s.agent::ensure-controller-node-pool
+         store path (parse-cli-options '("serve" "--cluster-pod-cidr" "10.80.0.0/12"))
+         :route-reader routes)))
+    (with-temporary-store (store path)
+      ;; A cluster that already has the default keeps it, and is refused.
+      (gr8s.agent::ensure-controller-node-pool
+       store path (parse-cli-options '("serve")) :route-reader (lambda () nil))
+      (signals gr8s.network::cni-error
+        (gr8s.agent::ensure-controller-node-pool
+         store path (parse-cli-options '("serve")) :route-reader routes)))))
 
 (test only-exact-journal-owned-pod-routes-are-exempt-from-overlap-rejection
   (with-temporary-store (store path)

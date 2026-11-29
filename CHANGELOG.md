@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Changed
+
+- A new cluster whose default Pod pool, 10.80.0.0/12, overlaps a host route, as on
+  a VM on another gr8s cluster's Pod network, takes the first free one of
+  10.112.0.0/12, 10.128.0.0/12, 10.144.0.0/12 and 10.160.0.0/12, says which, and
+  keeps it. gr8s-server crash-looped there before (podster-b75u). A cluster that
+  already has a pool, or names one with `--cluster-pod-cidr`, is unchanged.
+
 ## [v1.37.2-gr8s.10] — 2026-11-29
 
 ### Changed
