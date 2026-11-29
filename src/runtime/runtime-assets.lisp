@@ -25,6 +25,11 @@
 
 (defvar *embedded-runtime-assets* nil)
 
+(defvar *embedded-image-archives* nil
+  "The container image archives this image carries, as RUNTIME-ASSETs: pause, which every
+Pod's sandbox needs, imported into containerd before any Pod starts so no node fetches
+it (podster-dp04). Unlike the runtime assets, they are imported, never executed.")
+
 #+linux
 (sb-alien:define-alien-routine ("mount" %linux-mount) sb-alien:int
   (source sb-alien:c-string)
@@ -156,7 +161,8 @@
 (defun write-cni-plugin-image (path)
   "Dump this image to PATH uncompressed and without its runtime assets, then exit.
 It must run in a process of its own, because dumping ends the process."
-  (setf *embedded-runtime-assets* nil)
+  (setf *embedded-runtime-assets* nil
+        *embedded-image-archives* nil)
   (sb-ext:save-lisp-and-die path :executable t :toplevel (lambda () (uiop:quit (main)))))
 
 (defun prepare-cni-plugin-image (directory executable)
@@ -230,6 +236,16 @@ runtime assets each time, which takes about 0.67s and 185MB on a test VM."
   "Load the runtime assets from DIRECTORY into *embedded-runtime-assets*, so this
    image carries them, and return the loaded assets."
   (setf *embedded-runtime-assets* (load-runtime-assets directory)))
+
+(defun embed-image-archives (directory)
+  "Load DIRECTORY's image archives (*.tar) into *embedded-image-archives*, so this
+image carries them, and return them. A DIRECTORY that is missing carries none."
+  (setf *embedded-image-archives*
+        (loop for path in (sort (remove-if-not (lambda (path) (equalp "tar" (pathname-type path)))
+                                               (ignore-errors (uiop:directory-files
+                                                               (uiop:ensure-directory-pathname directory))))
+                                #'string< :key #'namestring)
+              collect (make-runtime-asset :name (file-namestring path) :octets (read-file-octets path)))))
 
 (defun embedded-runtime-assets-p ()
   "True when this image was built with embedded runtime assets."

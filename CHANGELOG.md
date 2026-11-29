@@ -17,6 +17,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Changed
 
+- gr8s carries the `registry.k8s.io/pause:3.10` image, pinned by digest, and imports
+  it into containerd before any Pod starts, so no node fetches it: the first Pod on a
+  new node, a new gr8 user's first run among them, started a quarter-minute late
+  pulling it, sometimes through a loopback mirror that wasn't serving yet
+  (podster-dp04).
 - A new cluster whose default Pod pool, 10.80.0.0/12, overlaps a host route, as on
   a VM on another gr8s cluster's Pod network, takes the first free one of
   10.112.0.0/12, 10.128.0.0/12, 10.144.0.0/12 and 10.160.0.0/12, says which, and

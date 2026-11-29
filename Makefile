@@ -70,6 +70,13 @@ $(CONTAINERD_BUNDLE_MARKER): scripts/install-containerd.sh
 
 containerd-bundle: $(CONTAINERD_BUNDLE_MARKER)
 
+# The pause image every Pod's sandbox needs, pinned by digest, which build/gr8s carries
+# and imports before any Pod starts (podster-dp04).
+PAUSE_IMAGE := build/containerd/images/pause-3.10.tar
+
+$(PAUSE_IMAGE): scripts/fetch-pause-image.sh
+	scripts/fetch-pause-image.sh $@
+
 # Embed the Headlamp frontend into the dashboard. The assets are a hard build
 # dependency of build/gr8s -- a gr8s without its dashboard is not a valid build
 # (podster-22l). The default source is the digest-pinned upstream container
@@ -492,7 +499,7 @@ notices:
 
 native: build/gr8s
 
-build/gr8s: $(CONTAINERD_BUNDLE_MARKER) $(DASHBOARD_MARKER) $(XTERM_MARKER) $(GRAPH_MARKER) $(NODE_PROTOCOL_LISP) scripts/build-native.lisp scripts/bootstrap.lisp ocicl.csv $(LISP_SOURCES)
+build/gr8s: $(CONTAINERD_BUNDLE_MARKER) $(PAUSE_IMAGE) $(DASHBOARD_MARKER) $(XTERM_MARKER) $(GRAPH_MARKER) $(NODE_PROTOCOL_LISP) scripts/build-native.lisp scripts/bootstrap.lisp ocicl.csv $(LISP_SOURCES)
 	$(SBCL) --noinform $(LISP_BOOTSTRAP) --non-interactive --load scripts/build-native.lisp
 
 clean:
