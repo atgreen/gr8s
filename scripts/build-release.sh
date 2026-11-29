@@ -57,10 +57,8 @@ python3 scripts/package-release.py --root . --binary build/gr8s \
 ocicl create-sbom cyclonedx "$output/gr8s-linux-$architecture-lisp-sbom.cdx.json"
 ocicl create-sbom spdx "$output/gr8s-linux-$architecture-lisp-sbom.spdx.json"
 (cd "$output" && sha256sum -c "gr8s-linux-$architecture.sha256")
-# gr8, the sandboxed-command client, ships beside gr8s in the RPM and DEB.
-make gr8
-cp -f build/gr8 "$output/gr8-linux-$architecture"
-(cd "$output" && sha256sum "gr8-linux-$architecture" > "gr8-linux-$architecture.sha256")
-# gr8s-kms, the bundled KMS v2 plugin (podster-af7o), ships beside them too.
+# gr8s-kms, the bundled KMS v2 plugin (podster-af7o), ships beside gr8s. gr8
+# releases from github.com/atgreen/gr8, in a package that depends on this one.
+make gr8s-kms
 cp -f build/gr8s-kms "$output/gr8s-kms-linux-$architecture"
 (cd "$output" && sha256sum "gr8s-kms-linux-$architecture" > "gr8s-kms-linux-$architecture.sha256")

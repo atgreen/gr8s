@@ -252,11 +252,12 @@ gr8s node, where the node, not the command, decides what it can do.
 
 ### Get started
 
-Install the RPM or DEB from the [latest release](https://github.com/atgreen/gr8s/releases),
-which brings `gr8` with `gr8s`, then run gr8 in a project:
+gr8 lives in its own repository, [atgreen/gr8](https://github.com/atgreen/gr8).
+Install its RPM or DEB from the [gr8 releases](https://github.com/atgreen/gr8/releases)
+with the gr8s package it depends on, then run gr8 in a project:
 
 ```console
-$ sudo dnf install ./gr8s-*.rpm          # or: sudo apt install ./gr8s_*.deb
+$ sudo dnf install ./gr8-*.rpm ./gr8s-*.rpm   # or: sudo apt install ./gr8_*.deb ./gr8s_*.deb
 $ cd ~/my-project
 $ gr8 claude
 gr8: making this machine a gr8s node: sudo systemctl enable --now gr8s-server

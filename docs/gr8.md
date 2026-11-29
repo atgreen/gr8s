@@ -37,8 +37,8 @@ means "could not resolve host".
 - Linux with Landlock (kernel 5.13 or later). gr8 refuses to run a command
   unconfined on a kernel without it.
 
-The RPM and DEB packages install `/usr/bin/gr8` next to `gr8s`. From a source
-tree, `make gr8` builds `build/gr8`.
+gr8 releases from [atgreen/gr8](https://github.com/atgreen/gr8): its RPM and DEB
+install `/usr/bin/gr8` and depend on the gr8s package.
 
 ## Setting up
 
