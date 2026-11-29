@@ -355,10 +355,27 @@ Pod can't pick its own."
                                  (string< (gethash "name" (gethash "metadata" a)) (gethash "name" (gethash "metadata" b)))
                                  (< ra rb))))))))))))
 
+(defparameter +gr8-run-profile-label+ "gr8s.io/gr8-run-profile"
+  "The label gr8 gives a sandbox Pod whose run has a SandboxProfile of its own
+(spec.run), naming that profile.")
+
+(defun gr8-sandbox-awaited-profile (pod sandbox-profiles &optional (namespace-labels (make-hash-table :test #'equal)))
+  "The name of the run's own SandboxProfile gr8 sandbox POD is labelled to expect, while
+SANDBOX-PROFILES hold none for its run; else NIL. gr8 makes the profile before the Pod,
+but this node can see the Pod first, and the profile can narrow what policy allows
+(egress.binaries): until it arrives the Pod's egress fails closed (podster-1npq)."
+  (let ((awaited (and (gr8-sandbox-pod-p pod) (gethash +gr8-run-profile-label+ (np-pod-labels pod)))))
+    (when awaited
+      (let ((profile (gr8-sandbox-profile pod sandbox-profiles namespace-labels)))
+        (unless (and profile (gethash "run" (gethash "spec" profile (core-object))))
+          awaited)))))
+
 (defun gr8-sandbox-enforcement (pod sandbox-profiles &optional (namespace-labels (make-hash-table :test #'equal)))
   "Whether a rule gr8 sandbox POD's egress breaks is refused (:enforce, the default) or
-only reported (:audit), as its SandboxProfile's spec.egress.enforcement says."
-  (let* ((profile (gr8-sandbox-profile pod sandbox-profiles namespace-labels))
+only reported (:audit), as its SandboxProfile's spec.egress.enforcement says. A run
+awaiting its own profile is enforced, whatever another profile says."
+  (let* ((profile (and (not (gr8-sandbox-awaited-profile pod sandbox-profiles namespace-labels))
+                       (gr8-sandbox-profile pod sandbox-profiles namespace-labels)))
          (egress (and profile (gethash "egress" (gethash "spec" profile (core-object))))))
     (if (and (hash-table-p egress) (equal "Audit" (gethash "enforcement" egress))) :audit :enforce)))
 

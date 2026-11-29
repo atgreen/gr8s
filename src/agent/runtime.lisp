@@ -174,6 +174,26 @@ sandbox runs in the host's / mounted at /host in its Pod, which the node's view 
 /proc/PID/exe shows."
   (if (and (> (length path) 6) (string= "/host/" path :end2 6)) (subseq path 5) path))
 
+(defparameter *gr8-run-profile-wait-seconds* 5
+  "How long a gr8 sandbox's connection waits for the run's own SandboxProfile to reach
+this node before it is refused (podster-1npq).")
+
+(defun node-runtime-sandbox-profiles (node-runtime pod sandbox-profiles namespace-labels)
+  "SANDBOX-PROFILES, from the egress view, or once gr8 sandbox POD awaits its run's own
+profile (podster-1npq), the store's as they arrive, for up to
+*GR8-RUN-PROFILE-WAIT-SECONDS*. The view is as old as the last convergence; a run's
+first connection can come sooner."
+  (if (not (gr8s.network::gr8-sandbox-awaited-profile pod sandbox-profiles namespace-labels))
+      sandbox-profiles
+      (loop with deadline = (+ (get-internal-real-time)
+                               (* *gr8-run-profile-wait-seconds* internal-time-units-per-second))
+            for current = (or (ignore-errors (list-core-resources (node-runtime-store node-runtime) "sandboxprofiles"))
+                              sandbox-profiles)
+            when (or (not (gr8s.network::gr8-sandbox-awaited-profile pod current namespace-labels))
+                     (>= (get-internal-real-time) deadline))
+              return current
+            do (sleep 0.1))))
+
 (defun node-runtime-binary-verdict (node-runtime peer peer-port host)
   "Whether the program in the Pod at PEER that opened the connection from PEER-PORT may
 reach HOST (podster-wv1w.13). Returns (values allowed-p reason executables enforcement)
@@ -182,6 +202,8 @@ for a gr8 sandbox, its programs nearest first; T for any other Pod."
       (node-runtime-egress-view node-runtime)
     (declare (ignore specs cluster-policies profiles))
     (let ((pod (and ip-map (gethash peer ip-map))))
+      (when (and pod peer-port (gr8s.network::gr8-sandbox-pod-p pod))
+        (setf sandbox-profiles (node-runtime-sandbox-profiles node-runtime pod sandbox-profiles namespace-labels)))
       (if (not (and pod peer-port (gr8s.network::gr8-sandbox-pod-p pod)))
           t
           (let ((executables (mapcar #'gr8-sandbox-program-path
@@ -1857,24 +1879,39 @@ deletion deadline cannot postpone an earlier one. Holds the store lock."
 (defun set-network-ready-condition (node-runtime pod status)
   "Report +NETWORK-READY-CONDITION+ in STATUS when POD's readiness gates name it: True
 once the view the node's policy, egress capture and DNS gate were written from maps
-POD's address to POD (podster-ae08). Returns whether it is True."
+POD's address to POD (podster-ae08), and, for a gr8 run labelled to expect its own
+SandboxProfile, once this node has it (podster-1npq). Returns whether it is True."
   (when (member +network-ready-condition+ (gr8s.kubelet::pod-readiness-gate-types pod) :test #'equal)
     (let* ((address (gethash "podIP" status))
-           (ip-map (first (node-runtime-egress-view node-runtime)))
+           (view (node-runtime-egress-view node-runtime))
+           (ip-map (first view))
            (owner (and (stringp address) ip-map (gethash address ip-map)))
            ;; The address is this Pod's in the view, not still a deleted Pod's.
-           (ready (and owner
-                       (equal (gr8s.network::np-pod-name owner) (pod-name pod))
-                       (equal (gr8s.network::np-pod-namespace owner) (pod-namespace pod))))
+           (written (and owner
+                         (equal (gr8s.network::np-pod-name owner) (pod-name pod))
+                         (equal (gr8s.network::np-pod-namespace owner) (pod-namespace pod))))
+           ;; Read from the store: the view is as old as the last convergence.
+           (awaited (and written
+                         (gr8s.network::gr8-sandbox-awaited-profile
+                          owner
+                          (or (ignore-errors (list-core-resources (node-runtime-store node-runtime) "sandboxprofiles"))
+                              (fifth view))
+                          (or (sixth view) (make-hash-table :test #'equal)))))
+           (ready (and written (not awaited)))
            (others (remove +network-ready-condition+ (gethash "conditions" status #())
                            :test #'equal :key (lambda (condition) (gethash "type" condition)))))
       (setf (gethash "conditions" status)
             (concatenate 'vector others
-                         (vector (if ready
-                                     (json-object "type" +network-ready-condition+ "status" "True")
-                                     (json-object "type" +network-ready-condition+ "status" "False"
-                                                  "reason" "NetworkPolicyPending"
-                                                  "message" "the node has not yet written this Pod's network policy")))))
+                         (vector (cond (ready
+                                        (json-object "type" +network-ready-condition+ "status" "True"))
+                                       (awaited
+                                        (json-object "type" +network-ready-condition+ "status" "False"
+                                                     "reason" "SandboxProfilePending"
+                                                     "message" (format nil "the node has not yet received this run's SandboxProfile ~A" awaited)))
+                                       (t
+                                        (json-object "type" +network-ready-condition+ "status" "False"
+                                                     "reason" "NetworkPolicyPending"
+                                                     "message" "the node has not yet written this Pod's network policy"))))))
       ready)))
 
 (defun cache-node-observation (node-runtime pod status)

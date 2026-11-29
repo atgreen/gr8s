@@ -83,6 +83,36 @@ at 10.80.32.7:39352 with the first inode. Returns the root, ending in /."
     (is (eq :audit (gr8s.network::gr8-sandbox-enforcement pod (list (ep-profile "[]" "Audit")))))
     (is (eq :enforce (gr8s.network::gr8-sandbox-enforcement pod '())))))
 
+(test ep-a-run-awaiting-its-profile-is-refused-and-enforced
+  ;; gr8 labels a run's Pod with the SandboxProfile it made for that run. Until the node
+  ;; has it, the Pod's egress fails closed (podster-1npq): a quick curl reached a host
+  ;; only git may, before the run's profile arrived.
+  (let* ((labels (gr8s.network::np-labels "gr8s.io/gr8-command" "sh" "gr8s.io/gr8-run" "gr8-sh-x"
+                                          "gr8s.io/gr8-run-profile" "gr8-sh-x"))
+         (pod (gr8s.network::make-np-pod :name "gr8-sh-x" :namespace "gr8" :labels labels))
+         (audit (com.inuoe.jzon:parse "{\"metadata\":{\"name\":\"all\"},
+                  \"spec\":{\"commands\":[\"sh\"],\"egress\":{\"enforcement\":\"Audit\"}}}"))
+         (own (com.inuoe.jzon:parse "{\"metadata\":{\"name\":\"gr8-sh-x\"},
+                  \"spec\":{\"commands\":[\"sh\"],\"run\":\"gr8-sh-x\",
+                  \"egress\":{\"binaries\":[{\"hosts\":[\"github.com\"],\"paths\":[\"/usr/bin/git\"]}]}}}")))
+    (is (equal "gr8-sh-x" (gr8s.network::gr8-sandbox-awaited-profile pod '())))
+    (is (equal '(nil "the run's SandboxProfile gr8-sh-x hasn't reached this node")
+               (multiple-value-list
+                (gr8s.network::gr8-sandbox-binary-verdict pod '() "example.com" '("/usr/bin/curl")))))
+    ;; An Audit profile for the command doesn't stand in for the run's own.
+    (is (equal "gr8-sh-x" (gr8s.network::gr8-sandbox-awaited-profile pod (list audit))))
+    (is (eq :enforce (gr8s.network::gr8-sandbox-enforcement pod (list audit))))
+    ;; Once it arrives, it decides.
+    (is (null (gr8s.network::gr8-sandbox-awaited-profile pod (list audit own))))
+    (is (equal '(t) (multiple-value-list
+                     (gr8s.network::gr8-sandbox-binary-verdict pod (list own) "github.com" '("/usr/bin/git")))))
+    (is (null (first (gr8s.network::gr8-sandbox-binary-verdict pod (list own) "github.com" '("/usr/bin/curl")))))
+    ;; A Pod that expects no profile of its own isn't held.
+    (is (null (gr8s.network::gr8-sandbox-awaited-profile
+               (gr8s.network::make-np-pod :name "gr8-sh-y" :namespace "gr8"
+                                          :labels (gr8s.network::np-labels "gr8s.io/gr8-command" "sh"))
+               '())))))
+
 (test ep-binaries-are-validated
   (flet ((normalize (binaries)
            (gr8s.resources::normalize-core-resource "sandboxprofiles" (ep-profile binaries) nil "claude" nil)))
