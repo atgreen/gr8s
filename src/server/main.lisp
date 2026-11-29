@@ -4332,7 +4332,7 @@ upstream CRDs.
   (a ClusterNetworkPolicy, Secrets and a SecurityProfile owned by the Pod, a
   `spec.run` SandboxProfile), removed when it ends. A working-directory policy is
   shown and pinned by content, and asked about again when it changes. See
-  docs/gr8.md and docs/design-agent-egress.md.
+  gr8's docs/gr8.md (github.com/atgreen/gr8) and docs/design-agent-egress.md.
 
 If you have already installed an upstream duplicate and wedged a group, recover
 by removing it and its CRDs (`helm uninstall ...`; `kubectl delete crd ...`);

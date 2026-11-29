@@ -842,5 +842,5 @@ request bodies it got. Returns (values stop port bodies)."
     (is (equal "gr8s.io/refuse-" (subseq label 0 15)))
     (is (= 16 (- (length label) 15)))
     (is (string/= label (gr8s.agent::gr8-refuse-label "files.pythonhosted.org")))
-    ;; gr8 computes the same label (gr8/internal/client RefuseLabel).
+    ;; gr8 computes the same label (RefuseLabel in github.com/atgreen/gr8's internal/client).
     (is (equal "gr8s.io/refuse-a379a6f6eeafb9a5" (gr8s.agent::gr8-refuse-label "example.com")))))

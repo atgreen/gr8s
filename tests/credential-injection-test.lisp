@@ -175,7 +175,7 @@
 (defparameter +ci-login-security-profile+ "{\"apiVersion\":\"agents.kruise.io/v1alpha1\",\"kind\":\"SecurityProfile\",\"metadata\":{\"labels\":{\"app.kubernetes.io/managed-by\":\"gr8\"},\"name\":\"login-claude\",\"namespace\":\"gr8\"},\"spec\":{\"rules\":[{\"actions\":{\"tokenTransformation\":{\"credentialRef\":{\"secret\":{\"name\":\"login-claude\"}},\"failStrategy\":\"Block\",\"type\":\"OAuthRefresh\"}},\"match\":[{\"domains\":[\"platform.claude.com\"],\"methods\":[\"POST\"],\"paths\":[{\"type\":\"Prefix\",\"value\":\"/v1/oauth/token\"}],\"schemes\":[\"https\"]}],\"name\":\"claude-refresh\"},{\"actions\":{\"tokenTransformation\":{\"apiKey\":{\"targetHeaders\":{\"names\":[\"authorization\"]},\"value\":{\"template\":\"Bearer {{ .Token }}\"}},\"credentialRef\":{\"secret\":{\"key\":\"accessToken\",\"name\":\"login-claude\"}},\"failStrategy\":\"Block\",\"type\":\"ApiKey\"}},\"match\":[{\"domains\":[\"api.anthropic.com\"],\"schemes\":[\"https\"]}],\"name\":\"claude\"}],\"selector\":{\"matchExpressions\":[{\"key\":\"gr8s.io/gr8-command\",\"operator\":\"In\",\"values\":[\"claude\"]}]}}}")
 
 (test ci-the-objects-gr8-login-applies-are-valid
-  ;; Emitted by gr8's TestEmitLoginProfiles (gr8/internal/client/logins.go).
+  ;; Emitted by gr8's TestEmitLoginProfiles (internal/client/logins.go in github.com/atgreen/gr8).
   (is (equal "SecurityProfile"
              (gethash "kind" (gr8s.resources::normalize-core-resource
                               "securityprofiles" (com.inuoe.jzon:parse +ci-login-security-profile+) "gr8" nil nil))))
@@ -412,7 +412,7 @@
 
 ;;; podster-wv1w.14: what a gr8 policy creates for one run.
 
-;; Emitted by gr8's TestEmitLoginProfiles (gr8/internal/client/runpolicy.go).
+;; Emitted by gr8's TestEmitLoginProfiles (internal/client/runpolicy.go in github.com/atgreen/gr8).
 (defparameter +ci-run-security-profile+ "{\"apiVersion\":\"agents.kruise.io/v1alpha1\",\"kind\":\"SecurityProfile\",\"metadata\":{\"labels\":{\"app.kubernetes.io/managed-by\":\"gr8\"},\"name\":\"gr8-claude-abcde\",\"namespace\":\"gr8\"},\"spec\":{\"rules\":[{\"actions\":{\"tokenTransformation\":{\"apiKey\":{\"targetHeaders\":{\"names\":[\"authorization\"]},\"value\":{\"template\":\"Bearer {{ .Token }}\"}},\"credentialRef\":{\"secret\":{\"key\":\"token\",\"name\":\"gr8-claude-abcde-credential-0\"}},\"failStrategy\":\"Block\",\"type\":\"ApiKey\"}},\"match\":[{\"domains\":[\"api.github.com\"],\"methods\":[\"GET\",\"POST\"],\"paths\":[{\"type\":\"Prefix\",\"value\":\"/repos/atgreen/\"},{\"type\":\"Exact\",\"value\":\"/user\"}],\"schemes\":[\"https\"]}],\"name\":\"credential-0\"}],\"selector\":{\"matchLabels\":{\"gr8s.io/gr8-run\":\"gr8-claude-abcde\"}}}}")
 (defparameter +ci-run-sandbox-profile+ "{\"apiVersion\":\"gr8.gr8s.io/v1alpha1\",\"kind\":\"SandboxProfile\",\"metadata\":{\"labels\":{\"app.kubernetes.io/managed-by\":\"gr8\",\"gr8s.io/gr8-run\":\"gr8-claude-abcde\"},\"name\":\"gr8-claude-abcde\"},\"spec\":{\"commands\":[\"claude\"],\"egress\":{\"binaries\":[{\"hosts\":[\"api.github.com\"],\"paths\":[\"/usr/bin/gh\"]}],\"enforcement\":\"Audit\"},\"run\":\"gr8-claude-abcde\"}}")
 

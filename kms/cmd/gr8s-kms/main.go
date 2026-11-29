@@ -27,7 +27,7 @@ import (
 	"golang.org/x/term"
 	"k8s.io/kms/pkg/service"
 
-	"github.com/atgreen/gr8s/gr8/internal/kms"
+	"github.com/atgreen/gr8s/kms/internal/kms"
 )
 
 const (

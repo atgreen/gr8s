@@ -12,6 +12,11 @@ the Kubernetes API version with a gr8s release suffix (see
 - gr8 moved to its own repository, [atgreen/gr8](https://github.com/atgreen/gr8),
   and its own RPM and DEB, which depend on gr8s. The gr8s packages no longer
   install `/usr/bin/gr8` (podster-5c2b.3).
+- The copy of gr8's source and documentation left in this repository is gone
+  (podster-8sz3); gr8's documentation is
+  [docs/gr8.md in atgreen/gr8](https://github.com/atgreen/gr8/blob/main/docs/gr8.md).
+  `gr8s-kms` is now a Go module of its own in `kms/`, and `make test-kms` runs its
+  tests in place of `make test-gr8`.
 
 - `gr8` with no kubeconfig makes this machine a gr8s node without asking, since
   installing gr8 asked for it, unless it is a node already: it waits for a starting

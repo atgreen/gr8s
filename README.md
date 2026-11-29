@@ -276,8 +276,7 @@ for it: allow it once, always, or never. Any command works the same way:
 $ gr8 --allow '*.github.com' claude      # also allow GitHub for this run
 $ gr8 --publish 5173 npm run dev         # its dev server on your 127.0.0.1:5173
 $ gr8 --hide .env claude                 # it sees .env empty
-$ gr8 --undo                             # put back what the last run changed
-$ gr8 --history                          # what each run reached, was refused and changed
+$ gr8 --history                          # what each run reached and was refused
 ```
 
 ### What the sandbox does
@@ -286,7 +285,7 @@ $ gr8 --history                          # what each run reached, was refused an
   in, under Landlock, with a private `$HOME` holding just what it is granted,
   and the language toolchains you installed there, read-only. Files that would run
   code later on your machine, such as git hooks, `.git/config`, `.vscode` and
-  `.envrc`, are read-only to it, and every run can be undone.
+  `.envrc`, are read-only to it.
 - **Network by name.** Its DNS answers only the hostnames a policy allows, and
   every connection goes through the node's egress proxy, which admits it by the
   name it asked for. Everything else is denied: addresses, IPv6, the LAN, the
@@ -306,7 +305,7 @@ $ gr8 --history                          # what each run reached, was refused an
 
 Policy is ordinary Kubernetes: ClusterNetworkPolicy for hostnames,
 SecurityProfile for credentials and a SandboxProfile for each command, with
-Enforce and Audit modes. See [docs/gr8.md](docs/gr8.md).
+Enforce and Audit modes. See [gr8's documentation](https://github.com/atgreen/gr8/blob/main/docs/gr8.md).
 
 ## Browser nodes — a tab is a worker node
 
