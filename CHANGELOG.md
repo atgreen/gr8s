@@ -15,6 +15,69 @@ the Kubernetes API version with a gr8s release suffix (see
   keeps it. gr8s-server crash-looped there before (podster-b75u). A cluster that
   already has a pool, or names one with `--cluster-pod-cidr`, is unchanged.
 
+### Security
+
+Fixes from a security review of gr8s (podster-g4nm).
+
+- A cert-manager `ca` Issuer signs with the CA in the Secret its `spec.ca.secretName`
+  names, as cert-manager does, and never with the cluster CA; it refuses a Secret
+  holding the cluster CA or a key that isn't EC P-256. Every cert-manager leaf carries
+  the API issuance profile, so gr8s's own protocols refuse it, and a leaf the cluster
+  CA signed before is reissued. **Rotate the cluster CA** (`gr8s certificate
+  rotate-ca`) if tenants could make `ca` Issuers: leaves they had stay valid until
+  they expire.
+- A Raft member's certificate records the role it was enrolled as, and a member can't
+  join in a more trusted one: a witness's token no longer buys a vote, the seal key
+  and store writes. Members enrolled before keep the role the configuration gives
+  them. The miniwit witness requires client and server EKUs, refuses API-issued
+  certificates, and ignores messages from non-members.
+- `gr8s debug slynk`, `gr8s debug icl` and the dashboard's REPL accept only a local
+  connection made by their own user, not the first one to reach the port.
+- gr8 users' Pods get `supplementalGroupsPolicy: Strict`, and any other policy is
+  refused, so an image's `/etc/group` can't add host groups such as `docker`. Their
+  hostPaths must already exist (Directory, File, Socket, CharDevice or BlockDevice)
+  and may not take a subPath, at admission and on the node.
+- A login whose name holds `.` or `_` gets a namespace of its own (`j_doe` gets
+  `gr8-1-j-doe`), so `j_doe`, `j.doe` and `j-doe` no longer share one; a user keeps
+  a namespace already recorded as theirs, and gr8s refuses one recorded as another's.
+- One gr8 user's ClusterNetworkPolicy can't widen another's run, gr8 users can't read
+  or watch other users' ClusterNetworkPolicies and SandboxProfiles, and a run's agent
+  can't get a real ServiceAccount token by labelling a Pod of its own as a run.
+- `pods/ephemeralcontainers` writes go through Pod Security and gr8 tenancy
+  admission, so an ephemeral container can't be privileged where its Pod couldn't.
+- A ClusterRole with an `aggregationRule` needs `escalate` or full authority, as
+  upstream; a binding to a role that doesn't exist needs `bind`; a TokenRequest
+  bound to a Pod must be for the Pod's own ServiceAccount.
+- The egress proxy refuses a request with `..`, `//`, `;`, an encoded `.`, `/` or `\`,
+  or an absolute URI for a host whose credential rule names paths, and a path prefix
+  matches only at a `/`. Host-port and NodePort relays no longer reach Pods from the
+  node gateway address, which skipped their ingress policy. A TLS server name, Host
+  header or DNS name that isn't a host name is refused, and flow records escape
+  control characters. A captured Pod's IPv6 is held to what its IPv4 is.
+- The node reads a `fileKeyRef` env file beneath its volume, without following links,
+  regular files only and at most 64 KiB; an inline CSI volume's Secret is the Pod's
+  namespace's; fsGroup ownership and NFS reclaim walk volumes by descriptor; open
+  flags are right on arm64; containerd's shim sockets are in a root-owned directory;
+  and the loopback image mirror serves only containerd.
+- Setting a Service's `externalIPs` needs `create` on `services/externalips`, and an
+  externalIP can't be another Service's ClusterIP or the API's address. OTLP export
+  verifies TLS and honours `OTEL_EXPORTER_OTLP_CERTIFICATE`. An ACME issuer's
+  requests stay on its directory's origin.
+- The agent reads its join token from `--token-file` or `GR8S_JOIN_TOKEN`;
+  `install.sh` and the packages' upgrade put it there rather than on the command line,
+  and a `--token` given anyway is hidden from `/proc/PID/cmdline`.
+- Host upgrades install the release the plan pinned by digest, and `upgrade self`
+  refuses an older release without `--allow-downgrade`. `gr8s-killall.sh` stops only
+  root-owned shims under gr8s's state directory.
+- The gr8s-net chart writes leases only in `kube-system`, and a
+  ValidatingAdmissionPolicy holds the agent's Service and EndpointSlice writes to its
+  own node's Gateway objects; it refuses to install the Gateway without that API
+  unless `gateway.allowUnconstrainedServiceWrites` is set. firewalld opens VXLAN's
+  port to peer nodes alone.
+- A ClusterNetworkPolicy rule naming both a named and a numeric port enforces both,
+  the Gateway routes on the path as sent, normalized, and DNS answers name an address
+  only along the question's CNAME chain.
+
 ## [v1.37.2-gr8s.10] — 2026-11-29
 
 ### Changed
