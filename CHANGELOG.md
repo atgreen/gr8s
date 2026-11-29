@@ -168,6 +168,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8 --history` lists what each run did: its command, directory, times and exit
+  status, the hosts it reached and was refused, and the files it changed, from a
+  hash-chained record out of the sandbox's reach that `gr8 --history-verify` checks
+  (podster-vtvm).
 - `gr8 --hide PATH` (and a policy's `hide` list) shows the command files such as a
   project's `.env` or `*.pem` empty and read-only, so their secrets can't reach what
   it sends; a pattern without a slash matches at any depth (podster-biu5).

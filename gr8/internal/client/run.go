@@ -64,6 +64,7 @@ type Options struct {
 
 // Run runs options.Command in a gr8 Pod and returns its exit status.
 func Run(options Options) (int, error) {
+	started := time.Now()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	// What the run made is removed when it ends, last made first; not when the user
@@ -341,10 +342,23 @@ func Run(options Options) (int, error) {
 		fmt.Fprintf(os.Stderr, "gr8: %s made %s, which can run commands later, outside the sandbox: check it before you trust it\n",
 			filepath.Base(options.Command[0]), name)
 	}
+	var changed []string
 	if undo != nil {
-		reportUndo(ctx, undo, before, filepath.Base(options.Command[0]), options.logf)
+		changed = reportUndo(ctx, undo, before, filepath.Base(options.Command[0]), options.logf)
 	}
-	offerToAllow(notRefusedBy(refuse, refused.Stop()), options.policyFile, options.Command[0], home, ask)
+	refusals := refused.Stop()
+	record := RunRecord{Start: started, End: time.Now(), Dir: cwd, Command: options.Command, Exit: status,
+		Pod: pod.Name, Reached: refused.Reached(), Changed: changed}
+	if len(refusals) > 0 {
+		record.Refused = map[string]int{}
+		for _, refusal := range refusals {
+			record.Refused[refusal.Host] = refusal.Count
+		}
+	}
+	if err := appendHistory(home, record); err != nil {
+		options.logf("no history for this run: %v", err)
+	}
+	offerToAllow(notRefusedBy(refuse, refusals), options.policyFile, options.Command[0], home, ask)
 	return status, err
 }
 

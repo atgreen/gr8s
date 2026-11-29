@@ -183,27 +183,28 @@ const undoTimeout = 30 * time.Second
 
 // reportUndo snapshots the directory after a run and, when the run changed it, says
 // so and how to put it back.
-func reportUndo(ctx context.Context, undo *Undo, before, command string, logf func(string, ...any)) {
+func reportUndo(ctx context.Context, undo *Undo, before, command string, logf func(string, ...any)) []string {
 	ctx, cancel := context.WithTimeout(ctx, undoTimeout)
 	defer cancel()
 	after, err := undo.Snapshot(ctx, "after "+command)
 	if err != nil {
 		logf("no undo for this run: %v", err)
-		return
+		return nil
 	}
 	changed, err := undo.Changed(ctx, before, after)
 	if err != nil || len(changed) == 0 {
-		return
+		return nil
 	}
 	if err := undo.saveLastRun(runSnapshots{before, after}); err != nil {
 		logf("no undo for this run: %v", err)
-		return
+		return changed
 	}
 	files := "files"
 	if len(changed) == 1 {
 		files = "file"
 	}
 	fmt.Fprintf(os.Stderr, "gr8: %s changed %d %s here; gr8 --undo puts them back\n", command, len(changed), files)
+	return changed
 }
 
 // UndoLastRun puts dir back as it was before the last gr8 run there, or with redo,

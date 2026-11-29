@@ -72,6 +72,7 @@ type refusalWatch struct {
 	counts    map[string]int
 	order     []string
 	decided   map[string]bool // hosts the user answered for, asked once and not told again
+	reached   map[string]int  // hosts the run connected to, for its history
 	onPending func(host string)
 	since     time.Time // a watch replays recent flows, some from earlier runs
 	cancel    context.CancelFunc
@@ -84,7 +85,7 @@ type refusalWatch struct {
 func watchRefusals(ctx context.Context, clientset kubernetes.Interface, namespace, pod string,
 	onPending func(host string)) *refusalWatch {
 	ctx, cancel := context.WithCancel(ctx)
-	watch := &refusalWatch{counts: map[string]int{}, decided: map[string]bool{}, onPending: onPending,
+	watch := &refusalWatch{counts: map[string]int{}, decided: map[string]bool{}, reached: map[string]int{}, onPending: onPending,
 		since: time.Now().Add(-time.Second), cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(watch.done)
@@ -114,6 +115,15 @@ func (watch *refusalWatch) read(stream io.Reader, pod string) {
 			if first {
 				go watch.onPending(host)
 			}
+			continue
+		}
+		if host, ok := ParseReached(scanner.Bytes(), pod); ok {
+			watch.mutex.Lock()
+			if watch.reached == nil {
+				watch.reached = map[string]int{}
+			}
+			watch.reached[host]++
+			watch.mutex.Unlock()
 			continue
 		}
 		if host, ok := ParseRefusal(scanner.Bytes(), pod); ok {
@@ -349,4 +359,32 @@ func notRefusedBy(patterns []string, refusals []Refusal) []Refusal {
 		}
 	}
 	return kept
+}
+
+// ParseReached returns the host of a connection the node let pod make.
+func ParseReached(line []byte, pod string) (string, bool) {
+	var flow struct {
+		Pod     string `json:"pod"`
+		Verdict string `json:"verdict"`
+		L7      struct {
+			Type string `json:"type"`
+			Host string `json:"host"`
+		} `json:"l7"`
+	}
+	if json.Unmarshal(line, &flow) != nil || flow.Pod != pod || flow.Verdict != "FORWARDED" || flow.L7.Type != "egress" ||
+		flow.L7.Host == "" {
+		return "", false
+	}
+	return strings.ToLower(flow.L7.Host), true
+}
+
+// Reached are the hosts the run connected to and how often; call it after Stop.
+func (watch *refusalWatch) Reached() map[string]int {
+	watch.mutex.Lock()
+	defer watch.mutex.Unlock()
+	reached := map[string]int{}
+	for host, count := range watch.reached {
+		reached[host] = count
+	}
+	return reached
 }
