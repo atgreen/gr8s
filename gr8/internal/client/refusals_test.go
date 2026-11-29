@@ -132,3 +132,45 @@ func TestAllowingWritesTheRunsPolicyOrANewOne(t *testing.T) {
 		t.Error("a host was allowed without a yes")
 	}
 }
+
+func TestDenyAlwaysRemembersTheHostAndStopsAsking(t *testing.T) {
+	for host, want := range map[string]bool{"raw.githubusercontent.com": true, "RAW.githubusercontent.com.": true,
+		"x.tracker.example": true, "tracker.example": false, "github.com": false} {
+		if got := refusedBy([]string{"raw.githubusercontent.com", "*.tracker.example"}, host); got != want {
+			t.Errorf("%s: %v", host, got)
+		}
+	}
+	kept := notRefusedBy([]string{"raw.githubusercontent.com"}, []Refusal{{"raw.githubusercontent.com", 2}, {"pypi.org", 1}})
+	if len(kept) != 1 || kept[0].Host != "pypi.org" {
+		t.Errorf("kept %v", kept)
+	}
+	home := t.TempDir()
+	if err := refuseInPolicy([]string{"raw.githubusercontent.com"}, nil, "claude", home); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".config", "gr8", "policies", "claude.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := ParsePolicy(raw)
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, raw)
+	}
+	if !slices.Equal(policy.Spec.Refuse, []string{"raw.githubusercontent.com"}) || len(policy.Spec.Hosts) != 0 {
+		t.Errorf("new policy: %+v", policy.Spec)
+	}
+	// An existing policy keeps its hosts and gains the refusal.
+	if err := allowInPolicy([]string{"pypi.org"}, nil, "claude", home); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseInPolicy([]string{"*.tracker.example"}, nil, "claude", home); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(path)
+	policy, err = ParsePolicy(raw)
+	if err != nil || !slices.Equal(policy.Spec.Hosts, []string{"pypi.org"}) ||
+		!slices.Equal(policy.Spec.Refuse, []string{"raw.githubusercontent.com", "*.tracker.example"}) {
+		t.Errorf("updated policy %+v, %v:\n%s", policy.Spec, err, raw)
+	}
+}

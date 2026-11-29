@@ -354,7 +354,7 @@ accepts.
 At a terminal, gr8 asks you as it happens:
 
 ```console
-gr8: claude wants to reach pypi.org, which its policy doesn't allow. Allow it [o]nce, [a]lways, or [n]o?
+gr8: claude wants pypi.org, which its policy doesn't allow. Allow [o]nce, [a]lways, [n]o, [d]eny always?
 ```
 
 The node answers the command's lookup of a name its policy refuses with an address
@@ -369,6 +369,10 @@ full-screen program draws itself again after.
   are allowed it too.
 - **n**, or no answer within 50 seconds, refuses it: gr8 labels the run's Pod
   `gr8s.io/refuse-<digest of the host>`, and the node closes the connection.
+- **d** refuses it and adds it to the policy file's `refuse` list, so gr8 doesn't
+  ask about it again, at a terminal or at the end of a run. It is refused as before;
+  `refuse` takes `*.example.com` for subdomains too. Claude Code, for one, asks for
+  `raw.githubusercontent.com` at every start and runs without it.
 
 gr8 asks once per host per run. Without a terminal it doesn't ask, and policy refuses
 at once.
