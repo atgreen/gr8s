@@ -34,6 +34,12 @@ becomes a Kubernetes node: Pods run inside it, in Linux compiled to WebAssembly,
 with their own cluster IPs, reachable through Services and the cluster's Gateway.
 Nothing to install on the visitor's machine. See [Browser nodes](#browser-nodes--a-tab-is-a-worker-node).
 
+**An AI coding agent in a sandbox, in two commands.** Install the package and run
+`gr8 claude` in your project: Claude Code runs as if you had started it, but on
+the machine's own gr8s node, where it writes only that project, reaches only the
+hosts you allow, and holds stand-ins instead of your credentials. See
+[gr8](#gr8--run-anything-in-a-sandbox).
+
 Start with the [documentation guide](docs/index.md). If you already know Kubernetes,
 the [component map](docs/kubernetes-users.md) explains where familiar components live.
 
@@ -244,13 +250,42 @@ for how it works.
 terminal, your files and your desktop, but inside a sandboxed Pod on the local
 gr8s node, where the node, not the command, decides what it can do.
 
+### Get started
+
+Install the RPM or DEB from the [latest release](https://github.com/atgreen/gr8s/releases),
+which brings `gr8` with `gr8s`, then run gr8 in a project:
+
 ```console
-$ gr8 --allow api.anthropic.com --allow '*.github.com' claude
-$ gr8 --allow '*.wikipedia.org' firefox
+$ sudo dnf install ./gr8s-*.rpm          # or: sudo apt install ./gr8s_*.deb
+$ cd ~/my-project
+$ gr8 claude
+gr8: making this machine a gr8s node: sudo systemctl enable --now gr8s-server
+[sudo] password for you:
+gr8: waiting for this machine's node to be Ready
+gr8: ready; your kubeconfig is /home/you/.config/gr8/kubeconfig
 ```
 
+That's all the setup: the first run makes the machine a gr8s node (once, with
+sudo), and gives you a namespace and credential of your own. Nothing else needs
+installing: no kubectl, Docker or container runtime. Claude Code's sign-in hosts
+are allowed from the start, and gr8 asks about any other host as the agent reaches
+for it: allow it once, always, or never. Any command works the same way:
+
+```console
+$ gr8 --allow '*.github.com' claude      # also allow GitHub for this run
+$ gr8 --publish 5173 npm run dev         # its dev server on your 127.0.0.1:5173
+$ gr8 --hide .env claude                 # it sees .env empty
+$ gr8 --undo                             # put back what the last run changed
+$ gr8 --history                          # what each run reached, was refused and changed
+```
+
+### What the sandbox does
+
 - **Files.** It reads the system and writes only the directory you started it
-  in, under Landlock, with a private `$HOME` holding just what it is granted.
+  in, under Landlock, with a private `$HOME` holding just what it is granted,
+  and the language toolchains you installed there, read-only. Files that would run
+  code later on your machine, such as git hooks, `.git/config`, `.vscode` and
+  `.envrc`, are read-only to it, and every run can be undone.
 - **Network by name.** Its DNS answers only the hostnames a policy allows, and
   every connection goes through the node's egress proxy, which admits it by the
   name it asked for. Everything else is denied: addresses, IPv6, the LAN, the
