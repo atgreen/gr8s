@@ -142,8 +142,10 @@ takes seconds.
 A gr8s inside a guest needs two things from the outer one:
 
 - **Its own Pod range.** The default, 10.80.0.0/12, is the outer cluster's, which
-  the guest's address comes from; gr8s refuses to start on the overlap. Use
-  `--cluster-pod-cidr` (10.112.0.0/12 is clear of both default ranges).
+  the guest's address comes from. A new cluster that names no range of its own
+  takes the first of 10.112.0.0/12, 10.128.0.0/12, 10.144.0.0/12 and 10.160.0.0/12
+  that no host route overlaps, says so, and keeps it. A cluster that already has
+  the default, or names an overlapping one with `--cluster-pod-cidr`, is refused.
 - **A smaller MTU.** Its VXLAN rides the outer one: `--mtu 1350` under the
   outer 1450.
 
