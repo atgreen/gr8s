@@ -213,9 +213,11 @@ dashboard-assets-compress:
 	  xargs -0 -r gzip -9 -n
 	@echo "embedded $$(find assets/dashboard -type f | wc -l) dashboard asset files ($$(du -sh assets/dashboard | cut -f1))"
 
-.PHONY: gr8 test-gr8
-gr8:
+.PHONY: gr8 gr8s-kms test-gr8
+gr8: gr8s-kms
 	cd gr8 && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../build/gr8 ./cmd/gr8
+
+gr8s-kms:
 	cd gr8 && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../build/gr8s-kms ./cmd/gr8s-kms
 
 test-gr8:
