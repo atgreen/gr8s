@@ -56,12 +56,16 @@ addresses ttl rcode); CLOCK gives the time in seconds."
   (lock (bt:make-lock "gr8s egress names"))
   (by-name (make-hash-table :test 'equal))
   (by-address (make-hash-table :test 'equal))
-  (next 1) capacity resolve clock)
+  (next 1) capacity resolve clock
+  ;; Names the node itself maps (name -> address), not looked up: the in-cluster
+  ;; API a gr8 run reaches by name (podster-1prn), private by design.
+  (fixed (make-hash-table :test 'equal)))
 
-(defun make-egress-name-table (&key resolve (clock #'get-universal-time) (capacity (- (expt 2 17) 2)))
+(defun make-egress-name-table (&key resolve (clock #'get-universal-time) (capacity (- (expt 2 17) 2))
+                                    (fixed (make-hash-table :test 'equal)))
   "A table handing out up to CAPACITY addresses of the synthetic range, skipping its
-first."
-  (%make-egress-name-table :resolve resolve :clock clock :capacity capacity))
+first. FIXED maps names the node answers itself to their address."
+  (%make-egress-name-table :resolve resolve :clock clock :capacity capacity :fixed fixed))
 
 (defun %egress-synthetic-address (offset)
   (let ((base (ipv4-network-octets (subseq +egress-synthetic-cidr+ 0 (position #\/ +egress-synthetic-cidr+)))))
@@ -95,7 +99,14 @@ full of addresses a client may still hold. Called with TABLE's lock held."
 (defun %egress-refresh (table entry now)
   "Look ENTRY's name up again and pin what passes. Returns (values ttl rcode): TTL
 when it now has addresses, else NIL and the response code to give. Called with
-ENTRY's lock held."
+ENTRY's lock held. A fixed name is pinned to its address, private or not: the node
+chose it, no resolver did."
+  (let ((fixed (gethash (egress-name-name entry) (egress-name-table-fixed table))))
+    (when fixed
+      (setf (egress-name-addresses entry) (list fixed)
+            (egress-name-expires entry) (+ now +egress-synthetic-ttl+)
+            (egress-name-failed-at entry) nil)
+      (return-from %egress-refresh (values +egress-synthetic-ttl+ 0))))
   (multiple-value-bind (addresses ttl rcode)
       (ignore-errors (funcall (egress-name-table-resolve table) (egress-name-name entry)))
     (let ((pinned (remove-if-not #'egress-pinnable-address-p addresses))

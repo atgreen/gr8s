@@ -322,7 +322,10 @@ A client's own stale resourceVersion still fails, in the preview of the next att
 Returns the attributes as a second value for the validating step."
   ;; Upstream's built-in mutating plugins, DefaultTolerationSeconds among them, run before the webhooks.
   (when (hash-table-p raw)
-    (default-pod-admission (gethash "spec" raw) (and old (gethash "spec" (pod-to-object old)))))
+    (default-pod-admission (gethash "spec" raw) (and old (gethash "spec" (pod-to-object old))))
+    ;; A gr8 run's namespace runs its Pods as its owner (podster-1prn).
+    (when (equal operation "CREATE")
+      (gr8s.resources::default-gr8-run-pod store namespace raw)))
   (let ((attributes (admission-attributes-for store operation "pods" namespace name
                                               :options (admission-request-options
                                                         (if (equal operation "CREATE") "CreateOptions" "UpdateOptions"))

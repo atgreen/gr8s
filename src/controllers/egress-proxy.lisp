@@ -49,6 +49,8 @@
   mint      ; (host) -> (values certificate-chain key) for the egress CA's leaf, or NIL
   request-report  ; (peer-address host address port method path code rule-name &optional audit), or NIL
   (upstream-verify pure-tls:+verify-required+) ; how an injected connection checks its upstream
+  upstream-trust  ; (peer-address host) -> (values name certificates): verify HOST's upstream as NAME
+                  ; against CERTIFICATES alone, not the system's roots, or NIL (podster-1prn)
   names     ; the egress-name-table synthetic addresses are looked up in, or NIL
   dialed    ; (client-socket) -> (values address port) the client dialled
   ask       ; (peer-address) -> true when the Pod's user is asked about a refused name, or NIL
@@ -327,7 +329,7 @@ and only then looked up."
 (defun start-egress-proxy (&key (address "127.0.0.1") (port 0) decide
                                 (resolve #'egress-default-resolve) (connect #'egress-default-connect) report
                                 inject inspect bindings binaries mint request-report (upstream-verify pure-tls:+verify-required+)
-                                names dialed ask refused pending (ask-seconds +egress-ask-seconds+))
+                                upstream-trust names dialed ask refused pending (ask-seconds +egress-ask-seconds+))
   "Listen on ADDRESS:PORT and serve captured connections, one thread each. DECIDE, RESOLVE,
 CONNECT, REPORT, INSPECT, NAMES, DIALED, ASK, REFUSED and PENDING are as EGRESS-PROXY documents. Returns the EGRESS-PROXY;
 its PORT is the bound port (the kernel's choice when PORT is 0)."
@@ -340,7 +342,7 @@ its PORT is the bound port (the kernel's choice when PORT is 0)."
                                     :decide decide :resolve resolve :connect connect :report report
                                     :inject inject :inspect inspect :bindings bindings :binaries binaries :mint mint
                                     :request-report request-report
-                                    :upstream-verify upstream-verify
+                                    :upstream-verify upstream-verify :upstream-trust upstream-trust
                                     :names names :dialed (or dialed #'egress-default-dialed)
                                     :ask ask :refused refused :pending pending :ask-seconds ask-seconds)))
       (setf (egress-proxy-thread proxy)
@@ -484,23 +486,27 @@ and REPORT, when given, sees it too."
 
 (defun start-node-egress-proxy (decide patterns-for &key (address gr8s.foundation:*node-egress-proxy-address*) (port 15443)
                                                        inject inspect bindings binaries mint report ask refused
+                                                       upstream-trust (fixed-names (make-hash-table :test #'equal))
                                                        (upstreams (list (cons gr8s.foundation:*node-gateway-address* 53))))
   "Start the node egress proxy on ADDRESS (put on the node gateway interface), steer every
 port there and on the synthetic range to it, and serve the egress DNS gate on its port 53.
 DECIDE is as EGRESS-PROXY documents; PATTERNS-FOR as START-EGRESS-DNS-GATE does. The gate
 and the proxy share one table of synthetic addresses, whose names are looked up at the
-node DNS server, UPSTREAMS. Returns (values proxy steering gate)."
+node DNS server, UPSTREAMS, except those FIXED-NAMES (a hash table of name -> address)
+answers itself: the name a gr8 run reaches the API server by (podster-1prn). Returns
+(values proxy steering gate)."
   (gr8s.network::ensure-node-gateway (list gr8s.foundation:*node-gateway-address* address))
   (handler-case (gr8s.network::ensure-egress-synthetic-route)
     (error (condition)
       (format *error-output* "gr8s: synthetic egress addresses won't reach the proxy: ~A~%" condition)))
   (let* ((names (gr8s.network::make-egress-name-table
+                 :fixed fixed-names
                  :resolve (lambda (name)
                             (egress-upstream-a-records
                              name (lambda (packet) (cl-dns-proxy:forward-dns-udp packet upstreams 2.0))))))
          (proxy (start-egress-proxy
                 :address address :port port :decide decide :inject inject :inspect inspect :bindings bindings
-                :binaries binaries
+                :binaries binaries :upstream-trust upstream-trust
                 :mint mint :names names
                 :ask ask :refused refused
                 :pending (lambda (peer host port)
@@ -1092,6 +1098,23 @@ already read from it."
              stream)
             stream)))
 
+(defun egress-upstream-tls-stream (proxy peer host stream)
+  "STREAM to HOST's upstream, over TLS verified against the system's roots, or, for a
+host the proxy's UPSTREAM-TRUST names (the cluster's own API, podster-1prn), as the
+name it gives against the certificates it gives alone."
+  (multiple-value-bind (name certificates)
+      (and (egress-proxy-upstream-trust proxy) (funcall (egress-proxy-upstream-trust proxy) peer host))
+    (if certificates
+        (let ((context (pure-tls:make-tls-context :verify-mode pure-tls:+verify-required+
+                                                  :auto-load-system-ca nil)))
+          (setf (pure-tls::tls-context-trust-store context)
+                (pure-tls::make-trust-store :certificates certificates))
+          (pure-tls:make-tls-client-stream stream :hostname name :context context
+                                                  :verify pure-tls:+verify-required+
+                                                  :alpn-protocols '("http/1.1")))
+        (pure-tls:make-tls-client-stream stream :hostname host :verify (egress-proxy-upstream-verify proxy)
+                                                :alpn-protocols '("http/1.1")))))
+
 (defun egress-proxy-relay (proxy client peer host address port prefix tls matcher
                            &key upstream-socket (enforcement :enforce))
   "Serve an admitted connection to HOST request by request, injecting what MATCHER (or
@@ -1120,9 +1143,7 @@ a connection nothing is injected into is relayed undecrypted instead."
                                   (funcall (egress-proxy-connect proxy) address port)
                                   (error "could not connect to ~A:~D" address port))))
                   (if tls
-                      (pure-tls:make-tls-client-stream (egress-socket-stream socket)
-                                                       :hostname host :verify (egress-proxy-upstream-verify proxy)
-                                                       :alpn-protocols '("http/1.1"))
+                      (egress-upstream-tls-stream proxy peer host (egress-socket-stream socket))
                       (egress-socket-stream socket))))
               (or matcher (lambda (method path) (declare (ignore method path)) nil))
               (lambda (method path code rule &optional audit)

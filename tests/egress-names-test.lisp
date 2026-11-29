@@ -177,3 +177,19 @@
      7 "gr8s_egress_exempt_v4"
      :object-info (lambda (fd) (declare (ignore fd)) (egress-map-kernel-info 11 8 1 128 1))))
   (signals error (gr8s.network::egress-pinned-map-info 7 "netpol_egress_cidr")))
+
+(test a-fixed-name-is-pinned-to-its-private-address
+  ;; podster-1prn: the in-cluster API a gr8 run reaches by name is private; the node
+  ;; maps it itself, so the rebinding guard that refuses private answers lets it be.
+  (let* ((fixed (make-hash-table :test #'equal))
+         (table (progn (setf (gethash "kubernetes.gr8s.internal" fixed) "10.96.0.1")
+                       (gr8s.network::make-egress-name-table
+                        :fixed fixed
+                        :resolve (lambda (name) (declare (ignore name)) (values '("10.96.0.1") 30 0))))))
+    (multiple-value-bind (address ttl) (gr8s.network::egress-name-answer table "Kubernetes.gr8s.internal.")
+      (is (stringp address))
+      (is (plusp ttl))
+      (is (equal '("10.96.0.1") (gr8s.network::egress-name-addresses
+                                 (gethash "kubernetes.gr8s.internal" (gr8s.network::egress-name-table-by-name table))))))
+    ;; Any other name answering privately is still refused.
+    (is (equal '(nil 5) (multiple-value-list (gr8s.network::egress-name-answer table "rebind.example.com"))))))
