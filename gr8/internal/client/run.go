@@ -273,6 +273,18 @@ func Run(options Options) (int, error) {
 		go syncLogin(ctx, clientset, options.Namespace, name, logins[name], home)
 	}
 	protectedBefore := protectedPresent(cwd)
+	// A snapshot before the command starts, so --undo can put back what it changes.
+	var undo *Undo
+	var before string
+	if cwd != home && !inside(home, cwd) {
+		snapshot, cancel := context.WithTimeout(ctx, undoTimeout)
+		undo = NewUndo(cwd, home)
+		if before, err = undo.Snapshot(snapshot, "before "+filepath.Base(options.Command[0])); err != nil {
+			options.logf("no undo for this run: %v", err)
+			undo = nil
+		}
+		cancel()
+	}
 	argv := append([]string{HostRoot + launcher, sandbox.Internal, "launch", "--cwd", cwd, "--home", home},
 		launchFlags(options)...)
 	argv = append(append(argv, "--"), options.Command...)
@@ -301,6 +313,9 @@ func Run(options Options) (int, error) {
 	for _, name := range protectedMade(cwd, protectedBefore) {
 		fmt.Fprintf(os.Stderr, "gr8: %s made %s, which can run commands later, outside the sandbox: check it before you trust it\n",
 			filepath.Base(options.Command[0]), name)
+	}
+	if undo != nil {
+		reportUndo(ctx, undo, before, filepath.Base(options.Command[0]), options.logf)
 	}
 	offerToAllow(refused.Stop(), options.policyFile, options.Command[0], home, ask)
 	return status, err

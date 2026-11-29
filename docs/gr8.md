@@ -229,6 +229,36 @@ gr8: http://127.0.0.1:5173 reaches the sandbox's port 5173
 `127.0.0.1` is bound, so other machines can't reach the server. The connections go
 through the API server's `pods/portforward`, which a gr8 user's grant includes; a
 grant from before it did is renewed by `gr8 --setup`.
+## Undoing a run
+
+Before each run, gr8 snapshots the directory you started it in, and when the
+command exits it says what changed:
+
+```console
+$ gr8 claude
+...
+gr8: claude changed 3 files here; gr8 --undo puts them back
+$ gr8 --undo
+gr8:   README
+gr8:   notes.txt
+gr8:   src/new.py
+gr8: put back 3 files
+```
+
+`gr8 --undo` restores edited and deleted files and removes ones the run made;
+`gr8 --redo` puts the run's changes back. Both touch only the files that changed, so
+a build sees only those, and both need no cluster. Undo goes back to the start of
+the last run in that directory, so it also undoes any edits you made meanwhile;
+`--redo` brings them back too.
+
+The snapshots are a git repository of gr8's own in `~/.local/state/gr8/undo`,
+outside the directory and out of the sandbox's reach. They follow the directory's
+`.gitignore` files and leave out `node_modules`, `target`, `.venv`, `dist`, `build`
+and the like; files they leave out are never touched. A first snapshot of a
+repository of about a thousand files takes half a second, and later ones a few
+hundredths. `.git` itself isn't snapshotted: the sandbox keeps its hooks and config
+read-only, but its contents can still be deleted. Started in `$HOME`, gr8 takes no
+snapshot.
 
 ## CPU and memory
 

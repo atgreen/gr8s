@@ -171,6 +171,10 @@ the Kubernetes API version with a gr8s release suffix (see
 - `gr8 --publish PORT` (or `HOST:SANDBOX`) serves a dev server the command runs on
   this machine's `127.0.0.1` for the run; gr8 users' grant now includes
   `pods/portforward` (podster-rm2z).
+- `gr8 --undo` puts a directory back as it was before the last gr8 run in it, and
+  `gr8 --redo` puts the run's changes back. gr8 snapshots the directory into a git
+  repository of its own before each run, and says at the end what the run changed
+  (podster-juq8).
 - Every gr8 command reads, read-only, the language runtimes people install in home
   (`~/.local/bin`, `~/.cargo/bin`, `~/.rustup`, `~/.nvm`, `~/.pyenv`, uv's Pythons,
   `~/go/bin` and others), leaving out the credentials kept beside them and caches,
