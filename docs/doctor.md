@@ -38,6 +38,19 @@ These records describe startup configuration, not proof that a listener is runni
 Wildcard or nonlocal addresses cannot be mapped to one local IPv4 interface and
 remain explicitly unchecked.
 
+Host conflict checks look for what else on the host would fight gr8s. They check
+whether the ports `gr8s serve` listens on are free or already gr8s's: the API on
+6443, the node listener on 7443 and the kubelet on 10250, or the values `--port`,
+`--node-port` and `--kubelet-port` give the doctor. Another process on one of them
+fails the check. They fail when another Kubernetes is running (k3s, k0s, rke2,
+MicroK8s, a kubelet or kube-apiserver), since gr8s's kubelet shares
+`/var/lib/kubelet` and these ports with it. They warn about other processes on 80,
+443 and the NodePort range 30000-32767, which a gr8s Gateway, LoadBalancer or
+NodePort Service may need, and, through `bpftool` when it is installed, about other
+programs on the root cgroup, where gr8s's socket load balancer attaches. A socket's
+owner is read from `/proc`: run the doctor as root to name processes other users
+own; unprivileged, an owner it can't read is a warning, since it may be gr8s's own.
+
 A source-only runner, `scripts/gr8s-doctor`, runs the same diagnosis/checkup code
 without loading the entire gr8s server. It does not run host checks. It requires
 SBCL, kubectl and the pinned Lisp dependencies (`make deps` at the repository

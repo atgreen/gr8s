@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- `gr8s doctor host` checks what else on the host would conflict with gr8s: the
+  API, node and kubelet ports in use by another process (`--port`, `--node-port`
+  and `--kubelet-port` name the ones `gr8s serve` will use), another Kubernetes
+  running, other processes on 80, 443 or the NodePort range, and other eBPF
+  programs on the root cgroup (podster-7atl).
+
 ### Changed
 
 - A new cluster whose default Pod pool, 10.80.0.0/12, overlaps a host route, as on

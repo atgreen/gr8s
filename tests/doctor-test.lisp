@@ -367,7 +367,9 @@
               (command-line "/usr/bin/gr8s" "serve" "--raft-init")))
     (is-false (gr8s.server::doctor-serve-command-line-p (command-line "/usr/bin/gr8s" "doctor" "--fix")))
     (is-false (gr8s.server::doctor-serve-command-line-p (command-line "/usr/bin/k3s" "serve")))
-    (is-false (gr8s.server::doctor-serve-command-line-p ""))))
+    (is-false (gr8s.server::doctor-serve-command-line-p ""))
+    ;; A rewritten argv[0] isn't a namestring (podster-7atl).
+    (is-false (gr8s.server::doctor-serve-command-line-p (command-line "avahi-daemon: running [fedora.local]")))))
 
 (test doctor-judges-flushed-write-latency
   ;; Lab, 2026-11-19: 0.8 ms on the founder's SSD, 10 ms on a consumer NVMe in a
@@ -806,3 +808,72 @@
            (is (= 2 code))
            (is (search "is not a kubeconfig" (get-output-stream-string said))))
       (ignore-errors (delete-file empty)))))
+
+(test doctor-reads-listening-sockets-from-proc-net
+  (let ((text "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:192B 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4242 1 0000000000000000 100 0 0 10 0
+   1: 0100007F:1D1F 0100007F:9C40 01 00000000:00000000 00:00000000 00000000     0        0 4343 1 0000000000000000 20 4 30 10 -1
+   2: 00000000:2802 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4444 1 0000000000000000 100 0 0 10 0
+"))
+    ;; 6443 and 10242 listen; the established connection on 7455 doesn't.
+    (is (equal '((6443 . 4242) (10242 . 4444)) (gr8s.server::doctor-proc-net-listeners text)))))
+
+(test doctor-decides-port-conflicts-by-owner
+  (let* ((wanted '(("API port" . 6443) ("node port" . 7443) ("kubelet port" . 10250)))
+         (listeners '((6443 . (101 . "k3s-server")) (7443 . (202 . "gr8s")) (10250 . nil)))
+         (results (gr8s.server::doctor-port-conflicts wanted listeners 202)))
+    (is (eq :fail (first (first results))))
+    (is (search "k3s-server (pid 101)" (third (first results))))
+    (is (eq :ok (first (second results))))
+    (is (search "gr8s's" (third (second results))))
+    ;; An owner a root doctor couldn't read is still a conflict, named as unknown.
+    (is (eq :fail (first (third results))))
+    (is (search "can't name" (third (third results)))))
+  ;; Unprivileged, an unreadable owner may be gr8s's own running as root: a warning.
+  (let ((result (first (gr8s.server::doctor-port-conflicts '(("kubelet port" . 10250)) '((10250 . nil)) nil
+                                                           :root-p nil))))
+    (is (eq :warn (first result)))
+    (is (search "perhaps gr8s's own" (third result))))
+  ;; The running serve's own listener, whatever its process is called, is fine.
+  (is (eq :ok (first (first (gr8s.server::doctor-port-conflicts '(("API port" . 6443)) '((6443 . (7 . "sbcl"))) 7)))))
+  (is (eq :ok (first (first (gr8s.server::doctor-port-conflicts '(("API port" . 6443)) nil nil))))))
+
+(test doctor-warns-of-others-on-shared-ports
+  (let ((warning (first (gr8s.server::doctor-shared-port-conflicts
+                         '((443 . (5 . "traefik")) (31000 . (6 . "k3s-server")) (22 . (7 . "sshd")) (80 . (8 . "gr8s")))
+                         nil))))
+    (is (eq :warn (first warning)))
+    (is (search "443, 31000" (third warning)))
+    (is (not (search "22" (third warning)))))
+  (let ((warning (first (gr8s.server::doctor-shared-port-conflicts
+                         '((443 . (5 . "traefik")) (30080 . nil)) nil))))
+    (is (search "another process listens on 443; a process this user can't name, perhaps gr8s's own, on 30080"
+                (third warning))))
+  (is (eq :ok (first (first (gr8s.server::doctor-shared-port-conflicts '((22 . (7 . "sshd"))) nil))))))
+
+(test doctor-recognizes-another-kubernetes
+  (is (equal '((1 . "k3s-server") (2 . "kubelet") (4 . "rke2-agent"))
+             (gr8s.server::doctor-other-cluster-processes
+              '((1 . "k3s-server") (2 . "kubelet") (3 . "gr8s") (4 . "rke2-agent") (5 . "k3sfoo") (6 . "sshd"))))))
+
+(test doctor-names-foreign-cgroup-programs
+  (is (equal '(("cil_sock4_connect") 1)
+             (multiple-value-list
+              (gr8s.server::doctor-foreign-cgroup-programs
+               "[{\"id\":10,\"attach_type\":\"cgroup_inet4_connect\",\"attach_flags\":\"multi\",\"name\":\"gr8s_service_lb\"},{\"id\":11,\"attach_type\":\"cgroup_inet4_connect\",\"attach_flags\":\"multi\",\"name\":\"cil_sock4_connect\"},{\"id\":12,\"attach_type\":\"cgroup_inet4_connect\",\"attach_flags\":\"multi\",\"name\":\"cil_sock4_connect\"},{\"id\":13,\"attach_type\":\"cgroup_inet6_connect\",\"attach_flags\":\"\",\"name\":\"\"}]"))))
+  (is (equal '(nil 0) (multiple-value-list (gr8s.server::doctor-foreign-cgroup-programs "not json")))))
+
+(test doctor-host-conflicts-count-failures
+  (let ((output (make-string-output-stream)))
+    (let ((*standard-output* output))
+      (is (= 2 (gr8s.server::doctor-check-host-conflicts
+                :processes-fn (lambda () '((101 . "k3s-server") (202 . "gr8s")))
+                :listeners-fn (lambda (processes) (declare (ignore processes))
+                                '((6443 . (101 . "k3s-server")) (7443 . (202 . "gr8s"))))
+                :serve-pid-fn (lambda () 202)
+                :runner (lambda (argv) (declare (ignore argv)) (values "" nil))))))
+    (let ((text (get-output-stream-string output)))
+      (is (search "[FAIL] API port: port 6443 is in use by k3s-server (pid 101)" text))
+      (is (search "[FAIL] other Kubernetes: k3s-server running" text))
+      (is (search "[ ok ] node port: port 7443 is gr8s's" text))
+      (is (search "[ ok ] kubelet port: port 10250 is free" text)))))
