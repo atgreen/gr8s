@@ -16,6 +16,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Security
 
+- A `gr8` command can no longer plant code that runs later on the host: in its
+  writable directories, git's hooks and config, `.husky`, `.vscode`, `.idea`,
+  `.envrc`, `.mcp.json` and `.claude/settings.json` are read-only, and `.git` and
+  `.claude` can't be moved aside. One the command creates is named at the end of
+  the run (podster-si8g).
 - Containerd's state directory, which holds each container's OCI bundle and so any
   Secret given as an env var, is now a tmpfs (podster-j9gd), as stock containerd's
   `/run/containerd` is, rather than on the node's disk. A node upgraded with Pods

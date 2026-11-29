@@ -2,6 +2,7 @@ package client
 
 import (
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -306,5 +307,19 @@ func TestToolchainsLeaveCredentialsOut(t *testing.T) {
 	if !reflect.DeepEqual(grant.Directories, []string{"/home/u/.claude", "/home/u/.cache/claude",
 		"/home/u/.cache/claude-cli-nodejs", "/home/u/.local/state/claude"}) {
 		t.Errorf("claude's directories: %v", grant.Directories)
+	}
+}
+
+func TestProtectedMadeNamesOnlyNewOnes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".envrc"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := protectedPresent(dir)
+	if err := os.WriteFile(filepath.Join(dir, ".mcp.json"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := protectedMade(dir, before); !reflect.DeepEqual(got, []string{".mcp.json"}) {
+		t.Errorf("made %v", got)
 	}
 }

@@ -266,6 +266,7 @@ func Run(options Options) (int, error) {
 		options.PlaceholderFiles = append(options.PlaceholderFiles, logins[name].PlaceholderArg(home))
 		go syncLogin(ctx, clientset, options.Namespace, name, logins[name], home)
 	}
+	protectedBefore := protectedPresent(cwd)
 	argv := append([]string{HostRoot + launcher, sandbox.Internal, "launch", "--cwd", cwd, "--home", home},
 		launchFlags(options)...)
 	argv = append(append(argv, "--"), options.Command...)
@@ -290,6 +291,10 @@ func Run(options Options) (int, error) {
 		ask = TerminalAsk(gate.After(), os.Stderr)
 	case term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())):
 		ask = TerminalAsk(os.Stdin, os.Stderr)
+	}
+	for _, name := range protectedMade(cwd, protectedBefore) {
+		fmt.Fprintf(os.Stderr, "gr8: %s made %s, which can run commands later, outside the sandbox: check it before you trust it\n",
+			filepath.Base(options.Command[0]), name)
 	}
 	offerToAllow(refused.Stop(), options.policyFile, options.Command[0], home, ask)
 	return status, err
