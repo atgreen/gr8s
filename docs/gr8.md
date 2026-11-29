@@ -46,6 +46,8 @@ On a machine with the package installed, run gr8:
 
 ```console
 $ gr8 claude
+gr8: making this machine a gr8s node: sudo systemctl enable --now gr8s-server
+[sudo] password for you:
 gr8: waiting for this machine's node to be Ready
 gr8: ready; your kubeconfig is /home/you/.config/gr8/kubeconfig
 ```
@@ -64,8 +66,17 @@ send, and for you it:
 - answers with your kubeconfig, a client certificate for `gr8:YOU` with `gr8-YOU`
   as its namespace, which gr8 saves to `~/.config/gr8/kubeconfig`.
 
-That needs no sudo. Only when `gr8s-server` isn't running yet does gr8 ask first,
-on a terminal, and then run `sudo systemctl enable --now gr8s-server`.
+That needs no sudo. When `gr8s-server` isn't running yet, gr8 makes this machine a
+node, without asking: installing gr8 asked for that. It runs
+`sudo systemctl enable --now gr8s-server` (with `sudo -n` when there's no terminal to
+type a password at), unless the machine is a node already. It reads that, without
+privilege, before changing anything:
+
+- `gr8s-server` starting: gr8 waits for it.
+- `gr8s-agent` enabled or running, so the machine is a node of another cluster:
+  gr8 stops and says to get a kubeconfig from that cluster's administrator.
+- Another Kubernetes API on port 6443 (k3s, kind, a kubelet): gr8 starts no cluster
+  beside it, and says to pass that cluster's kubeconfig.
 `gr8 --setup` does all of this without asking, and then runs the command if you
 name one; running it again renews the grant and the file.
 

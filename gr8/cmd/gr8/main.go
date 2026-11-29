@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 
-	"golang.org/x/term"
 
 	"github.com/atgreen/gr8s/gr8/internal/client"
 	"github.com/atgreen/gr8s/gr8/internal/sandbox"
@@ -82,16 +81,11 @@ func run() int {
 	flags.Var(&allow, "allow", "also allow reaching `HOSTNAME` (repeatable; *.example.com for subdomains)")
 	flags.Var(&env, "env", "also pass environment variable `NAME` (repeatable)")
 	_ = flags.Parse(os.Args[1:])
-	// With no kubeconfig at all, offer to set this machine up rather than fail.
+	// With no kubeconfig at all, set this machine up rather than fail: installing gr8
+	// asked for it. Setup makes it a node only when it isn't one already.
 	home, _ := os.UserHomeDir()
-	// When gr8s-server already runs, setup takes nothing but asking it, so gr8 just
-	// does it; otherwise it starts the server with sudo, so gr8 asks first.
 	if !setup && client.NeedsSetup(options.Kubeconfig, os.Getenv, home) {
-		if client.ServerRunning(client.UserSocket(os.Getenv)) {
-			setup = true
-		} else if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) {
-			setup = client.TerminalAsk(os.Stdin, os.Stderr)("No cluster is set up for gr8. Make this machine a gr8s node? (uses sudo)")
-		}
+		setup = true
 	}
 	if setup {
 		if err := client.Setup(home); err != nil {
