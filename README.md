@@ -14,6 +14,15 @@ standard Kubernetes manifests. The same file scales out: run it as
 control-plane members for a [highly available](docs/high-availability.md),
 Raft-replicated control plane.
 
+> [!TIP]
+> **Run AI agents on your machine. Keep control of what they can do.**
+> [gr8](https://github.com/atgreen/gr8) is a sandbox for coding agents built on gr8s. `gr8 claude` runs
+> Claude Code natively in your project, with your terminal, tools and desktop,
+> while the gr8s node on the same machine decides what it may write, which hosts
+> it may reach, and keeps your real credentials out of its hands. No VM, no
+> images to build. [Install gr8](https://github.com/atgreen/gr8/releases/latest), or read
+> [how it works](#gr8--a-sandbox-for-ai-agents-built-on-gr8s).
+
 > [!WARNING]
 > **This is an experiment.** gr8s is for people interested in exploring and
 > developing a new Kubernetes-compatible implementation. It does not promise compatibility,
@@ -33,12 +42,6 @@ See the [results and evidence](docs/CONFORMANCE.md), and the
 becomes a Kubernetes node: Pods run inside it, in Linux compiled to WebAssembly,
 with their own cluster IPs, reachable through Services and the cluster's Gateway.
 Nothing to install on the visitor's machine. See [Browser nodes](#browser-nodes--a-tab-is-a-worker-node).
-
-**An AI coding agent in a sandbox, in two commands.** Install the package and run
-`gr8 claude` in your project: Claude Code runs as if you had started it, but on
-the machine's own gr8s node, where it writes only that project, reaches only the
-hosts you allow, and holds stand-ins instead of your credentials. See
-[gr8](#gr8--run-anything-in-a-sandbox).
 
 Start with the [documentation guide](docs/index.md). If you already know Kubernetes,
 the [component map](docs/kubernetes-users.md) explains where familiar components live.
@@ -189,7 +192,7 @@ For multi-member operation, recovery, automatic checkpoints and heap sizing, see
   control-plane or agent process; see
   [debugging a running cluster](docs/building-and-testing.md#debugging-a-running-cluster).
   `gr8s skill` prints built-in operator and AI agent guidance that works offline.
-- **A sandbox for AI agents and desktop apps.** [`gr8`](#gr8--run-anything-in-a-sandbox)
+- **A sandbox for AI agents and desktop apps.** [`gr8`](#gr8--a-sandbox-for-ai-agents-built-on-gr8s)
   runs a command, `claude` or `firefox`, as if you had, but confined: it reaches only
   the hosts a policy names, sees every request audited, and never holds a real
   credential.
@@ -244,68 +247,39 @@ See [deploy/](deploy/) for the chart and conformance harness, and the
 [foreign-cluster networking design](docs/design-foreign-cluster-networking.md)
 for how it works.
 
-## gr8 — run anything in a sandbox
+## gr8 — a sandbox for AI agents, built on gr8s
 
-`gr8 COMMAND` runs a command on your machine as if you had typed it, with your
-terminal, your files and your desktop, but inside a sandboxed Pod on the local
-gr8s node, where the node, not the command, decides what it can do.
+**[gr8](https://github.com/atgreen/gr8) runs AI coding agents on your machine, under limits they can't change.**
+`gr8 claude` starts Claude Code in your project as if you had typed `claude`, with
+your terminal, your tools, your source and your desktop. Each run is a Pod on this
+machine's gr8s node, and the node, not the agent, decides what it can do:
 
-### Get started
+- **Files:** it writes only the project, with a private home directory; git hooks
+  and other files that would run code later are read-only to it.
+- **Network:** default deny, enforced in the kernel by gr8s's eBPF dataplane. Only
+  the hostnames a policy allows resolve, and a rule can limit a host to the
+  programs that may reach it.
+- **Credentials:** the agent holds stand-ins; the egress proxy puts the real token
+  into requests to the host it belongs to, and nowhere else.
+- **Everything seen:** each lookup, connection and HTTP request is a flow event,
+  live on the gr8s dashboard or shipped over OpenTelemetry.
 
-gr8 lives in its own repository, [atgreen/gr8](https://github.com/atgreen/gr8).
-Install its RPM or DEB from the [gr8 releases](https://github.com/atgreen/gr8/releases)
-with the gr8s package it depends on, then run gr8 in a project:
+<p align="center">
+  <img src="https://raw.githubusercontent.com/atgreen/gr8/main/docs/dashboard.png" width="100%" alt="The gr8s dashboard's Network view for a gr8 sandbox: allowed connections to example.com, registry.npmjs.org and api.github.com, and a refused lookup of pastebin.com selected, with the explanation that no ClusterNetworkPolicy allows that name for this Pod, so nothing was sent; below, the flow table lists each lookup, connection and request and the program that made it.">
+</p>
+
+Policies are ordinary Kubernetes objects, ClusterNetworkPolicies, Secrets and
+SandboxProfiles, so review, audit and administer them with the tools you already
+use. gr8 installs and starts gr8s for you; you never need to touch it.
 
 ```console
-$ sudo dnf install ./gr8-*.rpm ./gr8s-*.rpm   # or: sudo apt install ./gr8_*.deb ./gr8s_*.deb
+$ sudo dnf install ./gr8*.rpm      # from the gr8 release, which carries gr8s too
 $ cd ~/my-project
 $ gr8 claude
-gr8: making this machine a gr8s node: sudo systemctl enable --now gr8s-server
-[sudo] password for you:
-gr8: waiting for this machine's node to be Ready
-gr8: ready; your kubeconfig is /home/you/.config/gr8/kubeconfig
 ```
 
-That's all the setup: the first run makes the machine a gr8s node (once, with
-sudo), and gives you a namespace and credential of your own. Nothing else needs
-installing: no kubectl, Docker or container runtime. Claude Code's sign-in hosts
-are allowed from the start, and gr8 asks about any other host as the agent reaches
-for it: allow it once, always, or never. Any command works the same way:
-
-```console
-$ gr8 --allow '*.github.com' claude      # also allow GitHub for this run
-$ gr8 --publish 5173 npm run dev         # its dev server on your 127.0.0.1:5173
-$ gr8 --hide .env claude                 # it sees .env empty
-$ gr8 --history                          # what each run reached and was refused
-```
-
-### What the sandbox does
-
-- **Files.** It reads the system and writes only the directory you started it
-  in, under Landlock, with a private `$HOME` holding just what it is granted,
-  and the language toolchains you installed there, read-only. Files that would run
-  code later on your machine, such as git hooks, `.git/config`, `.vscode` and
-  `.envrc`, are read-only to it.
-- **Network by name.** Its DNS answers only the hostnames a policy allows, and
-  every connection goes through the node's egress proxy, which admits it by the
-  name it asked for. Everything else is denied: addresses, IPv6, the LAN, the
-  API server. A rule can narrow a host to the programs that may reach it, so
-  `gh` may reach api.github.com and `curl` may not.
-- **Every request seen.** The proxy terminates its TLS with a certificate from
-  the cluster's egress CA, which the sandbox trusts, and records each DNS answer,
-  connection and request in the flow stream, so the dashboard's Network view
-  shows what an agent asked for and what it was refused.
-- **No real credentials.** The command holds stand-ins. The proxy writes the real
-  API key or bearer token into requests to the host it belongs to, refuses with
-  an explanation a stand-in sent anywhere else, and handles OAuth refreshes
-  itself. `gr8 --login NAME` moves a tool's OAuth login, Claude Code's or any
-  you describe, into the cluster.
-- **A desktop.** It gets your Wayland display, audio and GPU (never X11 or the
-  D-Bus session bus), and a share of CPU and memory with a ceiling.
-
-Policy is ordinary Kubernetes: ClusterNetworkPolicy for hostnames,
-SecurityProfile for credentials and a SandboxProfile for each command, with
-Enforce and Audit modes. See [gr8's documentation](https://github.com/atgreen/gr8/blob/main/docs/gr8.md).
+gr8 has [its own repository](https://github.com/atgreen/gr8), with the
+[documentation](https://github.com/atgreen/gr8/blob/main/docs/gr8.md) and [releases](https://github.com/atgreen/gr8/releases/latest).
 
 ## Browser nodes — a tab is a worker node
 
