@@ -323,7 +323,11 @@ cluster's, or debris when STATE-DIRECTORY was wiped."
   "True when COMMAND-LINE, a /proc cmdline with NUL-separated arguments, is a
 running `gr8s serve`."
   (let ((arguments (uiop:split-string command-line :separator (list (code-char 0)))))
-    (and (equal "gr8s" (file-namestring (or (first arguments) "")))
+    ;; The program's name after its last /, as text: a process may rewrite its
+    ;; arguments into anything, as avahi-daemon's "running [host]", which isn't a
+    ;; namestring FILE-NAMESTRING can parse.
+    (and (let ((program (or (first arguments) "")))
+           (equal "gr8s" (subseq program (1+ (or (position #\/ program :from-end t) -1)))))
          (equal "serve" (second arguments)))))
 
 (defun doctor-running-serve-pid ()
@@ -650,10 +654,186 @@ zone dropped inbound 7000 without a trace (podster-rnh). Returns the FAIL count.
                    (doctor-check-address-port-admission api-host (list api-port)
                                                         :runner runner)))))))))
 
+;;; Host conflicts (podster-7atl): what else on this host would fight gr8s for its
+;;; ports, its kubelet's place or its eBPF hooks. A port gr8s itself holds is fine;
+;;; one held by anything else stops `gr8s serve' binding it.
+
+(defun doctor-proc-net-listeners (text)
+  "The listening TCP sockets in TEXT, the contents of /proc/net/tcp or tcp6, as a
+list of (port . inode)."
+  (loop for line in (rest (uiop:split-string text :separator '(#\Newline)))
+        for fields = (remove "" (uiop:split-string line :separator '(#\Space #\Tab)) :test #'string=)
+        for local = (second fields)
+        for colon = (and local (position #\: local :from-end t))
+        when (and colon (< 9 (length fields)) (string-equal "0A" (fourth fields)))
+          collect (cons (parse-integer local :start (1+ colon) :radix 16)
+                        (parse-integer (nth 9 fields)))))
+
+(defun doctor-port-owned-by-gr8s-p (owner serve-pid)
+  "True when OWNER, a (pid . command) or NIL, is gr8s: the running serve, or a gr8s
+process."
+  (and owner (or (eql (car owner) serve-pid) (equal "gr8s" (cdr owner)))))
+
+(defun doctor-port-conflicts (wanted listeners serve-pid &key (root-p t))
+  "Decide each of WANTED, a list of (label . port) gr8s serve listens on, against
+LISTENERS, a list of (port . owner) where owner is (pid . command) or NIL when it
+couldn't be named. An owner a root doctor couldn't name is a conflict; one an
+unprivileged doctor couldn't, which may be gr8s's own running as root, is a warning.
+Return a list of (status label detail hint)."
+  (loop for (label . port) in wanted
+        for owners = (loop for (listening . owner) in listeners
+                           when (eql listening port) collect owner)
+        for others = (remove-if (lambda (owner) (doctor-port-owned-by-gr8s-p owner serve-pid)) owners)
+        collect (cond
+                  ((null owners) (list :ok label (format nil "port ~D is free" port) nil))
+                  ((null others) (list :ok label (format nil "port ~D is gr8s's" port) nil))
+                  ((and (some #'null others) (every #'null others) (not root-p))
+                   (list :warn label (format nil "port ~D is in use by a process this user can't name, perhaps gr8s's own" port)
+                         "run gr8s doctor as root to see which"))
+                  ((every #'null others)
+                   (list :fail label (format nil "port ~D is in use by a process doctor can't name" port)
+                         "stop it, or give gr8s serve another port for this listener"))
+                  (t
+                   (let ((owner (find-if-not #'null others)))
+                     (list :fail label (format nil "port ~D is in use by ~A (pid ~D)" port (cdr owner) (car owner))
+                           "stop it, or give gr8s serve another port for this listener"))))))
+
+(defparameter +doctor-shared-ports+ '(80 443)
+  "Host ports a gr8s Gateway or LoadBalancer Service may take.")
+
+(defparameter +doctor-node-port-range+ '(30000 . 32767)
+  "The NodePort range gr8s hands Services ports from.")
+
+(defun doctor-shared-port-conflicts (listeners serve-pid)
+  "Warnings for LISTENERS, a list of (port . owner), not gr8s's, on a port a gr8s
+Gateway, LoadBalancer or NodePort Service may want: those held by a named process,
+and apart from them those whose owner couldn't be named, which may be gr8s's own.
+Return a list of (status label detail hint)."
+  (flet ((ports (test)
+           (sort (remove-duplicates
+                  (loop for (port . owner) in listeners
+                        when (and (or (member port +doctor-shared-ports+)
+                                      (<= (car +doctor-node-port-range+) port (cdr +doctor-node-port-range+)))
+                                  (not (doctor-port-owned-by-gr8s-p owner serve-pid))
+                                  (funcall test owner))
+                          collect port))
+                 #'<)))
+    (let ((named (ports #'identity))
+          (unnamed (ports #'null)))
+      (if (or named unnamed)
+          (list (list :warn "shared ports"
+                      (format nil "~@[another process listens on ~{~D~^, ~}~]~:[~;; ~]~@[a process this user can't name, perhaps gr8s's own, on ~{~D~^, ~}~]"
+                              named (and named unnamed) unnamed)
+                      "a gr8s Gateway, LoadBalancer or NodePort Service on a port another process holds fails to bind; free it or choose another"))
+        (list (list :ok "shared ports"
+                    (format nil "nothing else holds 80, 443 or ~D-~D"
+                            (car +doctor-node-port-range+) (cdr +doctor-node-port-range+))
+                    nil))))))
+
+(defparameter +doctor-other-cluster-commands+
+  '("k3s" "k0s" "rke2" "microk8s" "kubelite" "kubelet" "kube-apiserver")
+  "Process names, or their prefixes, of another Kubernetes on the host.")
+
+(defun doctor-other-cluster-processes (processes)
+  "The (pid . command) of PROCESSES that are another Kubernetes: one of
++DOCTOR-OTHER-CLUSTER-COMMANDS+, or a name beginning with one and a -."
+  (remove-if-not (lambda (process)
+                   (let ((command (cdr process)))
+                     (some (lambda (name)
+                             (or (equal command name)
+                                 (uiop:string-prefix-p (concatenate 'string name "-") command)))
+                           +doctor-other-cluster-commands+)))
+                 processes))
+
+(defun doctor-foreign-cgroup-programs (json)
+  "The eBPF programs on the root cgroup, in JSON from `bpftool -j cgroup show
+/sys/fs/cgroup', that aren't gr8s's: the sorted names of named ones, and as a second
+value how many have no name. gr8s's own load unnamed, as other CNIs' don't, so an
+unnamed one is gr8s's when gr8s is running."
+  (let ((programs (ignore-errors (com.inuoe.jzon:parse json)))
+        (named nil) (unnamed 0))
+    (loop for program across (if (vectorp programs) programs #())
+          for name = (and (hash-table-p program) (gethash "name" program))
+          do (cond ((not (stringp name)))
+                   ((zerop (length name)) (incf unnamed))
+                   ((not (uiop:string-prefix-p "gr8s" name)) (pushnew name named :test #'string=))))
+    (values (sort named #'string<) unnamed)))
+
+(defun doctor-host-processes ()
+  "Every process on this host, as a list of (pid . command)."
+  (loop for entry in (directory #P"/proc/*/")
+        for pid = (ignore-errors (parse-integer (car (last (pathname-directory entry)))))
+        for command = (and pid (ignore-errors (string-trim '(#\Newline)
+                                                           (uiop:read-file-string (merge-pathnames "comm" entry)))))
+        when command collect (cons pid command)))
+
+(defun doctor-host-listeners (processes)
+  "The listening TCP sockets on this host as a list of (port . owner), each owner the
+(pid . command) of PROCESSES holding it, or NIL when its owner can't be read."
+  (let ((owners (make-hash-table)))
+    (loop for (pid . command) in processes
+          do (dolist (fd (ignore-errors (directory (format nil "/proc/~D/fd/*" pid) :resolve-symlinks nil)))
+               (let ((target (ignore-errors (sb-posix:readlink (namestring fd)))))
+                 (when (and target (uiop:string-prefix-p "socket:[" target))
+                   (let ((inode (ignore-errors (parse-integer target :start 8 :end (1- (length target))))))
+                     (when inode (setf (gethash inode owners) (cons pid command))))))))
+    (loop for file in '("/proc/net/tcp" "/proc/net/tcp6")
+          append (loop for (port . inode) in (doctor-proc-net-listeners
+                                              (or (ignore-errors (uiop:read-file-string file)) ""))
+                       collect (cons port (gethash inode owners))))))
+
+(defun doctor-check-host-conflicts (&key (api-port 6443) (node-port 7443) (kubelet-port 10250)
+                                         (processes-fn #'doctor-host-processes)
+                                         (listeners-fn #'doctor-host-listeners)
+                                         (serve-pid-fn #'doctor-running-serve-pid)
+                                         (runner #'doctor-run))
+  "Report what else on this host would conflict with gr8s: its listen ports in use,
+another Kubernetes running, other processes on the ports its Services may take, and
+other eBPF programs on the root cgroup, where its socket load balancer attaches.
+Returns the FAIL count (podster-7atl)."
+  (let ((fails 0)
+        (processes (funcall processes-fn))
+        (serve-pid (funcall serve-pid-fn)))
+    (flet ((note (status label detail hint)
+             (when (eq (doctor-report status label detail hint) :fail) (incf fails))))
+      (handler-case
+          (let ((listeners (funcall listeners-fn processes)))
+            (loop for (status label detail hint)
+                    in (doctor-port-conflicts
+                        (remove nil (list (cons "API port" api-port)
+                                          (cons "node port" node-port)
+                                          (and (plusp kubelet-port) (cons "kubelet port" kubelet-port))))
+                        listeners serve-pid :root-p (zerop (sb-posix:geteuid)))
+                  do (note status label detail hint))
+            (loop for (status label detail hint) in (doctor-shared-port-conflicts listeners serve-pid)
+                  do (note status label detail hint)))
+        (error (c) (note :warn "listen ports" (format nil "could not check: ~A" c) nil)))
+      (let ((others (doctor-other-cluster-processes processes)))
+        (if others
+            (note :fail "other Kubernetes"
+                  (format nil "~{~A~^, ~} running (pid ~{~D~^, ~})"
+                          (remove-duplicates (mapcar #'cdr others) :test #'string=) (mapcar #'car others))
+                  "gr8s's kubelet shares /var/lib/kubelet and the API and kubelet ports with it; stop it (for example, 'sudo systemctl stop k3s') or run gr8s on another machine")
+            (note :ok "other Kubernetes" "none running" nil)))
+      (multiple-value-bind (out code) (funcall runner '("bpftool" "-j" "cgroup" "show" "/sys/fs/cgroup"))
+        (cond
+          ((not (eql code 0))
+           (note :ok "cgroup eBPF" "bpftool unavailable; other programs on the root cgroup not checked" nil))
+          (t
+           (multiple-value-bind (named unnamed) (doctor-foreign-cgroup-programs out)
+             (let ((unnamed (if (find "gr8s" processes :key #'cdr :test #'equal) 0 unnamed)))
+               (if (or named (plusp unnamed))
+                   (note :warn "cgroup eBPF"
+                         (format nil "other programs on the root cgroup: ~{~A~^, ~}~:[~;, and ~D unnamed~]"
+                                 named (plusp unnamed) unnamed)
+                         "another CNI or service mesh hooking the same sockets can rewrite the connections gr8s load-balances")
+                   (note :ok "cgroup eBPF" "no other programs on the root cgroup" nil))))))))
+    fails))
+
 (defun run-doctor (&key (cluster-pod-cidr +default-cluster-pod-cidr+)
                         (state-directory (namestring (default-state-directory)))
                         (firewall #'doctor-firewall-state)
-                        fix)
+                        fix (api-port 6443) (node-port 7443) (kubelet-port 10250))
   "Run every environment check and return the number of FAILs."
   (let ((fails 0))
     (flet ((note (status label &optional detail hint)
@@ -661,6 +841,10 @@ zone dropped inbound 7000 without a trace (podster-rnh). Returns the FAIL count.
       (format t "~&gr8s doctor — host environment checks~%~%")
 
       (incf fails (doctor-check-kubelet-endpoints))
+
+      ;; Ports, another Kubernetes and the root cgroup's eBPF (podster-7atl).
+      (incf fails (doctor-check-host-conflicts :api-port api-port :node-port node-port
+                                               :kubelet-port kubelet-port))
 
       ;; Store directory ownership: gr8s refuses a state dir it does not own or
       ;; that others can write (check-store-generation-directory -> "Unsafe store

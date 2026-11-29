@@ -1297,6 +1297,15 @@ bare positional state directory for backward compatibility.  A missing
                       arguments (cddr arguments)))
                ((string= option "--fix")
                 (setf (getf options :fix) t arguments (rest arguments)))
+               ;; The ports gr8s serve is, or will be, given, for the host-conflict
+               ;; check (podster-7atl).
+               ((member option '("--port" "--node-port" "--kubelet-port") :test #'string=)
+                (let ((value (option-value arguments option)))
+                  (setf (getf options (cond ((string= option "--port") :api-port)
+                                            ((string= option "--node-port") :node-port)
+                                            (t :kubelet-port)))
+                        (if (and (string= option "--kubelet-port") (equal value "0")) 0 (parse-port value))
+                        arguments (cddr arguments))))
                ((and (not positional-seen)
                      (plusp (length option))
                      (char/= (char option 0) #\-))
@@ -4629,6 +4638,9 @@ No HA API may start from member-local certificate state before this converges."
        (page "Check the local host environment" "[OPTIONS]"
              :options '(("--state-directory DIR" "Node state directory")
                         ("--cluster-pod-cidr CIDR" "Pod network range")
+                        ("--port PORT" "API port gr8s serve listens on (default 6443)")
+                        ("--node-port PORT" "Node port gr8s serve listens on (default 7443)")
+                        ("--kubelet-port PORT" "Kubelet port (default 10250; 0 when turned off)")
                         ("--fix" "Repair supported local host problems"))))
       ((equal path '("skill"))
        (simple "Print offline Markdown guidance for operators and AI agents" ""))
@@ -5093,7 +5105,9 @@ the outer node's 169.254.1.1, so it takes 169.254.2.1 (podster-5oix)."
                                   (when (getf options :cluster-pod-cidr)
                                     (list :cluster-pod-cidr (getf options :cluster-pod-cidr)))
                                   (when (getf options :fix)
-                                    (list :fix t)))))
+                                    (list :fix t))
+                                  (loop for key in '(:api-port :node-port :kubelet-port)
+                                        when (getf options key) append (list key (getf options key))))))
                    1 0))
               (:serve (run-serve-command options))
               (:agent
