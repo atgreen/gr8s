@@ -53,11 +53,18 @@ func buildView(hostRoot string, config Config) (*view, error) {
 			unix.Close(bind.fd)
 		}
 	}()
+	var caches []heldBind
 	if config.PrivateHome() {
 		if result.saved, err = holdSavedFiles(hostRoot, config); err != nil {
 			result.close()
 			return nil, err
 		}
+		caches = holdCaches(hostRoot, config.Home)
+		defer func() {
+			for _, cache := range caches {
+				unix.Close(cache.fd)
+			}
+		}()
 	}
 
 	for _, path := range []string{"/proc", "/dev", "/sys"} {
@@ -82,6 +89,11 @@ func buildView(hostRoot string, config Config) (*view, error) {
 		source := fmt.Sprintf("/proc/self/fd/%d", bind.fd)
 		if err := bindOver(source, filepath.Join(hostRoot, bind.path), bind.readOnly); err != nil {
 			return nil, err
+		}
+	}
+	for index, cache := range caches {
+		if err := overlayCache(hostRoot, index, cache); err != nil {
+			fmt.Fprintf(os.Stderr, "gr8: %s starts empty: %v\n", cache.path, err)
 		}
 	}
 	// The runtime directory the sockets were bound into is the caller's alone, as
@@ -160,6 +172,52 @@ func hide(hostRoot, target string) error {
 		}
 	}
 	return bindOver(empty, target, true)
+}
+
+// homeCacheOverlays are the caches in a private home that start from the host's:
+// an overlay with the host's cache below, read-only, and a tmpfs above, so a build
+// reuses what was downloaded before without writing the host's (podster-xikv).
+// What the command adds goes with it.
+var homeCacheOverlays = []string{
+	".npm", ".cargo/registry", ".cargo/git", "go/pkg/mod", ".cache/go-build", ".cache/pip",
+	".cache/uv", ".local/share/pnpm/store", ".m2/repository", ".gradle/caches", ".cache/yarn",
+}
+
+// holdCaches opens each of home's caches the host has, before the private home
+// covers them.
+func holdCaches(hostRoot, home string) []heldBind {
+	var held []heldBind
+	for _, name := range homeCacheOverlays {
+		path := filepath.Join(home, name)
+		if !isDir(filepath.Join(hostRoot, path)) {
+			continue
+		}
+		// A real open, not O_PATH: overlayfs won't take a lower layer through an
+		// O_PATH descriptor's /proc/self/fd link.
+		fd, err := unix.Open(filepath.Join(hostRoot, path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err == nil {
+			held = append(held, heldBind{path, fd, true})
+		}
+	}
+	return held
+}
+
+// overlayCache mounts cache over its place in the private home: the host's below,
+// a directory in the sandbox's /run above.
+func overlayCache(hostRoot string, index int, cache heldBind) error {
+	target := filepath.Join(hostRoot, cache.path)
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return err
+	}
+	layer := filepath.Join(hostRoot, trustDirectory, "caches", fmt.Sprint(index))
+	upper, work := filepath.Join(layer, "upper"), filepath.Join(layer, "work")
+	for _, directory := range []string{upper, work} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return err
+		}
+	}
+	options := fmt.Sprintf("lowerdir=/proc/self/fd/%d,upperdir=%s,workdir=%s,userxattr", cache.fd, upper, work)
+	return unix.Mount("overlay", target, "overlay", unix.MS_NOSUID|unix.MS_NODEV, options)
 }
 
 type heldBind struct {
