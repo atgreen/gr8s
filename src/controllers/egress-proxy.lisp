@@ -88,12 +88,15 @@ a bracketed IPv6 literal (podster-g4nm.16)."
 
 (defun %egress-read-http-head (socket first)
   "Read from SOCKET, after the already-read octet FIRST, through the end of the request
-head (a blank line) or the limit. Returns the octets read."
+head (a blank line) or the limit, or until what was read can't begin a request: a
+client that speaks first but not HTTP, as SSH's does, sends a line and waits for the
+server's (podster-wv1w.38). Returns the octets read."
   (let ((head (make-array 1 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 1
                             :initial-element first))
         (buffer (make-array 1024 :element-type '(unsigned-byte 8))))
     (loop
       (when (or (>= (length head) +egress-proxy-head-limit+)
+                (not (egress-http-method-prefix-p head))
                 (search #(13 10 13 10) head) (search #(10 10) head))
         (return))
       (multiple-value-bind (b n) (sb-bsd-sockets:socket-receive socket buffer nil)
@@ -253,8 +256,14 @@ an address, a sandbox's deny-all rule, which matches addresses, doesn't apply, s
 an Accept rule naming HOST counts, never the default."
   (multiple-value-bind (allowed rule) (funcall (egress-proxy-decide proxy) peer host nil port)
     (when (and allowed rule) (return-from egress-await-approval (values t rule)))
+    ;; The user is asked through the PENDING flow: one that can't be published asks no
+    ;; one, so the connection is refused now, not held for an answer (podster-wv1w.40).
     (when (egress-proxy-pending proxy)
-      (ignore-errors (funcall (egress-proxy-pending proxy) peer host port)))
+      (handler-case (funcall (egress-proxy-pending proxy) peer host port)
+        (error (condition)
+          (format *error-output* "gr8s egress proxy couldn't ask about ~A for ~A, so refuses it: ~A~%"
+                  host peer condition)
+          (return-from egress-await-approval (values nil rule)))))
     (loop with deadline = (+ (get-internal-real-time)
                              (* (egress-proxy-ask-seconds proxy) internal-time-units-per-second))
           until (or (egress-proxy-stop proxy) (> (get-internal-real-time) deadline)
@@ -317,7 +326,9 @@ and only then looked up."
                        (let* ((tls (egress-tls-prefix-p prefix))
                               (matcher (funcall inject peer host (if tls "https" "http"))))
                          (cond ((and tls named (string/= named host)) (report nil))
-                               ((or matcher (and inspection (or tls (egress-http-request-p prefix))))
+                               ;; Only TLS or HTTP is relayed; anything else (SSH on
+                               ;; port 22) is spliced (podster-wv1w.38).
+                               ((and (or matcher inspection) (or tls (egress-http-request-p prefix)))
                                 (relay prefix tls matcher))
                                ((setf upstream (funcall (egress-proxy-connect proxy) address port))
                                 (report t)
@@ -384,6 +395,15 @@ to reach the host (ADDRESS:PORT), and relay between them until either ends."
 (defun egress-tls-prefix-p (prefix)
   "True when PREFIX, a client's first bytes, begins a TLS record."
   (and prefix (plusp (length prefix)) (= (aref prefix 0) 22)))
+
+(defun egress-http-method-prefix-p (head)
+  "True while HEAD, a client's first octets, may yet begin an HTTP/1.x request line:
+an uppercase method, then a space."
+  (let ((space (position 32 head :end (min (length head) 16))))
+    (flet ((method-p (end) (every (lambda (byte) (<= 65 byte 90)) (subseq head 0 end))))
+      (if space
+          (and (plusp space) (method-p space))
+          (and (< (length head) 16) (method-p (length head)))))))
 
 (defun egress-http-request-p (prefix)
   "True when PREFIX, a client's first bytes, begins an HTTP/1.x request line."
@@ -524,6 +544,18 @@ and the proxy holds while its user decides (podster-3zu0)."
                "podAddress" peer "peerAddress" "" "peerPort" port "peerName" host
                "l7" (core-object "type" "egress" "host" host)))
 
+(defun egress-publish-pending (peer host port)
+  "Publish the PENDING flow for the Pod at PEER's held connection to HOST on PORT, which
+is how its gr8 asks the user. Signals an error when it can't: no flow sink, or no Pod
+at PEER for the flow to name, so gr8 would never see it (podster-wv1w.40)."
+  (let ((sink *gateway-flow-sink*)
+        (flow (egress-pending-flow-object peer host port)))
+    (unless sink
+      (error "no flow events to ask through"))
+    (funcall sink flow)
+    (unless (gethash "pod" flow)
+      (error "no Pod at ~A for the question to reach" peer))))
+
 (defun egress-request-flow-object (peer host address port method path code rule &optional audit)
   "The flow event for one request the proxy relayed from the Pod at PEER to HOST, naming
 the SecurityProfile rule that injected a credential into it -- never the credential --
@@ -578,9 +610,7 @@ answers itself: the name a gr8 run reaches the API server by (podster-1prn). Ret
                 :binaries binaries :upstream-trust upstream-trust
                 :mint mint :client-certificate client-certificate :ssh ssh :names names
                 :ask ask :refused refused
-                :pending (lambda (peer host port)
-                           (let ((sink *gateway-flow-sink*))
-                             (when sink (funcall sink (egress-pending-flow-object peer host port)))))
+                :pending #'egress-publish-pending
                 :request-report (lambda (peer host resolved port method path code rule &optional audit)
                                   (let ((sink *gateway-flow-sink*))
                                     (when sink
