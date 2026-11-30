@@ -369,7 +369,7 @@ read the response. Returns (values status body)."
               (babel:octets-to-string body :encoding :latin-1)))))
 
 (defmacro with-injecting-proxy ((port &key matcher mint (upstream-port '(error "upstream")) names dialed
-                                         inspect request-report client-certificate)
+                                         inspect request-report client-certificate ssh)
                                 &body body)
   "NAMES and DIALED, when given, are the proxy's name table and the address every
 connection is taken to have been dialled to (podster-wv1w.8). INSPECT and REQUEST-REPORT
@@ -385,6 +385,7 @@ are the proxy's (podster-wv1w.11)."
                                (and (equal host "api.example.test") ,matcher))
                      :mint ,mint
                      :client-certificate ,client-certificate
+                     :ssh ,ssh
                      :inspect ,inspect
                      :request-report ,request-report
                      :upstream-verify pure-tls:+verify-none+
@@ -536,6 +537,57 @@ are the proxy's (podster-wv1w.11)."
                  (is (null (ask nil)))
                  (is (null (ask (lambda (peer host) (declare (ignore peer host)) :unavailable)))))
             (funcall stop)))))))
+
+;;; An SSH key (podster-wv1w.31): a captured SSH connection goes to the bastion, after a
+;;; preamble saying what to do; one whose key is unavailable is refused. The bastion here
+;;; is cat, which hands back the preamble and then whatever the client sends.
+
+(test egress-proxy-hands-an-ssh-connection-to-the-bastion
+  (let* ((directory (uiop:ensure-directory-pathname
+                     (format nil "/tmp/gr8s-ssh-test-~36R/" (random (expt 36 8)))))
+         (program (namestring (merge-pathnames "gr8s-ssh" directory)))
+         (table (gr8s.network::make-egress-name-table
+                 :resolve (lambda (name) (declare (ignore name)) (values '("203.0.113.5") 30 0))))
+         (address (gr8s.network::egress-name-answer table "git.example.test")))
+    (ensure-directories-exist directory)
+    (with-open-file (out program :direction :output :if-exists :supersede)
+      (format out "#!/bin/sh~%exec cat~%"))
+    (sb-posix:chmod program #o755)
+    ;; Set, not bound: the proxy serves each connection on a thread of its own.
+    (setf gr8s.controllers::*egress-ssh-bastion* program)
+    (unwind-protect
+         (flet ((connect (ssh)
+                  (progn
+                    (with-injecting-proxy (port :upstream-port 1 :names table :dialed address
+                                                :ssh (lambda (peer host port)
+                                                       (declare (ignore peer port))
+                                                       (and (equal host "git.example.test") ssh)))
+                      (multiple-value-bind (stream socket) (egress-test-client port)
+                        (unwind-protect
+                             (progn
+                               (write-sequence (babel:string-to-octets (format nil "SSH-2.0-test~C~C" #\Return #\Newline))
+                                               stream)
+                               (force-output stream)
+                               (flet ((line ()
+                                        ;; A refused connection may end in a reset, not EOF.
+                                        (let ((bytes (loop for byte = (handler-case (read-byte stream nil nil)
+                                                                        (error () nil))
+                                                           while (and byte (/= byte 10)) collect byte)))
+                                          (and bytes (babel:octets-to-string (coerce bytes '(vector (unsigned-byte 8)))
+                                                                             :encoding :utf-8)))))
+                                 (let ((preamble (line)))
+                                   (list (and preamble (com.inuoe.jzon:parse preamble)) (line)))))
+                          (ignore-errors (sb-bsd-sockets:socket-close socket))))))))
+           (destructuring-bind (preamble greeting)
+               (connect (gr8s.resources::core-object "host" "git.example.test" "privateKey" "k"))
+             (is (equal "git.example.test" (gethash "host" preamble)))
+             (is (equal "k" (gethash "privateKey" preamble)))
+             (is (equal "203.0.113.5:80" (gethash "address" preamble)))
+             (is (equal (format nil "SSH-2.0-test~C" #\Return) greeting)))
+           ;; A key that can't be had refuses the connection: the client reads nothing.
+           (is (equal '(nil nil) (connect :unavailable))))
+      (setf gr8s.controllers::*egress-ssh-bastion* nil)
+      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
 
 ;;; A gr8 sandbox's egress is inspected (podster-wv1w.11): TLS terminated, every request
 ;;; reported, and a rule a request breaks refused under Enforce, reported under Audit.

@@ -47,6 +47,8 @@
   bindings  ; (peer-address) -> the hosts the Pod's credentials are bound to, for explaining a refusal
   binaries  ; (peer-address peer-port host) -> (values allowed-p reason executables enforcement), or NIL
   mint      ; (host) -> (values certificate-chain key) for the egress CA's leaf, or NIL
+  ssh       ; (peer-address host port) -> NIL, :unavailable to refuse, or the SSH bastion's preamble
+            ; (a JSON object, without the address) for a captured SSH connection (podster-wv1w.31)
   client-certificate ; (peer-address host) -> (values certificate-chain key) to present upstream,
                      ; :unavailable to refuse the connection, or NIL (podster-wv1w.32)
   request-report  ; (peer-address host address port method path code rule-name &optional audit), or NIL
@@ -292,6 +294,14 @@ and only then looked up."
           (unless permitted
             (setf rule reason)
             (return-from egress-proxy-handle-synthetic (report nil))))
+        ;; A key for the host's SSH: the bastion logs in with it, and the client
+        ;; never sees it (podster-wv1w.31).
+        (let ((ssh (and (egress-proxy-ssh proxy) (funcall (egress-proxy-ssh proxy) peer host port))))
+          (when ssh
+            (return-from egress-proxy-handle-synthetic
+              (if (eq ssh :unavailable)
+                  (report nil)
+                  (progn (report t) (egress-ssh-relay client ssh address port))))))
         (let ((inject (egress-proxy-inject proxy))
               (inspection (and (egress-proxy-inspect proxy) (funcall (egress-proxy-inspect proxy) peer host)))
               (upstream nil))
@@ -328,6 +338,49 @@ and only then looked up."
                              (t (report t) (egress-splice client upstream #())))))
               (when upstream (ignore-errors (sb-bsd-sockets:socket-close upstream)))))))))))
 
+(defvar *egress-ssh-bastion* nil
+  "The gr8s-ssh program, or NIL to look for it beside this executable, then on PATH.")
+
+(defun egress-ssh-bastion-program ()
+  "The SSH bastion's program: *EGRESS-SSH-BASTION*, or gr8s-ssh beside this executable
+or on PATH, or NIL."
+  (or *egress-ssh-bastion*
+      (let ((runtime sb-ext:*runtime-pathname*))
+        (find-if (lambda (path) (ignore-errors (sb-posix:access path sb-posix:x-ok) t))
+                 (append (and runtime (not (search "sbcl" (pathname-name runtime)))
+                              (list (namestring (merge-pathnames "gr8s-ssh" runtime))))
+                         (mapcar (lambda (directory) (concatenate 'string directory "/gr8s-ssh"))
+                                 (uiop:split-string (or (uiop:getenv "PATH") "") :separator ":")))))))
+
+(defun egress-ssh-relay (client preamble address port)
+  "Hand CLIENT, a captured SSH connection, to the bastion with PREAMBLE, adding where
+to reach the host (ADDRESS:PORT), and relay between them until either ends."
+  (let ((program (egress-ssh-bastion-program))
+        (stream (egress-socket-stream client))
+        (process nil))
+    (unwind-protect
+         (progn
+           (unless program (error "no gr8s-ssh to bridge SSH"))
+           (setf (gethash "address" preamble) (format nil "~A:~D" address port)
+                 process (sb-ext:run-program program nil :wait nil :input :stream :output :stream
+                                                         :error *error-output*))
+           (let ((in (sb-ext:process-input process)) (out (sb-ext:process-output process)))
+             (write-sequence (gr8s.resources:stringify-to-utf-8-bytes preamble) in)
+             (write-byte 10 in)
+             (force-output in)
+             (let ((up (bt:make-thread (lambda ()
+                                         (ignore-errors (egress-copy-body stream in :close))
+                                         (ignore-errors (close in)))
+                                       :name "gr8s egress ssh")))
+               (ignore-errors (egress-copy-body out stream :close))
+               (ignore-errors (sb-bsd-sockets:socket-close client))
+               (ignore-errors (bt:join-thread up)))))
+      (ignore-errors (sb-bsd-sockets:socket-close client))
+      (when process
+        (ignore-errors (sb-ext:process-kill process 15))
+        (ignore-errors (sb-ext:process-wait process))
+        (ignore-errors (sb-ext:process-close process))))))
+
 (defun egress-tls-prefix-p (prefix)
   "True when PREFIX, a client's first bytes, begins a TLS record."
   (and prefix (plusp (length prefix)) (= (aref prefix 0) 22)))
@@ -341,7 +394,7 @@ and only then looked up."
 
 (defun start-egress-proxy (&key (address "127.0.0.1") (port 0) decide
                                 (resolve #'egress-default-resolve) (connect #'egress-default-connect) report
-                                inject inspect bindings binaries mint client-certificate request-report
+                                inject inspect bindings binaries mint client-certificate ssh request-report
                                 (upstream-verify pure-tls:+verify-required+)
                                 upstream-trust names dialed ask refused pending (ask-seconds +egress-ask-seconds+))
   "Listen on ADDRESS:PORT and serve captured connections, one thread each. DECIDE, RESOLVE,
@@ -355,7 +408,7 @@ its PORT is the bound port (the kernel's choice when PORT is 0)."
                                     :port (nth-value 1 (sb-bsd-sockets:socket-name socket))
                                     :decide decide :resolve resolve :connect connect :report report
                                     :inject inject :inspect inspect :bindings bindings :binaries binaries :mint mint
-                                    :client-certificate client-certificate
+                                    :client-certificate client-certificate :ssh ssh
                                     :request-report request-report
                                     :upstream-verify upstream-verify :upstream-trust upstream-trust
                                     :names names :dialed (or dialed #'egress-default-dialed)
@@ -500,7 +553,7 @@ and REPORT, when given, sees it too."
                                           program audit))))))
 
 (defun start-node-egress-proxy (decide patterns-for &key (address gr8s.foundation:*node-egress-proxy-address*) (port 15443)
-                                                       inject inspect bindings binaries mint client-certificate
+                                                       inject inspect bindings binaries mint client-certificate ssh
                                                        report ask refused
                                                        upstream-trust (fixed-names (make-hash-table :test #'equal))
                                                        (upstreams (list (cons gr8s.foundation:*node-gateway-address* 53))))
@@ -523,7 +576,7 @@ answers itself: the name a gr8 run reaches the API server by (podster-1prn). Ret
          (proxy (start-egress-proxy
                 :address address :port port :decide decide :inject inject :inspect inspect :bindings bindings
                 :binaries binaries :upstream-trust upstream-trust
-                :mint mint :client-certificate client-certificate :names names
+                :mint mint :client-certificate client-certificate :ssh ssh :names names
                 :ask ask :refused refused
                 :pending (lambda (peer host port)
                            (let ((sink *gateway-flow-sink*))

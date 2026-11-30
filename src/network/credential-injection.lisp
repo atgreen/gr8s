@@ -19,15 +19,17 @@
 (defstruct (injection-rule (:constructor make-injection-rule
                                (&key name profile namespace priority domains schemes paths methods
                                      headers template secret-name secret-key
-                                     (kind :api-key) access-token-key refresh-token-key)))
+                                     (kind :api-key) access-token-key refresh-token-key user)))
   "One SecurityProfile rule as the proxy applies it. PATHS is a list of (:prefix or
 :exact . path); SCHEMES, METHODS and PATHS are NIL for any. KIND :api-key overwrites
 HEADERS with TEMPLATE rendered from SECRET-KEY; :oauth-refresh exchanges the Secret's
 REFRESH-TOKEN-KEY in a refresh request and keeps the tokens it returns (podster-kn03);
 :client-certificate presents the Secret's tls.crt and tls.key on the upstream TLS
-handshake (podster-wv1w.32), so it matches by host alone."
+handshake (podster-wv1w.32), and :ssh-key logs in to the host's SSH as USER (the
+client's when NIL) with the Secret's ssh-privatekey through the bastion, checking its
+known_hosts (podster-wv1w.31): both match by host alone."
   name profile namespace priority domains schemes paths methods headers template secret-name secret-key
-  kind access-token-key refresh-token-key)
+  kind access-token-key refresh-token-key user)
 
 (defstruct (security-profile-spec (:constructor make-security-profile-spec (&key name namespace selector rules)))
   name namespace selector rules)
@@ -55,12 +57,14 @@ injection-rule per (rule, match) pair."
                                               (gethash "oauthRefresh" transformation (core-object)))
                            for certificate = (and transformation
                                                   (equal "ClientCertificate" (gethash "type" transformation)))
-                           when (and secret (or api-key refresh certificate))
+                           for ssh-key = (and transformation (equal "SSHKey" (gethash "type" transformation))
+                                              (gethash "sshKey" transformation (core-object)))
+                           when (and secret (or api-key refresh certificate ssh-key))
                              append (loop for match across (gethash "match" rule #())
-                                          ;; A certificate covers the whole connection, so a match
-                                          ;; narrowed to paths or methods can't hold: it is dropped,
-                                          ;; and the host gets no certificate.
-                                          unless (and certificate (or (plusp (length (gethash "paths" match #())))
+                                          ;; A certificate or SSH key covers the whole connection, so
+                                          ;; a match narrowed to paths or methods can't hold: it is
+                                          ;; dropped, and the host gets nothing.
+                                          unless (and (or certificate ssh-key) (or (plusp (length (gethash "paths" match #())))
                                                                       (plusp (length (gethash "methods" match #())))))
                                           collect (make-injection-rule
                                                    :name (gethash "name" rule) :profile name :namespace namespace
@@ -74,13 +78,15 @@ injection-rule per (rule, match) pair."
                                                                               (gethash "value" path)))
                                                    :kind (cond (refresh :oauth-refresh)
                                                                (certificate :client-certificate)
+                                                               (ssh-key :ssh-key)
                                                                (t :api-key))
                                                    :headers (and api-key (%sp-strings (gethash "names" (gethash "targetHeaders" api-key))))
                                                    :template (and api-key (gethash "template" (gethash "value" api-key)))
                                                    :secret-name (gethash "name" secret)
                                                    :secret-key (gethash "key" secret)
                                                    :access-token-key (and refresh (gethash "accessTokenKey" refresh "accessToken"))
-                                                   :refresh-token-key (and refresh (gethash "refreshTokenKey" refresh "refreshToken")))))))))
+                                                   :refresh-token-key (and refresh (gethash "refreshTokenKey" refresh "refreshToken"))
+                                                   :user (and ssh-key (gethash "user" ssh-key)))))))))
 
 (defun security-profile-selects-pod-p (profile pod)
   (and (equal (security-profile-spec-namespace profile) (np-pod-namespace pod))
@@ -112,9 +118,19 @@ profile name), each profile's in written order."
                   (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))))
            rules))
 
+(defun ssh-key-rule (rules host)
+  "The first of RULES logging in to HOST's SSH with a key (podster-wv1w.31), or NIL."
+  (find-if (lambda (rule)
+             (and (eq :ssh-key (injection-rule-kind rule))
+                  (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))))
+           rules))
+
 (defun injection-host-p (rules host)
-  "True when one of RULES names HOST: the proxy must terminate TLS for it."
-  (some (lambda (rule) (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule)))
+  "True when one of RULES names HOST for TLS or HTTP: the proxy must terminate TLS for
+it. An SSH key's rule doesn't: it is for the host's SSH."
+  (some (lambda (rule)
+          (and (not (eq :ssh-key (injection-rule-kind rule)))
+               (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))))
         rules))
 
 ;;; A path-scoped rule binds a credential to part of a host's API, so it must compare the

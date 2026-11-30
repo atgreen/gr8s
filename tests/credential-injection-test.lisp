@@ -552,3 +552,20 @@
     (is (eq (first rules) (gr8s.network::client-certificate-rule rules "mtls.example")))
     (is (null (gr8s.network::client-certificate-rule rules "narrow.example")))
     (is (null (gr8s.network::client-certificate-rule rules "other.example")))))
+
+(test an-ssh-key-rule-is-for-the-hosts-ssh-alone
+  ;; podster-wv1w.31: matched by host, for the bastion, and not a reason to terminate
+  ;; the host's TLS.
+  (let* ((profile (com.inuoe.jzon:parse "{\"metadata\":{\"name\":\"p\",\"namespace\":\"gr8\"},
+  \"spec\":{\"selector\":{},\"rules\":[{\"name\":\"ssh\",
+   \"match\":[{\"domains\":[\"github.com\"]},{\"domains\":[\"narrow.example\"],\"methods\":[\"GET\"]}],
+   \"actions\":{\"tokenTransformation\":{\"type\":\"SSHKey\",\"sshKey\":{\"user\":\"git\"},
+     \"credentialRef\":{\"secret\":{\"name\":\"key\"}}}}}]}}"))
+         (rules (gr8s.network::security-profile-spec-rules
+                 (first (gr8s.network::security-profile-specs-from-objects (list profile))))))
+    (is (= 1 (length rules)))
+    (is (eq :ssh-key (gr8s.network::injection-rule-kind (first rules))))
+    (is (equal "git" (gr8s.network::injection-rule-user (first rules))))
+    (is (eq (first rules) (gr8s.network::ssh-key-rule rules "github.com")))
+    (is (null (gr8s.network::ssh-key-rule rules "narrow.example")))
+    (is (not (gr8s.network::injection-host-p rules "github.com")))))
