@@ -324,7 +324,7 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
 
 ## Not in the first version
 - Credentials used locally to sign (AWS SigV4, minted JWTs).
-- Client certificates and SSH keys (KeyFence handles both; later).
+- SSH keys (KeyFence handles them; podster-wv1w.31).
 - Namespaced hostname rules: `ClusterNetworkPolicy` is cluster-scoped, so a
   namespace owner can't write one. Add a namespaced form only if needed.
 
@@ -406,6 +406,14 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
   its run's Pod, found by source address, which is the binding KeyFence gets from a
   cgroup. The annotation `gr8s.io/stand-in-expires` (RFC 3339, UTC) ends it sooner; past
   it, or unreadable, a request carrying it is refused.
+- **Client certificates** (podster-wv1w.32). A SecurityProfile rule whose
+  `tokenTransformation` is `type: ClientCertificate` names a `kubernetes.io/tls` Secret;
+  the proxy presents its `tls.crt` and `tls.key` on the upstream handshake for the rule's
+  hosts, and the Pod never holds the key. A certificate covers the whole connection, so
+  a match narrowed to paths or methods is dropped rather than widened. A Secret missing
+  or unreadable refuses the connection. A proxied upstream never resumes a TLS session:
+  pure-tls keeps one ticket per host for the whole process, and a resumed session skips
+  client authentication, so another Pod could otherwise ride on this one's certificate.
 - **Domain fronting.** A TLS connection the proxy doesn't terminate is admitted by its
   SNI; a different Host inside it reaches whatever that server routes it to. Hosts
   with an injected credential, and a gr8 sandbox's hosts, are terminated, and their

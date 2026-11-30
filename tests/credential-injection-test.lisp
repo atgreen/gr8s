@@ -536,3 +536,19 @@
       (is (gr8s.network::secret-stand-in-expired-p (secret "gr8s.io/stand-in-expires" "2026-11-30T12:00:00Z") now))
       (is (gr8s.network::secret-stand-in-expired-p (secret "gr8s.io/stand-in-expires" "2026-11-30T13:00:00+01:00") now))
       (is (gr8s.network::secret-stand-in-expired-p (secret "gr8s.io/stand-in-expires" "tomorrow") now)))))
+
+(test a-client-certificate-rule-matches-by-host-alone
+  ;; podster-wv1w.32: presented on the handshake, so a match narrowed to paths or
+  ;; methods is dropped rather than widened to the whole host.
+  (let* ((profile (com.inuoe.jzon:parse "{\"metadata\":{\"name\":\"p\",\"namespace\":\"gr8\"},
+  \"spec\":{\"selector\":{},\"rules\":[{\"name\":\"cert\",
+   \"match\":[{\"domains\":[\"mtls.example\"]},{\"domains\":[\"narrow.example\"],\"paths\":[{\"value\":\"/a\"}]}],
+   \"actions\":{\"tokenTransformation\":{\"type\":\"ClientCertificate\",
+     \"credentialRef\":{\"secret\":{\"name\":\"client\"}}}}}]}}"))
+         (rules (gr8s.network::security-profile-spec-rules
+                 (first (gr8s.network::security-profile-specs-from-objects (list profile))))))
+    (is (= 1 (length rules)))
+    (is (eq :client-certificate (gr8s.network::injection-rule-kind (first rules))))
+    (is (eq (first rules) (gr8s.network::client-certificate-rule rules "mtls.example")))
+    (is (null (gr8s.network::client-certificate-rule rules "narrow.example")))
+    (is (null (gr8s.network::client-certificate-rule rules "other.example")))))

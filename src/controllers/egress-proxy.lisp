@@ -47,6 +47,8 @@
   bindings  ; (peer-address) -> the hosts the Pod's credentials are bound to, for explaining a refusal
   binaries  ; (peer-address peer-port host) -> (values allowed-p reason executables enforcement), or NIL
   mint      ; (host) -> (values certificate-chain key) for the egress CA's leaf, or NIL
+  client-certificate ; (peer-address host) -> (values certificate-chain key) to present upstream,
+                     ; :unavailable to refuse the connection, or NIL (podster-wv1w.32)
   request-report  ; (peer-address host address port method path code rule-name &optional audit), or NIL
   (upstream-verify pure-tls:+verify-required+) ; how an injected connection checks its upstream
   upstream-trust  ; (peer-address host) -> (values name certificates): verify HOST's upstream as NAME
@@ -339,7 +341,8 @@ and only then looked up."
 
 (defun start-egress-proxy (&key (address "127.0.0.1") (port 0) decide
                                 (resolve #'egress-default-resolve) (connect #'egress-default-connect) report
-                                inject inspect bindings binaries mint request-report (upstream-verify pure-tls:+verify-required+)
+                                inject inspect bindings binaries mint client-certificate request-report
+                                (upstream-verify pure-tls:+verify-required+)
                                 upstream-trust names dialed ask refused pending (ask-seconds +egress-ask-seconds+))
   "Listen on ADDRESS:PORT and serve captured connections, one thread each. DECIDE, RESOLVE,
 CONNECT, REPORT, INSPECT, NAMES, DIALED, ASK, REFUSED and PENDING are as EGRESS-PROXY documents. Returns the EGRESS-PROXY;
@@ -352,6 +355,7 @@ its PORT is the bound port (the kernel's choice when PORT is 0)."
                                     :port (nth-value 1 (sb-bsd-sockets:socket-name socket))
                                     :decide decide :resolve resolve :connect connect :report report
                                     :inject inject :inspect inspect :bindings bindings :binaries binaries :mint mint
+                                    :client-certificate client-certificate
                                     :request-report request-report
                                     :upstream-verify upstream-verify :upstream-trust upstream-trust
                                     :names names :dialed (or dialed #'egress-default-dialed)
@@ -496,7 +500,8 @@ and REPORT, when given, sees it too."
                                           program audit))))))
 
 (defun start-node-egress-proxy (decide patterns-for &key (address gr8s.foundation:*node-egress-proxy-address*) (port 15443)
-                                                       inject inspect bindings binaries mint report ask refused
+                                                       inject inspect bindings binaries mint client-certificate
+                                                       report ask refused
                                                        upstream-trust (fixed-names (make-hash-table :test #'equal))
                                                        (upstreams (list (cons gr8s.foundation:*node-gateway-address* 53))))
   "Start the node egress proxy on ADDRESS (put on the node gateway interface), steer every
@@ -518,7 +523,7 @@ answers itself: the name a gr8 run reaches the API server by (podster-1prn). Ret
          (proxy (start-egress-proxy
                 :address address :port port :decide decide :inject inject :inspect inspect :bindings bindings
                 :binaries binaries :upstream-trust upstream-trust
-                :mint mint :names names
+                :mint mint :client-certificate client-certificate :names names
                 :ask ask :refused refused
                 :pending (lambda (peer host port)
                            (let ((sink *gateway-flow-sink*))
@@ -1132,30 +1137,66 @@ already read from it."
              stream)
             stream)))
 
+(defun egress-client-certificate (certificate-pem key-pem)
+  "The chain and key in CERTIFICATE-PEM and KEY-PEM, a kubernetes.io/tls Secret's tls.crt
+and tls.key, as pure-tls takes them: (values chain key), or NIL when either is missing or
+unreadable. The key may be PKCS #8, SEC 1 (EC) or PKCS #1 (RSA)."
+  (ignore-errors
+   (let ((chain (loop with start = 0
+                      for begin = (and certificate-pem (search "-----BEGIN CERTIFICATE-----" certificate-pem :start2 start))
+                      for end = (and begin (search "-----END CERTIFICATE-----" certificate-pem :start2 begin))
+                      while end
+                      collect (pure-tls:parse-certificate
+                               (pure-tls::pem-decode (trivial-utf-8:string-to-utf-8-bytes
+                                                      (subseq certificate-pem begin (+ end 25)))
+                                                     "CERTIFICATE"))
+                      do (setf start (+ end 25))))
+         (key (and key-pem
+                   (let ((octets (trivial-utf-8:string-to-utf-8-bytes key-pem)))
+                     (cond ((search "BEGIN PRIVATE KEY" key-pem)
+                            (pure-tls::parse-pkcs8-private-key (pure-tls::pem-decode octets "PRIVATE KEY")))
+                           ((search "BEGIN EC PRIVATE KEY" key-pem)
+                            (pure-tls::parse-ec-private-key (pure-tls::pem-decode octets "EC PRIVATE KEY")))
+                           ((search "BEGIN RSA PRIVATE KEY" key-pem)
+                            (pure-tls::parse-rsa-private-key (pure-tls::pem-decode octets "RSA PRIVATE KEY"))))))))
+     (and chain key (values chain key)))))
+
 (defun egress-upstream-tls-stream (proxy peer host stream)
   "STREAM to HOST's upstream, over TLS verified against the system's roots, or, for a
 host the proxy's UPSTREAM-TRUST names (the cluster's own API, podster-1prn), as the
-name it gives against the certificates it gives alone."
-  (multiple-value-bind (name certificates)
-      (and (egress-proxy-upstream-trust proxy) (funcall (egress-proxy-upstream-trust proxy) peer host))
-    (if certificates
-        (let ((context (pure-tls:make-tls-context :verify-mode pure-tls:+verify-required+
-                                                  :auto-load-system-ca nil)))
-          (setf (pure-tls::tls-context-trust-store context)
-                (pure-tls::make-trust-store :certificates certificates))
-          (pure-tls:make-tls-client-stream stream :hostname name :context context
-                                                  :verify pure-tls:+verify-required+
-                                                  :alpn-protocols '("http/1.1")))
-        (pure-tls:make-tls-client-stream stream :hostname host :verify (egress-proxy-upstream-verify proxy)
-                                                :alpn-protocols '("http/1.1")))))
+name it gives against the certificates it gives alone. A client certificate the proxy's
+CLIENT-CERTIFICATE gives for the Pod at PEER and HOST is presented (podster-wv1w.32);
+one it can't read refuses the connection rather than go without."
+  (multiple-value-bind (chain key)
+      (and (egress-proxy-client-certificate proxy) (funcall (egress-proxy-client-certificate proxy) peer host))
+    (when (eq chain :unavailable)
+      (error "the client certificate for ~A is unavailable" host))
+    (multiple-value-bind (name certificates)
+        (and (egress-proxy-upstream-trust proxy) (funcall (egress-proxy-upstream-trust proxy) peer host))
+      (if certificates
+          (let ((context (pure-tls:make-tls-context :verify-mode pure-tls:+verify-required+
+                                                    :auto-load-system-ca nil)))
+            (setf (pure-tls::tls-context-trust-store context)
+                  (pure-tls::make-trust-store :certificates certificates))
+            (pure-tls:make-tls-client-stream stream :hostname name :context context
+                                                    :verify pure-tls:+verify-required+
+                                                    :alpn-protocols '("http/1.1")
+                                                    :client-certificate chain :client-key key))
+          (pure-tls:make-tls-client-stream stream :hostname host :verify (egress-proxy-upstream-verify proxy)
+                                                  :alpn-protocols '("http/1.1")
+                                                  :client-certificate chain :client-key key)))))
 
 (defun egress-proxy-relay (proxy client peer host address port prefix tls matcher
                            &key upstream-socket (enforcement :enforce))
   "Serve an admitted connection to HOST request by request, injecting what MATCHER (or
 NIL) says: terminate the client's TLS (when TLS) with a leaf for HOST, and relay to
 UPSTREAM-SOCKET, or ADDRESS:PORT, over verified TLS when TLS. Without a leaf to present,
-a connection nothing is injected into is relayed undecrypted instead."
-  (let ((client-stream nil) (raw nil))
+a connection nothing is injected into is relayed undecrypted instead. Its upstream never
+resumes a TLS session, nor leaves one to resume (podster-wv1w.32): pure-tls keeps one
+ticket per host for the whole process, so another Pod's connection, or gr8s's own,
+would otherwise resume a session this Pod's client certificate authenticated."
+  (let ((client-stream nil) (raw nil)
+        (pure-tls:*session-ticket-cache* (make-hash-table :test 'equal)))
     (unwind-protect
          (multiple-value-bind (chain key) (and tls (egress-proxy-mint proxy) (funcall (egress-proxy-mint proxy) host))
            (when (and tls (null chain))
@@ -1177,7 +1218,12 @@ a connection nothing is injected into is relayed undecrypted instead."
                                   (funcall (egress-proxy-connect proxy) address port)
                                   (error "could not connect to ~A:~D" address port))))
                   (if tls
-                      (egress-upstream-tls-stream proxy peer host (egress-socket-stream socket))
+                      ;; A handshake that fails, or a client certificate that can't be
+                      ;; read, closes the connection rather than leave it half-open.
+                      (handler-bind ((error (lambda (condition)
+                                              (declare (ignore condition))
+                                              (ignore-errors (sb-bsd-sockets:socket-close socket)))))
+                        (egress-upstream-tls-stream proxy peer host (egress-socket-stream socket)))
                       (egress-socket-stream socket))))
               (or matcher (lambda (method path) (declare (ignore method path)) nil))
               (lambda (method path code rule &optional audit)

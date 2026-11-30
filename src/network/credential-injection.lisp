@@ -23,7 +23,9 @@
   "One SecurityProfile rule as the proxy applies it. PATHS is a list of (:prefix or
 :exact . path); SCHEMES, METHODS and PATHS are NIL for any. KIND :api-key overwrites
 HEADERS with TEMPLATE rendered from SECRET-KEY; :oauth-refresh exchanges the Secret's
-REFRESH-TOKEN-KEY in a refresh request and keeps the tokens it returns (podster-kn03)."
+REFRESH-TOKEN-KEY in a refresh request and keeps the tokens it returns (podster-kn03);
+:client-certificate presents the Secret's tls.crt and tls.key on the upstream TLS
+handshake (podster-wv1w.32), so it matches by host alone."
   name profile namespace priority domains schemes paths methods headers template secret-name secret-key
   kind access-token-key refresh-token-key)
 
@@ -51,8 +53,15 @@ injection-rule per (rule, match) pair."
                            for api-key = (and transformation (gethash "apiKey" transformation))
                            for refresh = (and transformation (equal "OAuthRefresh" (gethash "type" transformation))
                                               (gethash "oauthRefresh" transformation (core-object)))
-                           when (and secret (or api-key refresh))
+                           for certificate = (and transformation
+                                                  (equal "ClientCertificate" (gethash "type" transformation)))
+                           when (and secret (or api-key refresh certificate))
                              append (loop for match across (gethash "match" rule #())
+                                          ;; A certificate covers the whole connection, so a match
+                                          ;; narrowed to paths or methods can't hold: it is dropped,
+                                          ;; and the host gets no certificate.
+                                          unless (and certificate (or (plusp (length (gethash "paths" match #())))
+                                                                      (plusp (length (gethash "methods" match #())))))
                                           collect (make-injection-rule
                                                    :name (gethash "name" rule) :profile name :namespace namespace
                                                    :priority priority
@@ -63,7 +72,9 @@ injection-rule per (rule, match) pair."
                                                                 collect (cons (if (equal (gethash "type" path "Prefix") "Exact")
                                                                                   :exact :prefix)
                                                                               (gethash "value" path)))
-                                                   :kind (if refresh :oauth-refresh :api-key)
+                                                   :kind (cond (refresh :oauth-refresh)
+                                                               (certificate :client-certificate)
+                                                               (t :api-key))
                                                    :headers (and api-key (%sp-strings (gethash "names" (gethash "targetHeaders" api-key))))
                                                    :template (and api-key (gethash "template" (gethash "value" api-key)))
                                                    :secret-name (gethash "name" secret)
@@ -93,6 +104,13 @@ profile name), each profile's in written order."
   (remove-duplicates (loop for rule in (pod-injection-rules pod profiles)
                            append (copy-list (injection-rule-domains rule)))
                      :test #'equal :from-end t))
+
+(defun client-certificate-rule (rules host)
+  "The first of RULES presenting a client certificate to HOST (podster-wv1w.32), or NIL."
+  (find-if (lambda (rule)
+             (and (eq :client-certificate (injection-rule-kind rule))
+                  (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))))
+           rules))
 
 (defun injection-host-p (rules host)
   "True when one of RULES names HOST: the proxy must terminate TLS for it."
