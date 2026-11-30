@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A ServiceAccount's list of a cluster-scoped resource, such as CustomResourceDefinitions
+  or KubeVirts, works again (podster-ipsn). Since gr8s.11 the check that hides another
+  gr8 user's ClusterNetworkPolicies read a username from the ServiceAccount's
+  identity, which has none, and the list failed with a 500: virt-controller
+  crash-looped, so VirtualMachineInstances could be neither made nor deleted.
+
 ## [v1.37.2-gr8s.13] — 2026-11-30
 
 ### Added
