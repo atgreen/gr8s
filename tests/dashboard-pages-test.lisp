@@ -39,13 +39,14 @@
       (error () :no-node))))
 
 (test the-dashboard-pages-scripts-parse
-  (dolist (page '("dashboard-network.html" "dashboard-agent.html" "dashboard-lisp.html" "browser-node.html"))
-    (let ((scripts (page-scripts (uiop:read-file-string
-                                  (asdf:system-relative-pathname "gr8s" (format nil "src/server/~A" page))))))
-      (is (plusp (length scripts)) "~A has no inline script" page)
-      (dolist (script scripts)
-        (let ((problem (node-syntax-error (cdr script) (car script))))
-          (when (eq problem :no-node)
-            (skip "node is not available to parse the dashboard's pages")
-            (return-from the-dashboard-pages-scripts-parse))
-          (is (null problem) "~A's script doesn't parse:~%~A" page problem))))))
+  (block pages
+    (dolist (page '("dashboard-network.html" "dashboard-agent.html" "dashboard-lisp.html" "browser-node.html"))
+      (let ((scripts (page-scripts (uiop:read-file-string
+                                    (asdf:system-relative-pathname "gr8s" (format nil "src/server/~A" page))))))
+        (is (plusp (length scripts)) "~A has no inline script" page)
+        (dolist (script scripts)
+          (let ((problem (node-syntax-error (cdr script) (car script))))
+            (when (eq problem :no-node)
+              (skip "node is not available to parse the dashboard's pages")
+              (return-from pages))
+            (is (null problem) "~A's script doesn't parse:~%~A" page problem)))))))
