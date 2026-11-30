@@ -269,7 +269,6 @@ help:
 	@echo "  run           Start gr8s (override STATE_DIR, PORT, RUNTIME, KUBECONFIG)"
 	@echo "  kubeconfig    Write KUBECONFIG for the configured PORT"
 	@echo "  native        Build the dumped native executable at build/gr8s"
-	@echo "  gr8           Build build/gr8, which runs a command in a sandboxed local Pod"
 	@echo "  test-kms      Run the gr8s-kms Go tests"
 	@echo "  test-ssh      Run the gr8s-ssh bastion Go tests"
 	@echo "  deps          Restore pinned dependencies from ocicl.csv into ocicl/"
