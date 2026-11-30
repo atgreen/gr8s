@@ -62,3 +62,7 @@ ocicl create-sbom spdx "$output/gr8s-linux-$architecture-lisp-sbom.spdx.json"
 make gr8s-kms
 cp -f build/gr8s-kms "$output/gr8s-kms-linux-$architecture"
 (cd "$output" && sha256sum "gr8s-kms-linux-$architecture" > "gr8s-kms-linux-$architecture.sha256")
+# gr8s-ssh, the egress proxy's SSH bastion (podster-wv1w.31), ships beside it.
+make gr8s-ssh
+cp -f build/gr8s-ssh "$output/gr8s-ssh-linux-$architecture"
+(cd "$output" && sha256sum "gr8s-ssh-linux-$architecture" > "gr8s-ssh-linux-$architecture.sha256")

@@ -220,12 +220,19 @@ dashboard-assets-compress:
 	  xargs -0 -r gzip -9 -n
 	@echo "embedded $$(find assets/dashboard -type f | wc -l) dashboard asset files ($$(du -sh assets/dashboard | cut -f1))"
 
-.PHONY: gr8s-kms test-kms
+.PHONY: gr8s-kms test-kms gr8s-ssh test-ssh
 gr8s-kms:
 	cd kms && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../build/gr8s-kms ./cmd/gr8s-kms
 
 test-kms:
 	cd kms && go vet ./... && go test ./...
+
+# gr8s-ssh, the egress proxy's SSH bastion (podster-wv1w.31), one process per connection.
+gr8s-ssh:
+	cd sshbastion && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../build/gr8s-ssh ./cmd/gr8s-ssh
+
+test-ssh:
+	cd sshbastion && go vet ./... && go test -race ./...
 
 help:
 	@echo "gr8s targets:"
@@ -264,6 +271,7 @@ help:
 	@echo "  native        Build the dumped native executable at build/gr8s"
 	@echo "  gr8           Build build/gr8, which runs a command in a sandboxed local Pod"
 	@echo "  test-kms      Run the gr8s-kms Go tests"
+	@echo "  test-ssh      Run the gr8s-ssh bastion Go tests"
 	@echo "  deps          Restore pinned dependencies from ocicl.csv into ocicl/"
 	@echo "  clean         Remove build outputs"
 
