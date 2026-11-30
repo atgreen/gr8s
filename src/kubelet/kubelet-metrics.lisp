@@ -370,13 +370,16 @@ and used bytes, then inodes, free inodes and used inodes. NIL when it cannot be 
         (list (* blocks size) (* available size) (* (- blocks free) size)
               inodes free-inodes (- inodes free-inodes))))))
 
-(defun kubelet-volume-stats-text (volumes)
+(defun kubelet-volume-stats-text (volumes &key (mount-table (gr8s.runtime:read-mount-table)))
   "Render kubelet_volume_stats_* for VOLUMES, (namespace claim host-path) lists. As upstream,
-a claim several Pods mount is reported once, and one that can't be measured is left out."
+a claim several Pods mount is reported once, and one that can't be measured is left out.
+Unlike upstream, so is a claim on a network filesystem: statvfs waits on its server, and
+while it waits no GC can stop this thread, so a hung server would stop the whole process."
   (let ((seen nil) (rows nil))
     (loop for (namespace claim path) in volumes
           for key = (cons namespace claim)
-          unless (member key seen :test #'equal)
+          unless (or (member key seen :test #'equal)
+                     (gr8s.runtime:path-on-network-filesystem-p path mount-table))
             do (let ((statistics (filesystem-statistics path)))
                  (when statistics
                    (push key seen)

@@ -26,6 +26,15 @@ the Kubernetes API version with a gr8s release suffix (see
   `gr8s upgrade status` showed a host Pending that already ran the release. A refused
   write now reads the stored copy's version and writes again, and a write no member
   can answer yet is tried again for a minute.
+- Measuring a Pod's volumes no longer touches an NFS share, whose server could
+  freeze the whole gr8s process by not answering (podster-jelr). The kubelet's
+  `/metrics` ran statvfs on every mounted claim, NFS ones included, and a
+  hard-mounted share whose server hangs keeps that call asleep in the kernel,
+  where SBCL's stop-for-GC signal can't reach it. A GC waits for every thread, so
+  every thread waited with it: on gvision a 50ms sleep took 90s. Volume statistics
+  now leave out claims on network filesystems, and the emptyDir usage walk, like
+  `du -x`, no longer steps into a mount beneath the volume. Both find mounts in
+  `/proc/self/mountinfo`, which never asks a server.
 
 ## [v1.37.2-gr8s.15] — 2026-11-30
 
