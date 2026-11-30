@@ -7,6 +7,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard's Network view draws the cluster again (podster-85rn). Since gr8s.10
+  its script declared `held` twice, a syntax error that stopped all of it, so the view
+  stayed on "Reading the cluster's flows..." and never asked for the graph. A test now
+  parses every page's script with node.
+
 ## [v1.37.2-gr8s.14] — 2026-11-30
 
 ### Fixed

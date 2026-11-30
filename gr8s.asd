@@ -729,6 +729,7 @@
                              (:file "port-forward-test")
                              (:file "flows-test")
                              (:file "hubble-test")
+                             (:file "dashboard-pages-test")
                              (:file "mcp-test")
                              (:file "pod-volumes-test")
                              (:file "pod-failure-reporting-test")
