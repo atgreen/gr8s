@@ -18,7 +18,9 @@
 ;;;; ClientCertificate (podster-wv1w.32) presents the Secret's tls.crt and tls.key on
 ;;;; the upstream TLS handshake, and SSHKey (podster-wv1w.31, .36) has the bastion log
 ;;;; in to the host's SSH, on sshKey.ports (22 by default) as sshKey.user, with the
-;;;; Secret's ssh-privatekey.
+;;;; Secret's ssh-privatekey. SigningKey (podster-0ii.4) is for no host and so takes no
+;;;; match: the node's agent signs the Pod's SSHSIG blobs in signingKey.namespaces ("git"
+;;;; by default) with the Secret's ssh-privatekey.
 
 (in-package #:gr8s.resources)
 
@@ -89,6 +91,18 @@
                    (= (length ports) (length (remove-duplicates ports))))
         (%sp-invalid "~A.ports must be a non-empty list of distinct TCP ports" path)))))
 
+(defparameter +sp-signature-namespace-scanner+ (cl-ppcre:create-scanner "^[A-Za-z0-9][-A-Za-z0-9@._]*$")
+  "An SSHSIG namespace: git, file, or a name@domain of one's own, never empty.")
+
+(defun %sp-signing-key (signing-key path)
+  (%sp-object signing-key path)
+  (%sp-fields signing-key '("namespaces") path)
+  (multiple-value-bind (namespaces present) (gethash "namespaces" signing-key)
+    (when present
+      (loop for namespace in (%sp-strings namespaces (format nil "~A.namespaces" path))
+            unless (cl-ppcre:scan +sp-signature-namespace-scanner+ namespace)
+              do (%sp-invalid "~A.namespaces: ~S is not a signature namespace" path namespace)))))
+
 (defun %sp-handshake-match (match type path)
   "A ClientCertificate or SSHKey covers the whole connection: nothing narrower than
 the host can hold, and an SSH key's connection has no scheme."
@@ -103,13 +117,17 @@ the host can hold, and an SSH key's connection has no scheme."
 
 (defun %sp-token-transformation (transformation path)
   (%sp-object transformation path)
-  (%sp-fields transformation '("type" "failStrategy" "credentialRef" "apiKey" "oauthRefresh" "sshKey") path)
-  (unless (member (gethash "type" transformation) '("ApiKey" "OAuthRefresh" "ClientCertificate" "SSHKey")
+  (%sp-fields transformation '("type" "failStrategy" "credentialRef" "apiKey" "oauthRefresh" "sshKey" "signingKey")
+             path)
+  (unless (member (gethash "type" transformation) '("ApiKey" "OAuthRefresh" "ClientCertificate" "SSHKey" "SigningKey")
                   :test #'equal)
-    (%sp-invalid "~A.type must be ApiKey, OAuthRefresh, ClientCertificate or SSHKey" path))
+    (%sp-invalid "~A.type must be ApiKey, OAuthRefresh, ClientCertificate, SSHKey or SigningKey" path))
   (unless (equal (gethash "type" transformation) "SSHKey")
     (when (nth-value 1 (gethash "sshKey" transformation))
       (%sp-invalid "~A.sshKey is for type SSHKey" path)))
+  (unless (equal (gethash "type" transformation) "SigningKey")
+    (when (nth-value 1 (gethash "signingKey" transformation))
+      (%sp-invalid "~A.signingKey is for type SigningKey" path)))
   (unless (member (gethash "failStrategy" transformation "Block") '("Block") :test #'equal)
     (%sp-invalid "~A.failStrategy must be Block: gr8s never sends a request whose credential it couldn't add" path))
   (let* ((reference-path (format nil "~A.credentialRef" path))
@@ -123,6 +141,12 @@ the host can hold, and an SSH key's connection has no scheme."
       (multiple-value-bind (key present) (gethash "key" secret)
         (when (and present (not (and (stringp key) (plusp (length key)))))
           (%sp-invalid "~A.key must be a data key" secret-path)))))
+  (when (equal (gethash "type" transformation) "SigningKey")
+    (when (or (nth-value 1 (gethash "apiKey" transformation)) (nth-value 1 (gethash "oauthRefresh" transformation)))
+      (%sp-invalid "~A: a SigningKey takes no apiKey or oauthRefresh" path))
+    (multiple-value-bind (signing-key present) (gethash "signingKey" transformation)
+      (when present (%sp-signing-key signing-key (format nil "~A.signingKey" path))))
+    (return-from %sp-token-transformation))
   (when (member (gethash "type" transformation) '("ClientCertificate" "SSHKey") :test #'equal)
     (when (or (nth-value 1 (gethash "apiKey" transformation)) (nth-value 1 (gethash "oauthRefresh" transformation)))
       (%sp-invalid "~A: a ~A takes no apiKey or oauthRefresh" path (gethash "type" transformation)))
@@ -165,6 +189,12 @@ the host can hold, and an SSH key's connection has no scheme."
         (when (string= rest template)
           (%sp-invalid "~A.template must use ~A" value-path +sp-token-template+))))))
 
+(defun %sp-signing-key-rule-p (rule)
+  "True when RULE's token transformation is a SigningKey, as far as it can be read."
+  (let* ((actions (gethash "actions" rule))
+         (transformation (and (hash-table-p actions) (gethash "tokenTransformation" actions))))
+    (and (hash-table-p transformation) (equal "SigningKey" (gethash "type" transformation)))))
+
 (defun validate-security-profile (object)
   "Validate SecurityProfile OBJECT's spec against the subset gr8s implements; signal a
 422 naming the first problem."
@@ -184,12 +214,17 @@ the host can hold, and an SSH key's connection has no scheme."
                (%sp-fields rule '("name" "match" "actions") path)
                (unless (and (stringp (gethash "name" rule)) (plusp (length (gethash "name" rule))))
                  (%sp-invalid "~A.name is required" path))
-               (let ((matches (gethash "match" rule)))
-                 (unless (and (vectorp matches) (not (stringp matches)) (plusp (length matches)))
-                   (%sp-invalid "~A.match must be a non-empty list" path))
-                 (loop for match across matches
-                       for m from 0
-                       do (%sp-match match (format nil "~A.match[~D]" path m))))
+               (multiple-value-bind (matches present) (gethash "match" rule)
+                 ;; A signing key is for no host: it signs what the Pod asks its agent to.
+                 (if (%sp-signing-key-rule-p rule)
+                     (when present
+                       (%sp-invalid "~A: a SigningKey is for no host, so it takes no match" path))
+                     (progn
+                       (unless (and (vectorp matches) (not (stringp matches)) (plusp (length matches)))
+                         (%sp-invalid "~A.match must be a non-empty list" path))
+                       (loop for match across matches
+                             for m from 0
+                             do (%sp-match match (format nil "~A.match[~D]" path m))))))
                (let ((actions (%sp-object (gethash "actions" rule) (format nil "~A.actions" path))))
                  (%sp-fields actions '("tokenTransformation") (format nil "~A.actions" path))
                  (let ((transformation (gethash "tokenTransformation" actions)))

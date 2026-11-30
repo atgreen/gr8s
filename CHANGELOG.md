@@ -7,6 +7,16 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- SecurityProfile `tokenTransformation.type: SigningKey` lets the Pods a rule
+  selects sign with a Secret's `ssh-privatekey` they never hold: the node listens at
+  `/run/gr8s/ssh-agent.sock`, knows each caller's Pod by SO_PEERCRED, and hands the
+  connection to `gr8s-ssh agent`, which signs SSHSIG blobs (git's `gpg.format=ssh`
+  commit signatures) in `signingKey.namespaces`, git by default, and nothing else.
+  The rule takes no `match`. Each signature is a flow event of type `signature`
+  naming the rule, namespace, key fingerprint and message hash (podster-0ii.4).
+
 ## [v1.37.2-gr8s.12] — 2026-11-30
 
 ### Added

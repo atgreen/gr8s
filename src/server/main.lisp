@@ -4387,7 +4387,12 @@ upstream CRDs.
   `kubernetes.io/ssh-auth` Secret with `ssh-privatekey` and `known_hosts`; the
   `gr8s-ssh` bastion answers the Pod's SSH with an egress-CA host certificate
   and runs its command on the host with the key; `sshKey.user`, `sshKey.ports`,
-  22 by default; no interactive shell). A stand-in (`gr8_` and 32 hex digits,
+  22 by default; no interactive shell). One more is for no host and takes no
+  match: `SigningKey` (a Secret with `ssh-privatekey`; the node's agent at
+  /run/gr8s/ssh-agent.sock, which `gr8s-ssh agent` answers, signs SSHSIG blobs
+  in `signingKey.namespaces`, git by default, for the Pods the rule selects,
+  told apart by SO_PEERCRED, and nothing else; each signature is a flow event of
+  type `signature`). A stand-in (`gr8_` and 32 hex digits,
   or the older `gr8s-injected`) sent anywhere its rules don't inject for gets
   403 saying where it is bound, as does one past its Secret's
   `gr8s.io/stand-in-expires`. The Pod keeps only a placeholder. A

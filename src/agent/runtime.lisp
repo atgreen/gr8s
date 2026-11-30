@@ -109,6 +109,8 @@
   ;; steering, and the policy it decides by: (ip-map specs cluster-policies), as
   ;; the last convergence resolved them.
   egress-proxy egress-steering egress-dns-gate (egress-view nil)
+  ;; The agent a SigningKey's Pods sign through (podster-0ii.4).
+  signing-agent
   ;; Tokens an OAuth refresh through the proxy returned (podster-kn03), by (namespace
   ;; secret key) -> (value . the Secret's resourceVersion then): the node uses them
   ;; until the Secret changes, which the server's write of them does.
@@ -283,6 +285,36 @@ and PORT (22 unless the rule lists its ports, podster-wv1w.36)."
                   (setf (gethash "user" preamble) (gr8s.network::injection-rule-user rule)))
                 preamble)
               :unavailable))))))
+
+(defun node-runtime-signing (node-runtime pid &key (pod-pids #'node-runtime-pod-pids))
+  "What the signing agent needs to sign for the process PID (podster-0ii.4): (values the
+preamble for gr8s-ssh agent, the address of the Pod holding PID, the rule's name), or NIL
+when PID is in no Pod a SigningKey rule selects, or its key can't be read. POD-PIDS lists
+a Pod's processes."
+  (destructuring-bind (&optional ip-map specs cluster-policies profiles &rest more)
+      (node-runtime-egress-view node-runtime)
+    (declare (ignore specs cluster-policies more))
+    (let ((pods (and ip-map (remove-duplicates (loop for pod being the hash-values of ip-map collect pod)))))
+      (dolist (pod pods)
+        (let ((rule (gr8s.network::signing-key-rule (gr8s.network::pod-injection-rules pod profiles))))
+          (when (and rule (member pid (funcall pod-pids node-runtime (gr8s.network::np-pod-namespace pod)
+                                               (gr8s.network::np-pod-name pod))))
+            (let* ((secret (ignore-errors
+                            (gr8s.resources::get-core-resource
+                             (node-runtime-store node-runtime) "secrets" (gr8s.network::injection-rule-namespace rule)
+                             (gr8s.network::injection-rule-secret-name rule))))
+                   (key (and secret (gr8s.network::secret-credential secret "ssh-privatekey"))))
+              (return-from node-runtime-signing
+                (if key
+                    (values (gr8s.resources::core-object
+                             "privateKey" key
+                             "namespaces" (coerce (gr8s.network::injection-rule-signature-namespaces rule) 'vector))
+                            (gr8s.network::np-pod-ip pod)
+                            (node-runtime-rule-name rule))
+                    (progn
+                      (format *error-output* "gr8s signing agent: ~A/~A's signing key is unavailable~%"
+                              (gr8s.network::np-pod-namespace pod) (gr8s.network::np-pod-name pod))
+                      nil))))))))))
 
 (defun node-runtime-egress-injector (node-runtime peer host scheme)
   "For the Pod at PEER, a request matcher injecting credentials into its requests to HOST
@@ -1686,6 +1718,14 @@ the node from starting."
                   (node-runtime-egress-dns-gate node-runtime) gate))
         (error (condition)
           (format *error-output* "gr8s: egress proxy unavailable; captured Pods reach nothing by name: ~A~%"
+                  condition)))
+      ;; A SecurityProfile's signing key, for the Pods it selects (podster-0ii.4).
+      (handler-case
+          (setf (node-runtime-signing-agent node-runtime)
+                (gr8s.controllers::start-signing-agent
+                 (lambda (pid) (node-runtime-signing node-runtime pid))))
+        (error (condition)
+          (format *error-output* "gr8s: signing agent unavailable; SigningKey rules sign nothing: ~A~%"
                   condition))))
     (unwind-protect
          (funcall function)
@@ -1698,6 +1738,9 @@ the node from starting."
       (ignore-errors (gr8s.controllers::stop-egress-dns-gate (node-runtime-egress-dns-gate node-runtime)))
       (ignore-errors (gr8s.controllers::stop-egress-steering (node-runtime-egress-steering node-runtime)))
       (ignore-errors (gr8s.controllers::stop-egress-proxy (node-runtime-egress-proxy node-runtime)))
+      (when (node-runtime-signing-agent node-runtime)
+        (ignore-errors (gr8s.controllers::stop-signing-agent (node-runtime-signing-agent node-runtime)))
+        (setf (node-runtime-signing-agent node-runtime) nil))
       (when (node-runtime-egress-proxy node-runtime) (gr8s.network::remove-egress-synthetic-route))
       (setf (node-runtime-egress-steering node-runtime) nil (node-runtime-egress-proxy node-runtime) nil)
       (when (node-runtime-service-lb node-runtime)

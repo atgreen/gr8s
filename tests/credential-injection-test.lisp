@@ -626,3 +626,162 @@
       (is (null (gr8s.network::ssh-key-rule rules "other.example" 443))))
     (let ((rules (rules "[\"x\"]")))
       (is (null (gr8s.network::ssh-key-rule rules "ssh.github.com" 22))))))
+
+;;; A signing key (podster-0ii.4): for no host, so no match; the node's agent signs the
+;;; Pod's SSHSIG blobs in its namespaces with the Secret's ssh-privatekey.
+
+(defun ci-signing-profile (rule)
+  (format nil "{\"apiVersion\":\"agents.kruise.io/v1alpha1\",\"kind\":\"SecurityProfile\",
+    \"metadata\":{\"name\":\"p\",\"namespace\":\"gr8\"},
+    \"spec\":{\"selector\":{\"matchLabels\":{\"gr8s.io/gr8-run\":\"gr8-claude-x\"}},\"rules\":[~A]}}" rule))
+
+(defun ci-signing-rule (transformation &optional (match ""))
+  (format nil "{\"name\":\"signing\",~A\"actions\":{\"tokenTransformation\":~A}}" match transformation))
+
+(test signing-keys-are-admitted-for-no-host
+  (let ((secret "\"failStrategy\":\"Block\",\"credentialRef\":{\"secret\":{\"name\":\"s\"}}"))
+    (flet ((admit (transformation &optional (match ""))
+             (ci-normalize (ci-signing-profile (ci-signing-rule transformation match)))))
+      (is (admit (format nil "{\"type\":\"SigningKey\",~A}" secret)))
+      (is (admit (format nil "{\"type\":\"SigningKey\",~A,\"signingKey\":{}}" secret)))
+      (is (admit (format nil "{\"type\":\"SigningKey\",~A,\"signingKey\":{\"namespaces\":[\"git\",\"me@example.com\"]}}"
+                         secret)))
+      (dolist (bad (list
+                    ;; A signing key is for no host.
+                    (list (format nil "{\"type\":\"SigningKey\",~A}" secret)
+                          "\"match\":[{\"domains\":[\"github.com\"]}],")
+                    (list (format nil "{\"type\":\"SigningKey\",~A,\"signingKey\":{\"namespaces\":[]}}" secret))
+                    (list (format nil "{\"type\":\"SigningKey\",~A,\"signingKey\":{\"namespaces\":[\"a b\"]}}" secret))
+                    (list (format nil "{\"type\":\"SigningKey\",~A,\"signingKey\":{\"other\":1}}" secret))
+                    (list (format nil "{\"type\":\"SigningKey\",~A,\"apiKey\":{}}" secret))
+                    (list (format nil "{\"type\":\"SigningKey\",~A,\"sshKey\":{}}" secret))
+                    (list (format nil "{\"type\":\"SSHKey\",~A,\"signingKey\":{}}" secret)
+                          "\"match\":[{\"domains\":[\"github.com\"]}],")
+                    ;; Every other type still needs a match.
+                    (list (format nil "{\"type\":\"SSHKey\",~A}" secret))))
+        (signals gr8s.resources::kubernetes-error (apply #'admit bad))))))
+
+(test a-signing-key-rule-is-for-no-host
+  (let ((rules (gr8s.network::security-profile-spec-rules
+                (first (gr8s.network::security-profile-specs-from-objects
+                        (list (com.inuoe.jzon:parse
+                               (ci-signing-profile
+                                (ci-signing-rule "{\"type\":\"SigningKey\",\"credentialRef\":{\"secret\":{\"name\":\"key\"}}}")))))))))
+    (is (= 1 (length rules)))
+    (is (eq :signing-key (gr8s.network::injection-rule-kind (first rules))))
+    (is (equal '("git") (gr8s.network::injection-rule-signature-namespaces (first rules))))
+    (is (eq (first rules) (gr8s.network::signing-key-rule rules)))
+    (is (null (gr8s.network::injection-rule-domains (first rules))))
+    (is (not (gr8s.network::injection-host-p rules "github.com")))
+    (is (null (gr8s.network::matching-injection-rules rules "github.com" "https" "GET" "/")))))
+
+(test the-agents-signing-key-is-for-its-pods-processes-alone
+  (let ((directory (uiop:ensure-directory-pathname
+                    (sb-posix:mkdtemp (namestring (merge-pathnames "gr8s-test-XXXXXX" (uiop:temporary-directory)))))))
+    (unwind-protect
+         (let* ((runtime (gr8s.agent::make-node-runtime directory (gr8s.runtime::make-fake-runtime) nil))
+                (store (gr8s.agent::node-runtime-store runtime))
+                (ip-map (make-hash-table :test #'equal))
+                (pids (lambda (runtime namespace name)
+                        (declare (ignore runtime namespace))
+                        (cond ((equal name "gr8-claude-x") '(100 101))
+                              ((equal name "gr8-other") '(200))))))
+           (gr8s.resources::create-core-resource store "namespaces"
+                                                 (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "gr8")) nil)
+           (setf (gethash "10.80.32.7" ip-map)
+                 (gr8s.network::make-np-pod :name "gr8-claude-x" :namespace "gr8" :ip "10.80.32.7"
+                                            :labels (gr8s.network::np-labels "gr8s.io/gr8-run" "gr8-claude-x"))
+                 (gethash "10.80.32.9" ip-map)
+                 (gr8s.network::make-np-pod :name "gr8-other" :namespace "gr8" :ip "10.80.32.9"
+                                            :labels (gr8s.network::np-labels "gr8s.io/gr8-run" "gr8-other"))
+                 (gr8s.agent::node-runtime-egress-view runtime)
+                 (list ip-map nil nil (gr8s.network::security-profile-specs-from-objects
+                                       (list (com.inuoe.jzon:parse
+                                              (ci-signing-profile
+                                               (ci-signing-rule "{\"type\":\"SigningKey\",\"credentialRef\":{\"secret\":{\"name\":\"key\"}},
+                                                                  \"signingKey\":{\"namespaces\":[\"git\"]}}")))))))
+           ;; Without its Secret, nothing is signed.
+           (is (null (gr8s.agent::node-runtime-signing runtime 101 :pod-pids pids)))
+           (gr8s.resources::create-core-resource
+            store "secrets" (com.inuoe.jzon:parse "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":\"key\",\"namespace\":\"gr8\"},
+                                                    \"data\":{\"ssh-privatekey\":\"cmVhbC1rZXk=\"}}")
+            "gr8")
+           (multiple-value-bind (preamble peer rule) (gr8s.agent::node-runtime-signing runtime 101 :pod-pids pids)
+             (is (equal "real-key" (gethash "privateKey" preamble)))
+             (is (equalp #("git") (gethash "namespaces" preamble)))
+             (is (equal "10.80.32.7" peer))
+             (is (equal "p/signing" rule)))
+           ;; Another Pod's process, which no SigningKey selects, and one in no Pod, get nothing.
+           (is (null (gr8s.agent::node-runtime-signing runtime 200 :pod-pids pids)))
+           (is (null (gr8s.agent::node-runtime-signing runtime 999 :pod-pids pids))))
+      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+;;; The node's agent socket hands a connection it can place to gr8s-ssh agent, after a
+;;; preamble, and reports what the helper says it signed. Here the helper is cat, after
+;;; reporting one signature on stderr; whom the connection is from is this process.
+
+(test the-signing-agent-relays-to-the-helper-and-reports-signatures
+  (let* ((directory (uiop:ensure-directory-pathname
+                     (sb-posix:mkdtemp (namestring (merge-pathnames "gr8s-sign-XXXXXX" (uiop:temporary-directory))))))
+         (program (namestring (merge-pathnames "gr8s-ssh" directory)))
+         (path (namestring (merge-pathnames "agent.sock" directory)))
+         (flows '())
+         (lock (bt:make-lock))
+         (asked '()))
+    (with-open-file (out program :direction :output :if-exists :supersede)
+      (format out "#!/bin/sh~%[ \"$1\" = agent ] || exit 9~%")
+      (format out "echo '{\"namespace\":\"git\",\"key\":\"SHA256:k\",\"hashAlgorithm\":\"sha512\",\"messageHash\":\"ab\"}' >&2~%")
+      (format out "exec cat~%"))
+    (sb-posix:chmod program #o755)
+    ;; Set, not bound: the agent serves each connection on a thread of its own.
+    (setf gr8s.controllers::*egress-ssh-bastion* program)
+    (let ((sink gr8s.controllers::*gateway-flow-sink*)
+          (agent nil))
+      (setf gr8s.controllers::*gateway-flow-sink*
+            (lambda (flow) (bt:with-lock-held (lock) (push flow flows))))
+      (unwind-protect
+           (flet ((exchange ()
+                    (let ((socket (make-instance 'sb-bsd-sockets:local-socket :type :stream)))
+                      (setf asked '())
+                      (unwind-protect
+                           (progn
+                             (sb-bsd-sockets:socket-connect socket path)
+                             (let ((stream (sb-bsd-sockets:socket-make-stream socket :input t :output t
+                                                                                     :element-type 'character)))
+                               (write-line "request" stream)
+                               (force-output stream)
+                               (list (handler-case (read-line stream nil nil) (error () nil))
+                                     (handler-case (read-line stream nil nil) (error () nil)))))
+                        (ignore-errors (sb-bsd-sockets:socket-close socket))))))
+             (let ((placed t))
+               (setf agent (gr8s.controllers::start-signing-agent
+                            (lambda (pid)
+                              (push pid asked)
+                              (and placed
+                                   (values (gr8s.resources::core-object "privateKey" "k" "namespaces" #("git"))
+                                           "10.80.32.7" "p/signing")))
+                            :path path))
+               ;; Anyone may connect: whom they are is the kernel's word.
+               (is (= #o666 (logand #o777 (sb-posix:stat-mode (sb-posix:stat path)))))
+               (destructuring-bind (preamble echoed) (exchange)
+                 (is (equal (list (sb-posix:getpid)) asked))
+                 (is (equal "k" (gethash "privateKey" (com.inuoe.jzon:parse preamble))))
+                 (is (equal "request" echoed)))
+               ;; The report reaches the flows once the helper's stderr is read.
+               (loop repeat 50 until (bt:with-lock-held (lock) flows) do (sleep 0.05))
+               (let* ((flow (bt:with-lock-held (lock) (first flows)))
+                      (l7 (and flow (gethash "l7" flow))))
+                 (is (equal "10.80.32.7" (and flow (gethash "podAddress" flow))))
+                 (is (equal "signature" (and l7 (gethash "type" l7))))
+                 (is (equal "p/signing" (and l7 (gethash "injected" l7))))
+                 (is (equal "git" (and l7 (gethash "namespace" l7))))
+                 (is (equal "ab" (and l7 (gethash "messageHash" l7))))
+                 (is (null (and l7 (nth-value 1 (gethash "privateKey" l7))))))
+               ;; A process the node can't place gets nothing.
+               (setf placed nil)
+               (is (equal '(nil nil) (exchange)))))
+        (when agent (gr8s.controllers::stop-signing-agent agent))
+        (setf gr8s.controllers::*egress-ssh-bastion* nil
+              gr8s.controllers::*gateway-flow-sink* sink)
+        (is (not (probe-file path)))
+        (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))))

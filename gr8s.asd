@@ -458,6 +458,7 @@
                                            (:file "gateway-sklookup")
                                            (:file "egress-proxy")
                                            (:file "egress-ca")
+                                           (:file "signing-agent")
                                            (:file "gateway-controller")
                                            (:file "gateway-listenersets")
                                            (:file "foreign-gateway-leases")
