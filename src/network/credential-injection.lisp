@@ -19,7 +19,8 @@
 (defstruct (injection-rule (:constructor make-injection-rule
                                (&key name profile namespace priority domains schemes paths methods
                                      headers template secret-name secret-key
-                                     (kind :api-key) access-token-key refresh-token-key user ports)))
+                                     (kind :api-key) access-token-key refresh-token-key user ports
+                                     signature-namespaces)))
   "One SecurityProfile rule as the proxy applies it. PATHS is a list of (:prefix or
 :exact . path); SCHEMES, METHODS and PATHS are NIL for any. KIND :api-key overwrites
 HEADERS with TEMPLATE rendered from SECRET-KEY; :oauth-refresh exchanges the Secret's
@@ -27,9 +28,11 @@ REFRESH-TOKEN-KEY in a refresh request and keeps the tokens it returns (podster-
 :client-certificate presents the Secret's tls.crt and tls.key on the upstream TLS
 handshake (podster-wv1w.32), and :ssh-key logs in to the host's SSH on PORTS as USER
 (the client's when NIL) with the Secret's ssh-privatekey through the bastion, checking
-its known_hosts (podster-wv1w.31, .36): both match by host alone."
+its known_hosts (podster-wv1w.31, .36): both match by host alone. :signing-key has
+the node's agent sign the Pod's SSHSIG blobs in SIGNATURE-NAMESPACES with the Secret's
+ssh-privatekey (podster-0ii.4): it is for no host, so DOMAINS is NIL."
   name profile namespace priority domains schemes paths methods headers template secret-name secret-key
-  kind access-token-key refresh-token-key user ports)
+  kind access-token-key refresh-token-key user ports signature-namespaces)
 
 (defstruct (security-profile-spec (:constructor make-security-profile-spec (&key name namespace selector rules)))
   name namespace selector rules)
@@ -64,7 +67,17 @@ injection-rule per (rule, match) pair."
                                                   (equal "ClientCertificate" (gethash "type" transformation)))
                            for ssh-key = (and transformation (equal "SSHKey" (gethash "type" transformation))
                                               (gethash "sshKey" transformation (core-object)))
-                           when (and secret (or api-key refresh certificate ssh-key))
+                           for signing-key = (and transformation (equal "SigningKey" (gethash "type" transformation))
+                                                  (gethash "signingKey" transformation (core-object)))
+                           ;; A signing key is for no host, so it has no matches: one rule.
+                           when (and secret signing-key)
+                             collect (make-injection-rule
+                                      :name (gethash "name" rule) :profile name :namespace namespace
+                                      :priority priority :kind :signing-key
+                                      :secret-name (gethash "name" secret)
+                                      :signature-namespaces
+                                      (or (%sp-strings (gethash "namespaces" signing-key)) '("git")))
+                           when (and secret (not signing-key) (or api-key refresh certificate ssh-key))
                              append (loop for match across (gethash "match" rule #())
                                           ;; A certificate or SSH key covers the whole connection, so
                                           ;; a match narrowed to paths or methods can't hold: it is
@@ -134,6 +147,10 @@ profile name), each profile's in written order."
                   (member port (injection-rule-ports rule))
                   (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))))
            rules))
+
+(defun signing-key-rule (rules)
+  "The first of RULES signing with a key (podster-0ii.4), or NIL."
+  (find :signing-key rules :key #'injection-rule-kind))
 
 (defun injection-host-p (rules host)
   "True when one of RULES names HOST for TLS or HTTP: the proxy must terminate TLS for

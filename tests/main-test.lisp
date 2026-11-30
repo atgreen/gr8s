@@ -1069,7 +1069,7 @@ does; --kubelet-port moves them, and 0 turns them off."
   ;; podster-wv1w.37: admission took ClientCertificate and SSHKey, and the guide
   ;; still said anything but ApiKey and OAuthRefresh was rejected.
   (let ((output (with-output-to-string (stream) (gr8s.server::print-skill stream))))
-    (dolist (type '("ApiKey" "OAuthRefresh" "ClientCertificate" "SSHKey" "gr8s-ssh" "sshKey.ports"
+    (dolist (type '("ApiKey" "OAuthRefresh" "ClientCertificate" "SSHKey" "gr8s-ssh" "sshKey.ports" "SigningKey"
                     "gr8_" "gr8s.io/stand-in-expires"))
       (is (search type output) "the guide doesn't mention ~A" type))))
 

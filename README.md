@@ -262,6 +262,8 @@ machine's gr8s node, and the node, not the agent, decides what it can do:
 - **Credentials:** the agent holds stand-ins; the egress proxy puts the real token
   into requests to the host it belongs to, and nowhere else. Client certificates
   and SSH keys never enter the sandbox: the proxy presents them on the connection.
+  Nor does a signing key: the node's agent signs the sandbox's git commits with it,
+  and logs each signature.
 - **Everything seen:** each lookup, connection and HTTP request is a flow event,
   live on the gr8s dashboard or shipped over OpenTelemetry.
 

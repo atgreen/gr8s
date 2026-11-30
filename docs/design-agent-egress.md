@@ -428,6 +428,22 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
   another rule would inject into HTTPS (`ssh.github.com` on 443 is SSH). The host's
   key is looked up for that port, so a port other than 22 needs a `[host]:port` entry
   in known_hosts. A missing key, known_hosts or CA refuses the connection.
+- **Signing keys** (podster-0ii.4). A rule whose `tokenTransformation` is
+  `type: SigningKey` (optionally `signingKey: {namespaces: [git]}`, git by default)
+  names a Secret holding `ssh-privatekey`, and takes no `match`: it is for no host.
+  The node listens at `/run/gr8s/ssh-agent.sock`, outside the state directory so a
+  gr8 sandbox can reach it, and gr8 points the sandbox's `SSH_AUTH_SOCK` there and
+  sets git's `gpg.format=ssh`. Who connects is the kernel's word: SO_PEERCRED's PID,
+  found among the processes of a Pod's containers, names the Pod, and only a Pod a
+  SigningKey rule selects gets an agent. Its connection goes to `gr8s-ssh agent`,
+  which lists that one key and signs SSHSIG blobs (what `ssh-keygen -Y sign` asks
+  for) in the rule's namespaces and nothing else: not an SSH login's session, so the
+  key logs in nowhere, and not another namespace. It takes and removes no keys. Each
+  signature is a flow event of type `signature` naming the rule, the namespace, the
+  key's fingerprint and the hash of what was signed. The key should be one of its own,
+  registered as a signing key, so the sandbox's commits verify but stay
+  distinguishable from the user's: a stolen agent signs only commits, for as long as
+  the run lasts.
 - **Domain fronting.** A TLS connection the proxy doesn't terminate is admitted by its
   SNI; a different Host inside it reaches whatever that server routes it to. Hosts
   with an injected credential, and a gr8 sandbox's hosts, are terminated, and their
