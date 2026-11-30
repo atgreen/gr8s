@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: 2026 Anthony Green
+# SPDX-License-Identifier: Apache-2.0
+#
+# The release's Lisp toolchain: SBCL 2.6.10 and ocicl 2.21.0, built from their pinned
+# commits, rather than relying on different distro compiler versions or
+# cross-compiling dumped images. No distro with the release's glibc floor (2.39)
+# packages SBCL 2.6.10, so it is built once per runner image and cached
+# (podster-1u2u).
+#
+# A tag's run reads only its own caches and main's, so toolchain-cache.yml builds this
+# on main for every release to restore; release.yml uses it too, and builds it on a
+# miss (podster-oju4).
+
+name: Lisp toolchain
+description: SBCL 2.6.10 and ocicl 2.21.0 in ~/.local, from the cache or built
+inputs:
+  runner:
+    description: The runner image, which keys the cache
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Cache SBCL 2.6.10 and ocicl 2.21.0
+      id: toolchain
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.local
+        key: toolchain-sbcl-ee8952af37ab5a2a2408e7bddd966f2a903ffe9d-ocicl-a8607c9b8c7bcc375d553cebd866b120022a23b3-${{ inputs.runner }}
+
+    - name: Install bootstrap compiler
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y sbcl build-essential
+
+    - name: Check out SBCL 2.6.10
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: sbcl/sbcl
+        ref: ee8952af37ab5a2a2408e7bddd966f2a903ffe9d
+        path: build/sbcl
+        persist-credentials: false
+
+    - name: Build and install SBCL
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: build/sbcl
+      run: |
+        # The pinned checkout is a bare commit, so SBCL's build cannot `git
+        # describe` a version; supply the one the pin corresponds to.
+        echo '"2.6.10"' > version.lisp-expr
+        sh make.sh --fancy --prefix="$HOME/.local"
+        sh install.sh
+
+    - name: Check out ocicl 2.21.0
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: ocicl/ocicl
+        ref: a8607c9b8c7bcc375d553cebd866b120022a23b3
+        path: build/ocicl-tool
+        persist-credentials: false
+
+    - name: Build ocicl
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: build/ocicl-tool
+      run: PATH="$HOME/.local/bin:$PATH" sbcl --noinform --non-interactive --load setup.lisp
+
+    - name: Configure SBCL and ocicl
+      shell: bash
+      run: |
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$PATH"
+        test "$(sbcl --version)" = "SBCL 2.6.10"
+        ocicl setup > "$HOME/.sbclrc"
