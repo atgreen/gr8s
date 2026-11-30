@@ -37,15 +37,30 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install bootstrap compiler and build tools
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y sbcl build-essential curl ca-certificates \
+          sudo apt-get install -y build-essential curl ca-certificates \
             binutils cpio gzip python3 libzstd-dev libssl-dev libffi-dev
 
       # Build the same SBCL on both native architectures, rather than relying
       # on different distro compiler versions or cross-compiling dumped images.
+      # No distro with the release's glibc floor (2.39) packages SBCL 2.6.10, so
+      # build it and ocicl from their pinned commits once per runner image and
+      # cache them (podster-1u2u).
+      - name: Cache SBCL 2.6.10 and ocicl 2.21.0
+        id: toolchain
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.local
+          key: toolchain-sbcl-ee8952af37ab5a2a2408e7bddd966f2a903ffe9d-ocicl-a8607c9b8c7bcc375d553cebd866b120022a23b3-${{ matrix.runner }}
+
+      - name: Install bootstrap compiler
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: sudo apt-get install -y sbcl
+
       - name: Check out SBCL 2.6.10
+        if: steps.toolchain.outputs.cache-hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: sbcl/sbcl
@@ -54,6 +69,7 @@ jobs:
           persist-credentials: false
 
       - name: Build and install SBCL
+        if: steps.toolchain.outputs.cache-hit != 'true'
         working-directory: build/sbcl
         run: |
           # The pinned checkout is a bare commit, so SBCL's build cannot `git
@@ -61,9 +77,9 @@ jobs:
           echo '"2.6.10"' > version.lisp-expr
           sh make.sh --fancy --prefix="$HOME/.local"
           sh install.sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Check out ocicl 2.21.0
+        if: steps.toolchain.outputs.cache-hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ocicl/ocicl
@@ -71,10 +87,16 @@ jobs:
           path: build/ocicl-tool
           persist-credentials: false
 
-      - name: Build and configure ocicl
+      - name: Build ocicl
+        if: steps.toolchain.outputs.cache-hit != 'true'
         working-directory: build/ocicl-tool
+        run: PATH="$HOME/.local/bin:$PATH" sbcl --noinform --non-interactive --load setup.lisp
+
+      - name: Configure SBCL and ocicl
         run: |
-          sbcl --noinform --non-interactive --load setup.lisp
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          test "$(sbcl --version)" = "SBCL 2.6.10"
           ocicl setup > "$HOME/.sbclrc"
 
       - name: Install Go
@@ -90,6 +112,14 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: scripts/build-release.sh
+
+      # gr8s links glibc dynamically, and the README promises it runs on glibc
+      # 2.39 or later (Ubuntu 24.04, EL10). Refuse a build that needs newer.
+      - name: Check gr8s needs glibc 2.39 at most
+        run: |
+          newest=$(objdump -T build/gr8s | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -1)
+          echo "gr8s needs glibc $newest"
+          printf '%s\n2.39\n' "$newest" | sort -V -C
 
       - name: Upload release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
