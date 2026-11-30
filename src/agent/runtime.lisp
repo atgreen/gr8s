@@ -236,6 +236,27 @@ for a gr8 sandbox, its programs nearest first; T for any other Pod."
               (values allowed reason executables
                       (gr8s.network::gr8-sandbox-enforcement pod sandbox-profiles namespace-labels))))))))
 
+(defun node-runtime-client-certificate (node-runtime peer host)
+  "The client certificate a SecurityProfile selecting the Pod at PEER presents to HOST
+(podster-wv1w.32): (values chain key), :unavailable when its Secret is missing or
+unreadable, which refuses the connection, or NIL when none does."
+  (destructuring-bind (&optional ip-map specs cluster-policies profiles &rest more)
+      (node-runtime-egress-view node-runtime)
+    (declare (ignore specs cluster-policies more))
+    (let* ((pod (and ip-map (gethash peer ip-map)))
+           (rule (and pod (gr8s.network::client-certificate-rule
+                           (gr8s.network::pod-injection-rules pod profiles) host))))
+      (when rule
+        (let ((secret (ignore-errors
+                       (gr8s.resources::get-core-resource
+                        (node-runtime-store node-runtime) "secrets" (gr8s.network::injection-rule-namespace rule)
+                        (gr8s.network::injection-rule-secret-name rule)))))
+          (multiple-value-bind (chain key)
+              (and secret (gr8s.controllers::egress-client-certificate
+                           (gr8s.network::secret-credential secret "tls.crt")
+                           (gr8s.network::secret-credential secret "tls.key")))
+            (if chain (values chain key) :unavailable)))))))
+
 (defun node-runtime-egress-injector (node-runtime peer host scheme)
   "For the Pod at PEER, a request matcher injecting credentials into its requests to HOST
 over SCHEME, or NIL when no SecurityProfile selecting it names HOST (podster-wv1w.3). The
@@ -256,7 +277,10 @@ stand-in (podster-wv1w.27)."
       (when (and rules (gr8s.network::injection-host-p rules host))
         (lambda (method path)
           (let ((rule nil) (secret nil) (swaps nil))
-            (dolist (candidate (gr8s.network::matching-injection-rules rules host scheme method path))
+            ;; A client certificate goes on the handshake, not in a header (podster-wv1w.32).
+            (dolist (candidate (remove :client-certificate
+                                       (gr8s.network::matching-injection-rules rules host scheme method path)
+                                       :key #'gr8s.network::injection-rule-kind))
               ;; Qualified: gr8s.agent has no GET-CORE-RESOURCE of its own, and unqualified
               ;; the call signalled UNDEFINED-FUNCTION, which IGNORE-ERRORS made "no
               ;; credential", so no node ever injected one (podster-sxfe).
@@ -1593,6 +1617,9 @@ the node from starting."
                ;; Which program in a gr8 sandbox may reach a host (podster-wv1w.13).
                :binaries (lambda (peer peer-port host)
                            (node-runtime-binary-verdict node-runtime peer peer-port host))
+               ;; A SecurityProfile's client certificate for the host (podster-wv1w.32).
+               :client-certificate (lambda (peer host)
+                                     (node-runtime-client-certificate node-runtime peer host))
                ;; A gr8 run reaches the API server by a name of its own (podster-1prn).
                :upstream-trust (lambda (peer host) (node-runtime-cluster-upstream node-runtime peer host))
                :fixed-names (let ((names (make-hash-table :test #'equal)))

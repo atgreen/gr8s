@@ -298,9 +298,10 @@ to have been dialled to; DECISIONS and CONNECTS return what was reported and dia
 
 ;;; Credential injection (podster-wv1w.3).
 
-(defun egress-echo-upstream (&key tls-chain tls-key)
+(defun egress-echo-upstream (&key tls-chain tls-key client-trust)
   "An HTTP/1.1 upstream on a kernel port that answers each request with its own head as
-the body, over TLS when TLS-CHAIN is given. Returns (values stop port)."
+the body, over TLS when TLS-CHAIN is given, demanding a client certificate issued by one
+of CLIENT-TRUST when given. Returns (values stop port)."
   (let* ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp))
          (stop (list nil)) (port nil))
     (setf (sb-bsd-sockets:sockopt-reuse-address socket) t)
@@ -315,7 +316,12 @@ the body, over TLS when TLS-CHAIN is given. Returns (values stop port)."
                          (let* ((client (sb-bsd-sockets:socket-accept socket))
                                 (raw (gr8s.controllers::egress-socket-stream client))
                                 (stream (if tls-chain
-                                            (pure-tls:make-tls-server-stream raw :certificate tls-chain :key tls-key)
+                                            (if client-trust
+                                                (pure-tls:make-tls-server-stream
+                                                 raw :certificate tls-chain :key tls-key
+                                                     :verify pure-tls:+verify-required+
+                                                     :trust-store (pure-tls::make-trust-store :certificates client-trust))
+                                                (pure-tls:make-tls-server-stream raw :certificate tls-chain :key tls-key))
                                             raw)))
                            (unwind-protect
                                 (loop for head = (gr8s.controllers::egress-read-http-head stream)
@@ -363,7 +369,7 @@ read the response. Returns (values status body)."
               (babel:octets-to-string body :encoding :latin-1)))))
 
 (defmacro with-injecting-proxy ((port &key matcher mint (upstream-port '(error "upstream")) names dialed
-                                         inspect request-report)
+                                         inspect request-report client-certificate)
                                 &body body)
   "NAMES and DIALED, when given, are the proxy's name table and the address every
 connection is taken to have been dialled to (podster-wv1w.8). INSPECT and REQUEST-REPORT
@@ -378,6 +384,7 @@ are the proxy's (podster-wv1w.11)."
                      :inject (lambda (peer host scheme) (declare (ignore peer scheme))
                                (and (equal host "api.example.test") ,matcher))
                      :mint ,mint
+                     :client-certificate ,client-certificate
                      :inspect ,inspect
                      :request-report ,request-report
                      :upstream-verify pure-tls:+verify-none+
@@ -474,6 +481,60 @@ are the proxy's (podster-wv1w.11)."
                             (is (= 200 status))
                             (is (search "x-api-key: sk-real" body))))
                      (ignore-errors (sb-bsd-sockets:socket-close socket)))))
+            (funcall stop)))))))
+
+;;; A client certificate (podster-wv1w.32): presented on the upstream handshake, never
+;;; seen by the client, and a connection whose certificate can't be read is refused.
+
+(defun egress-test-client-certificate ()
+  "A client-authentication leaf and its key, as PEM, and the CA that issued it, parsed."
+  (multiple-value-bind (ca-key ca-public) (ironclad:generate-key-pair :secp256r1)
+    (let ((ca (pure-tls:parse-certificate (gr8s.security::ca-certificate-der ca-key ca-public :common-name "client ca"))))
+      (multiple-value-bind (key public) (ironclad:generate-key-pair :secp256r1)
+        (values (pure-tls/acme::wrap-pem
+                 "CERTIFICATE"
+                 (gr8s.security::certificate-der
+                  (pure-tls/acme::encode-subject "client ca") (pure-tls/acme::encode-subject "me")
+                  (pure-tls/acme::encode-ec-public-key public)
+                  (list (pure-tls/acme::encode-critical-extension
+                         gr8s.security::+oid-key-usage+ (pure-tls/acme::encode-bit-string #(#xa0) 5))
+                        (pure-tls/acme::encode-extension
+                         gr8s.security::+oid-extended-key-usage+
+                         (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid gr8s.security::+oid-client-auth+))))
+                  ca-key :issuer-certificate ca))
+                (pure-tls/acme::encode-ec-private-key-pem key)
+                ca)))))
+
+(test egress-proxy-presents-a-client-certificate-upstream
+  (multiple-value-bind (client-pem client-key-pem client-ca) (egress-test-client-certificate)
+    (multiple-value-bind (client-chain client-key) (gr8s.controllers::egress-client-certificate client-pem client-key-pem)
+      (is (= 1 (length client-chain)))
+      (is (null (gr8s.controllers::egress-client-certificate client-pem nil)))
+      (is (null (gr8s.controllers::egress-client-certificate "not a certificate" client-key-pem)))
+      (multiple-value-bind (upstream-chain upstream-key)
+          (multiple-value-bind (certificate-pem key-pem) (gr8s.controllers::cm-issue-leaf :dns-names '("api.example.test"))
+            (egress-test-pem-material certificate-pem key-pem))
+        (multiple-value-bind (stop upstream) (egress-echo-upstream :tls-chain upstream-chain :tls-key upstream-key
+                                                                   :client-trust (list client-ca))
+          (unwind-protect
+               (flet ((ask (certificate)
+                        (with-injecting-proxy (port :matcher (lambda (method path) (declare (ignore method path)) nil)
+                                                    :mint (egress-test-ca-minter) :upstream-port upstream
+                                                    :client-certificate certificate)
+                          (multiple-value-bind (raw socket) (egress-test-client port)
+                            (unwind-protect
+                                 (ignore-errors
+                                  (egress-test-request (pure-tls:make-tls-client-stream raw :hostname "api.example.test"
+                                                                                            :verify pure-tls:+verify-none+)
+                                                       "api.example.test" "/x" :stand-in nil))
+                              (ignore-errors (sb-bsd-sockets:socket-close socket)))))))
+                 (is (eql 200 (ask (lambda (peer host) (declare (ignore peer))
+                                     (and (equal host "api.example.test") (values client-chain client-key))))))
+                 ;; Without one, the upstream refuses the handshake -- the session the
+                 ;; first connection's certificate authenticated is not resumed -- and
+                 ;; with one unreadable, the proxy refuses rather than go without.
+                 (is (null (ask nil)))
+                 (is (null (ask (lambda (peer host) (declare (ignore peer host)) :unavailable)))))
             (funcall stop)))))))
 
 ;;; A gr8 sandbox's egress is inspected (podster-wv1w.11): TLS terminated, every request
