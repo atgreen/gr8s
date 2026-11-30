@@ -18,12 +18,17 @@ binds it (method and path) before taking the request lease (podster-urj).")
 (defun store-access-unavailable (message)
   (error 'kubernetes-error :status-code 503 :reason "ServiceUnavailable" :message message))
 
+(define-condition store-closed (kubernetes-error) ()
+  (:documentation "The store refused an operation because access to it is closed,
+for a checkpoint or a restore. CALL-WAITING-OUT-STORE-CHECKPOINTS tells them apart."))
+
 (defun ensure-store-available (store)
   "Called under the raw store lock. Existing request leases may finish draining."
   (when (and (pod-store-access-blocked store)
              (not (and (eq :draining (pod-store-access-blocked store))
                        (eq store *store-request-lease*))))
-    (store-access-unavailable "Application restore is blocking store access")))
+    (error 'store-closed :status-code 503 :reason "ServiceUnavailable"
+                         :message "Application restore is blocking store access")))
 
 (defparameter *store-quiesce-patience-seconds* 20
   "How long a new request waits for a checkpoint's quiesce to end before it is
@@ -45,6 +50,42 @@ do retry. A store closed for a restore is not waited on: that stays a 503."
                                         :message "A checkpoint is holding the application store; retry shortly"))
              (bt:condition-wait (pod-store-access-reopened store) (pod-store-lock store)
                                 :timeout (min 1d0 (float remaining 1d0))))))
+
+(defun await-store-checkpoint-end (store deadline)
+  "Wait, holding no lock of the caller's, while a checkpoint has STORE closed.
+T once the store is open; NIL when a restore holds it or DEADLINE (internal
+real time) passes first."
+  (bt:with-lock-held ((pod-store-lock store))
+    (loop
+      (cond ((null (pod-store-access-blocked store)) (return t))
+            ((not (pod-store-access-block-brief-p store)) (return nil)))
+      (let ((remaining (/ (- deadline (get-internal-real-time)) internal-time-units-per-second)))
+        (unless (plusp remaining) (return nil))
+        (bt:condition-wait (pod-store-access-reopened store) (pod-store-lock store)
+                           :timeout (min 1d0 (float remaining 1d0)))))))
+
+(defun call-waiting-out-store-checkpoints (store function
+                                           &key (patience *store-quiesce-patience-seconds*))
+  "Call FUNCTION and return its values. When the store refuses it because a
+checkpoint has the store closed, wait for the checkpoint to end and call
+FUNCTION again, for up to PATIENCE seconds in all. For work outside a request
+that runs again anyway, such as a reconcile step: a checkpoint closes the store
+for well under a second, but under churn it did so twice a minute and a step
+that met it failed its whole pass (podster-flml). A store closed for a restore
+is not waited on. The caller must hold none of the store's locks, since the
+checkpoint needs them to finish; one that does gets the refusal at once."
+  (let ((deadline (+ (get-internal-real-time)
+                     (round (* patience internal-time-units-per-second)))))
+    (loop
+      (handler-case (return (funcall function))
+        (store-closed (condition)
+          ;; Inside a transaction the store lock is held, so that case is covered too.
+          (unless (and (notany #'sb-thread:holding-mutex-p
+                               (list (pod-store-lock store) (pod-store-workload-lock store)
+                                     (pod-store-credential-lock store)
+                                     (pod-store-consensus-write-lock store)))
+                       (await-store-checkpoint-end store deadline))
+            (error condition)))))))
 
 (defun end-brief-store-quiesce (store)
   "Stop treating the current block as a checkpoint's: what holds the store

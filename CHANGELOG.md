@@ -35,6 +35,17 @@ the Kubernetes API version with a gr8s release suffix (see
   now leave out claims on network filesystems, and the emptyDir usage walk, like
   `du -x`, no longer steps into a mount beneath the volume. Both find mounts in
   `/proc/self/mountinfo`, which never asks a server.
+- A reconcile step that meets a checkpoint waits it out and runs again (podster-flml).
+  A step failed its whole pass with "Application restore is blocking store access"
+  when it reached the store while a checkpoint had it closed. Under KubeVirt's churn
+  a leader closed the store about twice a minute, and the step that publishes
+  service discovery and renewed projected tokens failed almost every pass. A step
+  waits up to 20 seconds for a checkpoint; a restore still fails it at once.
+- An agent says when its snapshot applications keep being superseded before they
+  reach every Pod (podster-1n03). Each application starts again from the first Pod,
+  so while that lasts the Pods late in the order get no renewed projected token and
+  nothing reported it. After a minute the agent logs where the applications stop,
+  once a minute, and logs again when one reaches every Pod.
 
 ## [v1.37.2-gr8s.15] — 2026-11-30
 

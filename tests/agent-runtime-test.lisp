@@ -1308,3 +1308,32 @@ process count against the kernel ceiling; and the heartbeat carries all three."
              ;; Nothing was collected, so a later reader asks again.
              (is (zerop (gr8s.controllers::control-plane-runtime-resource-metrics-at runtime))))
         (setf sb-ext:*invoke-debugger-hook* hook)))))
+
+;;; podster-1n03: a laptop agent stopped writing renewed projected tokens into
+;;; running Pods while its store received them, and logged nothing. One way that
+;;; happens: each snapshot application starts again from the first Pod, and one
+;;; superseded before it reaches the rest leaves them unreconciled. The agent now
+;;; says so when that has lasted a minute.
+
+(test an-agent-reports-snapshot-applications-that-never-reach-every-pod
+  (let* ((node (gr8s.agent::%make-node-runtime :runtime t))
+         (pod (node-log-test-pod "late"))
+         (second internal-time-units-per-second)
+         (gr8s.agent::*pod-pass-stall-report-seconds* 60))
+    (flet ((supersede (at)
+             (let ((*error-output* (make-string-output-stream)))
+               (gr8s.agent::note-pod-pass-superseded node pod 3 9 at)
+               (get-output-stream-string *error-output*))))
+      (is (string= "" (supersede (* 1000 second))) "the first one starts the clock")
+      (is (string= "" (supersede (* 1059 second))) "under a minute is not reported")
+      (let ((report (supersede (* 1060 second))))
+        (is (search "for 60s" report))
+        (is (search "/late, 3 of 9" report)))
+      (is (string= "" (supersede (* 1100 second))) "reported once a minute, not on every pass")
+      (is (plusp (length (supersede (* 1120 second)))))
+      (let ((*error-output* (make-string-output-stream)))
+        (gr8s.agent::note-pod-pass-completed node)
+        (is (search "reached every Pod again" (get-output-stream-string *error-output*))))
+      (is (null (gr8s.agent::node-runtime-pod-pass-superseded-since node)))
+      (is (string= "" (supersede (* 2000 second))) "a completed pass starts the clock over")
+      (is (string= "" (supersede (* 2030 second)))))))

@@ -23,6 +23,7 @@
    #:advance-replicated-pod-revision-unlocked
    #:approximate-heap-bytes
    #:assign-generated-pod-name-unlocked
+   #:call-waiting-out-store-checkpoints
    #:clear-replicated-pod-state-unlocked
    #:configure-store-policy
    #:create-pod
