@@ -57,6 +57,14 @@ the Kubernetes API version with a gr8s release suffix (see
   Servers other machines join listen as before. The packages keep an existing
   `server.env`; add `--listen 127.0.0.1` to one by hand. docs/installing.md says how
   to open a server up for other machines.
+- A Pod's binding to a Node goes through admission webhooks, as upstream's does
+  (podster-g4nm.40). A webhook whose rules name `pods/binding` gets a CREATE with the
+  Binding as its object; a mutating one can change the Binding, a validating one can
+  refuse it, and `failurePolicy` applies. Before, no webhook saw a binding.
+- The node's log line for a refused egress connection escapes the host name
+  (podster-g4nm.41). The workload chose that name, so a newline or terminal escape in
+  it could forge log lines; such characters now print percent-encoded, as in flow
+  records.
 
 ## [v1.37.2-gr8s.15] — 2026-11-30
 
