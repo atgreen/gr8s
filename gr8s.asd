@@ -280,6 +280,7 @@
                              (:file "kubelet/runtime-deletion")
                              (:file "kubelet/pod-conditions")
                              (:file "runtime/runtime-assets")
+                             (:file "runtime/mount-table")
                              (:module "network"
                               :serial t
                               :components ((:file "integration")
@@ -695,6 +696,7 @@
                              (:file "kubelet-server-test")
                              (:file "kubelet-cadvisor-test")
                              (:file "kubelet-metrics-test")
+                             (:file "network-filesystem-test")
                              (:file "apiserver-metrics-test")
                              (:file "scheduler-metrics-test")
                              (:file "crd-api-test")

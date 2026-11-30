@@ -521,34 +521,41 @@ A container running as any user can write here, and a user mount at the path tak
       (runtime-ensure runtime pod)
       observed))
 
-(defun directory-disk-bytes (path)
-  "Return the file bytes under directory PATH, never following symbolic links; sparse holes count."
-  (let ((total 0) (directory (handler-case (sb-posix:opendir path) (sb-posix:syscall-error () nil))))
-    (when directory
-      (unwind-protect
-           (loop for entry = (sb-posix:readdir directory)
-                 until (sb-alien:null-alien entry)
-                 do (let ((name (sb-posix:dirent-name entry)))
-                      (unless (member name '("." "..") :test #'equal)
-                        (let* ((child (concatenate 'string (string-right-trim "/" path) "/" name))
-                               (stat (handler-case (sb-posix:lstat child) (sb-posix:syscall-error () nil))))
-                          (when stat
-                            (if (= sb-posix:s-ifdir (logand (sb-posix:stat-mode stat) sb-posix:s-ifmt))
-                                (incf total (directory-disk-bytes child))
-                                (incf total (sb-posix:stat-size stat))))))))
-        (sb-posix:closedir directory)))
-    total))
+(defun directory-disk-bytes (path &optional (mount-table (read-mount-table)))
+  "Return the file bytes under directory PATH, never following symbolic links; sparse holes count.
+As du -x does, a mount beneath PATH is left out, and is found in MOUNT-TABLE rather than by
+stat, which on a hung network filesystem would never return; a PATH on one counts nothing."
+  (if (path-on-network-filesystem-p path mount-table)
+      0
+      (let ((total 0) (directory (handler-case (sb-posix:opendir path) (sb-posix:syscall-error () nil))))
+        (when directory
+          (unwind-protect
+               (loop for entry = (sb-posix:readdir directory)
+                     until (sb-alien:null-alien entry)
+                     do (let ((name (sb-posix:dirent-name entry)))
+                          (unless (member name '("." "..") :test #'equal)
+                            (let* ((child (concatenate 'string (string-right-trim "/" path) "/" name))
+                                   (stat (and (not (assoc child mount-table :test #'string=))
+                                              (handler-case (sb-posix:lstat child) (sb-posix:syscall-error () nil)))))
+                              (when stat
+                                (if (= sb-posix:s-ifdir (logand (sb-posix:stat-mode stat) sb-posix:s-ifmt))
+                                    (incf total (directory-disk-bytes child mount-table))
+                                    (incf total (sb-posix:stat-size stat))))))))
+            (sb-posix:closedir directory)))
+        total)))
 
 (defmethod runtime-ephemeral-usage ((runtime containerd-runtime) pod)
   "Measure writable layers through CRI and disk-backed emptyDirs from their agent-owned directories."
-  (let ((sandbox (containerd-owned-sandbox runtime (pod-uid pod))))
+  (let ((sandbox (containerd-owned-sandbox runtime (pod-uid pod)))
+        (mount-table (read-mount-table)))
     (when sandbox
       (let ((usage (loop for volume across (gethash "volumes" (gethash "spec" (pod-to-object pod)) #())
                          for source = (gethash "emptyDir" volume)
                          when (and source (not (equal "Memory" (gethash "medium" source))))
                            collect (cons (gethash "name" volume)
                                          (directory-disk-bytes
-                                          (namestring (pod-volume-directory runtime pod (gethash "name" volume))))))))
+                                          (namestring (pod-volume-directory runtime pod (gethash "name" volume)))
+                                          mount-table)))))
         (values
          (cri-container-writable-bytes (containerd-runtime-socket-path runtime) (cri-pod-sandbox-info-id sandbox))
          (reduce #'+ usage :key #'cdr)

@@ -5,7 +5,10 @@
 ;;;; Mount NFS shares for Pods through mount(2), without mount.nfs on the host.
 ;;;; A hard mount of an unreachable server can block its caller indefinitely, so
 ;;;; every call that may touch the server runs on its own thread with a bounded
-;;;; wait: one dead server delays its own Pods, never the agent's other work.
+;;;; wait, so the caller moves on. That thread still can't stop for a GC while the
+;;;; kernel holds it, and a GC waits for every thread, so a server that hangs
+;;;; mid-call still stalls the whole process (podster-jelr); nothing that only
+;;;; measures or walks a volume may touch one (see runtime/mount-table.lisp).
 
 (in-package #:gr8s.kubelet)
 

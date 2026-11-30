@@ -8,6 +8,10 @@
   (:import-from #:gr8s.foundation
    #:+gr8s-version+)
   (:export
+   #:network-filesystem-type-p
+   #:parse-mount-table
+   #:path-on-network-filesystem-p
+   #:read-mount-table
    #:*running-pod-cancellation-deferred*
    #:*running-pod-cancellation-pending*
    #:*running-pod-convergence*
