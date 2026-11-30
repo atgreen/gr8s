@@ -436,3 +436,58 @@ front with one clear line, rather than failing deep in startup (podster-983-adja
         (setf (getf options :node-port) 9444)
         (gr8s.server::check-serve-ha-endpoint root options)
         (is (= 9444 (gethash "port" (gr8s.store::read-private-generation-json path))))))))
+
+(test a-single-machine-server-is-one-no-other-machine-can-reach
+  ;; podster-o7bo: the packaged server.env (what gr8 starts) passes --listen 127.0.0.1
+  ;; and leaves the node endpoint on loopback, so no agent can join. Only that server
+  ;; keeps its kubelet and image peers on --listen too; a cluster other machines join
+  ;; is as it was, though its admin API is on loopback (scripts/e2e-two-node.sh).
+  (flet ((single (&rest arguments)
+           (gr8s.server::serve-single-machine-p (gr8s.server::parse-serve-options arguments))))
+    (is-true (single "--listen" "127.0.0.1"))
+    (is-true (single "--listen" "127.0.0.1" "--node-listen" "127.0.0.1"))
+    (is-false (single))
+    (is-false (single "--listen" "0.0.0.0"))
+    (is-false (single "--listen" "192.0.2.10"))
+    (is-false (single "--listen" "127.0.0.1" "--port" "16443"
+                      "--node-listen" "192.0.2.10" "--node-address" "192.0.2.10"))
+    (is-false (single "--listen" "127.0.0.1" "--node-address" "192.0.2.10"))
+    (is-false (single "--listen" "127.0.0.1" "--raft-init"))
+    (is-false (single "--listen" "127.0.0.1" "--browser-listen" "127.0.0.1:8080"))))
+
+(test a-single-machine-servers-listeners-stay-on-this-machine
+  ;; podster-o7bo: the kubelet and image peers follow --listen on a single-machine
+  ;; server; Pods reach its API at the Service address, which this host holds, since
+  ;; loopback is each Pod's own. Every other server binds and advertises as before.
+  (let ((single (gr8s.server::parse-serve-options '("--listen" "127.0.0.1")))
+        (joined (gr8s.server::parse-serve-options
+                 '("--listen" "127.0.0.1" "--port" "16443"
+                   "--node-listen" "192.0.2.10" "--node-address" "192.0.2.10")))
+        (default (gr8s.server::parse-serve-options '("--node-address" "192.0.2.10"))))
+    (is (equal "127.0.0.1" (gr8s.server::serve-node-listener-address single)))
+    (is (equal "0.0.0.0" (gr8s.server::serve-node-listener-address joined)))
+    (is (equal "0.0.0.0" (gr8s.server::serve-node-listener-address default)))
+    (is (equal "10.96.0.1" (gr8s.server::serve-in-cluster-api-address single)))
+    (is (equal "192.0.2.10" (gr8s.server::serve-in-cluster-api-address joined)))
+    (is (equal "192.0.2.10" (gr8s.server::serve-in-cluster-api-address default)))
+    (is (equal "10.96.0.1" (gr8s.server::serve-in-cluster-api-listen-address single)))
+    (is (equal "0.0.0.0" (gr8s.server::serve-in-cluster-api-listen-address joined)))
+    (is (equal "0.0.0.0" (gr8s.server::serve-in-cluster-api-listen-address default)))
+    ;; The admin API on 127.0.0.1:6443 doesn't serve the Pods' endpoint, so the
+    ;; in-cluster listener starts beside it, on another address and so no collision.
+    (is-false (gr8s.server::external-api-covers-in-cluster-endpoint-p
+               "127.0.0.1" 6443 (gr8s.server::serve-in-cluster-api-address single) 6443))))
+
+(test a-single-machine-server-reaches-its-own-kubelet-on-listen
+  ;; podster-o7bo: the API server's node proxy dials the node's address, a LAN one;
+  ;; a single-machine kubelet listens on --listen alone, so that dial goes there.
+  ;; A Pod (metrics-server listens on 10250 too) is dialled where it is.
+  (let ((single (gr8s.server::parse-serve-options '("--listen" "127.0.0.1")))
+        (default (gr8s.server::parse-serve-options '()))
+        (host '("192.0.2.10" "10.96.0.1" "127.0.0.1")))
+    (flet ((dial (options address port)
+             (gr8s.server::serve-local-dial-address options address port host)))
+      (is (equal "127.0.0.1" (dial single "192.0.2.10" 10250)))
+      (is (equal "10.88.0.7" (dial single "10.88.0.7" 10250)))
+      (is (equal "192.0.2.10" (dial single "192.0.2.10" 8443)))
+      (is (equal "192.0.2.10" (dial default "192.0.2.10" 10250))))))

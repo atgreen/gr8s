@@ -329,13 +329,14 @@ leaving cross-node P2P fetches silently unreachable.")
 (defun start-node-image-distribution
     (directory tracker-call tracker-close ca-certificate-path certificate-path
      private-key-path advertise-address
-     &key (peer-port +image-peer-default-port+) (mirror-port 0))
-  "Start this node's mTLS BitTorrent seeder and loopback OCI mirror."
+     &key (peer-host "0.0.0.0") (peer-port +image-peer-default-port+) (mirror-port 0))
+  "Start this node's mTLS BitTorrent seeder on PEER-HOST and its loopback OCI mirror."
   (let* ((directory (uiop:ensure-directory-pathname directory))
          (pki (load-image-peer-pki ca-certificate-path))
          (peer-id (ensure-image-peer-id directory))
          (peer-server (start-image-peer-server
-                       pki certificate-path private-key-path peer-id :port peer-port))
+                       pki certificate-path private-key-path peer-id
+                       :host peer-host :port peer-port))
          (peer-fetch
            (lambda (temporary digest metainfo peers)
              (let* ((torrent (gr8s.image-distribution::parse-oci-blob-torrent

@@ -626,8 +626,9 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
 ;;; The agent side
 
 (defun start-agent-kubelet-server (options node-name runtime &key (network-metrics-function (constantly "")))
-  "Start the agent's kubelet listener when OPTIONS give it a port and its credentials exist,
-returning it, or NIL. A port another process holds leaves the node without one, as reported."
+  "Start the agent's kubelet listener on OPTIONS' :listener-address (every address unless
+serve says otherwise) when OPTIONS give it a port and its credentials exist, returning it,
+or NIL. A port another process holds leaves the node without one, as reported."
   (let ((port (or (getf options :kubelet-port) 0))
         (directory (uiop:ensure-directory-pathname (getf options :state-directory))))
     (multiple-value-bind (certificate key client-certificate client-key) (kubelet-credential-paths directory)
@@ -647,6 +648,7 @@ returning it, or NIL. A port another process holds leaves the node without one, 
               (multiple-value-bind (api-host api-port)
                   (parse-agent-server (or (getf options :kubelet-api-server) "127.0.0.1:6443"))
                 (start-kubelet-server
+                 :address (getf options :listener-address "0.0.0.0")
                  :port port :certificate certificate :key key :node-name node-name
                  :auth (make-kubelet-auth :client-ca ca :api-address api-host :api-port api-port
                                           :trust-certificates (list ca)

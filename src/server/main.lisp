@@ -2732,7 +2732,9 @@ agent masquerades Pod->apiserver traffic toward.")
           (identity (agent-state-path options "identity.json"))
           (node-runtime nil)
           (kubelet nil)
-          (image-distribution nil))
+          (image-distribution nil)
+          ;; serve's own agent on a single-machine server keeps these on loopback (podster-o7bo).
+          (listener-address (getf options :listener-address "0.0.0.0")))
       (unless (and (probe-file private-key)
                    (probe-file certificate)
                    (probe-file ca-certificate))
@@ -2755,8 +2757,10 @@ agent masquerades Pod->apiserver traffic toward.")
                      (agent-state-path options "images/")
                      tracker-call tracker-close ca-certificate certificate private-key
                      (or (getf options :node-address)
+                         (unless (equal "0.0.0.0" listener-address) listener-address)
                          (discover-local-primary-ipv4)
-                         "127.0.0.1"))
+                         "127.0.0.1")
+                     :peer-host listener-address)
                     (gr8s.runtime.containerd::containerd-runtime-registry-host-config-directory runtime)
                     (managed-containerd-directory manager "containerd/certs.d")
                     (gr8s.runtime.containerd::containerd-runtime-image-mirror-port runtime)
@@ -2764,9 +2768,10 @@ agent masquerades Pod->apiserver traffic toward.")
               ;; Admit this node's image-peer listener so peers on other nodes
               ;; can fetch blobs from it; without the rule a host firewall drops
               ;; the mirror's cross-node P2P fetch and it falls back to origin.
-              (ignore-errors
-                (ensure-image-peer-firewall
-                 gr8s.security::+image-peer-default-port+))
+              (unless (loopback-ipv4-p listener-address)
+                (ignore-errors
+                  (ensure-image-peer-firewall
+                   gr8s.security::+image-peer-default-port+)))
               ;; Source-NAT cross-node Pod->apiserver traffic to this node's IP.
               ;; The "kubernetes" Service endpoint is the control plane's node IP,
               ;; so without this the reply path is asymmetric and the stateful
@@ -2859,8 +2864,9 @@ agent masquerades Pod->apiserver traffic toward.")
           (when kubelet (stop-kubelet-server kubelet))
           (stop-node-runtime node-runtime)
           (when image-distribution
-            (ignore-errors
-              (remove-image-peer-firewall gr8s.security::+image-peer-default-port+))
+            (unless (loopback-ipv4-p listener-address)
+              (ignore-errors
+                (remove-image-peer-firewall gr8s.security::+image-peer-default-port+)))
             (ignore-errors
               (remove-apiserver-masquerade host +in-cluster-api-port+))
             (ignore-errors
@@ -2905,7 +2911,8 @@ alongside the LAN primary and 127.0.0.1 (podster-6ls)."
                   :control (make-node-session-control)))
          (options (or (and runtime-options (copy-list runtime-options))
                       (list :runtime "fake"))))
-    (setf (getf options :command) :agent
+    (setf (getf options :listener-address) (serve-node-listener-address options)
+          (getf options :command) :agent
           (getf options :server)
           (format nil "~{~A~^,~}"
                   (mapcar (lambda (endpoint)
@@ -3395,10 +3402,11 @@ between later ones. An ordinary restart recovers within the first.")
   (let* ((address (getf options :listen))
          (port (getf options :port))
          ;; The admin API (ADDRESS:PORT above, e.g. a loopback port reached over
-         ;; an SSH tunnel) is distinct from the in-cluster API, which always
-         ;; listens on 0.0.0.0:+IN-CLUSTER-API-PORT+ so Pods can reach it through
-         ;; the "kubernetes" Service. The Service endpoint must advertise this
-         ;; port, never the admin PORT: advertising PORT points 10.96.0.1:443 at
+         ;; an SSH tunnel) is distinct from the in-cluster API, which listens on
+         ;; 0.0.0.0:+IN-CLUSTER-API-PORT+ so Pods can reach it through the
+         ;; "kubernetes" Service (a single-machine server's on 10.96.0.1 alone:
+         ;; SERVE-IN-CLUSTER-API-LISTEN-ADDRESS, podster-o7bo). The Service
+         ;; endpoint must advertise this port, never the admin PORT: advertising PORT points 10.96.0.1:443 at
          ;; a loopback-only admin listener and every in-cluster API call is
          ;; refused. Bind it once and feed both the listener and the endpoint.
          (in-cluster-api-port +in-cluster-api-port+)
@@ -3547,6 +3555,7 @@ between later ones. An ordinary restart recovers within the first.")
                 (getf options :node-port))
               :kubelet-port
               (when (and (not (getf options :disable-agent))
+                         (not (serve-single-machine-p options))
                          (equal "containerd" (getf options :runtime))
                          (equal "managed" (getf options :containerd-mode)))
                 (getf options :kubelet-port))
@@ -3579,8 +3588,9 @@ between later ones. An ordinary restart recovers within the first.")
                        (lambda (node address port timeout)
                          ;; This host's own Pods and kubelet are reached on this host.
                          (if (equal node local-node)
-                             (usocket:socket-connect address port :element-type '(unsigned-byte 8)
-                                                                  :timeout timeout :nodelay t)
+                             (usocket:socket-connect (serve-local-dial-address options address port) port
+                                                     :element-type '(unsigned-byte 8)
+                                                     :timeout timeout :nodelay t)
                              (gr8s.runtime:open-dial-stream runtime node address port))))))
              (when ha
                (install-member-slynk-handler node-server state-directory store reconciler))
@@ -3660,7 +3670,7 @@ between later ones. An ordinary restart recovers within the first.")
                                  (equal "managed" (getf options :containerd-mode)))
                         (when leaderp
                           (ensure-extension-apiserver-authentication store pki)
-                          (ensure-native-api-service store (serve-api-advertise-address options)
+                          (ensure-native-api-service store (serve-in-cluster-api-address options)
                                                      in-cluster-api-port))
                         (setf aggregator (start-api-aggregator store pki))
                         (setf service-network-created (ensure-in-cluster-network pki))
@@ -3674,11 +3684,12 @@ between later ones. An ordinary restart recovers within the first.")
                         ;; (podster-o2h). Only start the dedicated in-cluster
                         ;; listener when the external one does not cover it.
                         (unless (external-api-covers-in-cluster-endpoint-p
-                                 address port (serve-api-advertise-address options)
+                                 address port (serve-in-cluster-api-address options)
                                  in-cluster-api-port)
                           (setf api-server
                                 (start-in-cluster-api
                                  store runtime reconciler pki
+                                 :address (serve-in-cluster-api-listen-address options)
                                  :port in-cluster-api-port
                                  :debug-state-directory state-directory
                                  :debug-member-resolver (make-debug-member-resolver ha)
@@ -4678,7 +4689,7 @@ No HA API may start from member-local certificate state before this converges."
       ((equal path '("serve"))
        (page "Run the control plane and local node agent" "[OPTIONS]"
              :options '(("--state-directory DIR" "Folder holding cluster state")
-                        ("--listen IPV4" "API listen address") ("--port PORT" "API port")
+                        ("--listen IPV4" "API listen address (default every address). On loopback, with --node-listen on loopback too, the kubelet and image peers listen there as well and Pods reach the API at 10.96.0.1") ("--port PORT" "API port")
                         ("--node-port PORT" "Agent supervisor port") ("--node-name NAME" "Node name")
                         ("--disable-agent" "Run only the control plane")
                         ("--gr8-socket PATH" "Where local users get gr8 without sudo (default /run/gr8s/gr8.sock; \"\" for nowhere)")

@@ -22,6 +22,43 @@ the binary and `gr8s-killall.sh` in `/usr/bin`, disabled `gr8s-server` and
 files. The packages and `install.sh` are alternatives, not layers — don't mix
 them on one host. See [release packaging](building-and-testing.md).
 
+### The packaged server is a single-machine server
+
+The packaged `/etc/gr8s/server.env`, which gr8 starts, passes `--listen 127.0.0.1`
+and leaves `--node-listen` on its loopback default. No other machine can join such a
+server, so gr8s offers nothing to the network:
+
+| Listener | Single-machine server | Server other machines join |
+|---|---|---|
+| Admin API, `--port` (6443) | `127.0.0.1` | `--listen` (default every address) |
+| API for Pods, through the `kubernetes` Service | `10.96.0.1:6443` | every address, port 6443 |
+| Kubelet, `--kubelet-port` (10250) | `127.0.0.1` | every address |
+| Image peers (7444) | `127.0.0.1` | every address |
+| Node endpoint, `--node-port` (7443) | `127.0.0.1` | `--node-listen` |
+
+Pods reach the API at the `kubernetes` Service, `10.96.0.1:443`, which leads to
+`10.96.0.1:6443`. gr8s puts `10.96.0.1` on its own `gr8s-services` interface on this
+host, and the network has no route to it. A gr8 run reaches the API the same way,
+through the node's egress proxy. The kubelet's node proxy (`kubectl get --raw
+/api/v1/nodes/NODE/proxy/...`) still works, since the API server dials this host's
+kubelet on loopback.
+
+A server is single-machine when `--listen` and `--node-listen` are both loopback
+addresses, and it has no `--node-address`, no HA members (`--raft-init` or `--join`)
+and no browser or virtual nodes. Any other server listens as before.
+
+To let other machines join, edit `/etc/gr8s/server.env`: replace `--listen 127.0.0.1`
+with `--node-listen ADDRESS --node-address ADDRESS`, where ADDRESS is this machine's
+address on the network the other machines reach it by. Then restart the server with
+`sudo systemctl restart gr8s-server` and add agents as below. Don't keep `--listen
+127.0.0.1` on its default port when other machines join: the API for Pods then binds
+every address on port 6443 and collides with it. To keep the admin API on loopback,
+also give it another port, for example `--listen 127.0.0.1 --port 16443`.
+
+The packages don't replace an `/etc/gr8s/server.env` you already have. A server
+installed before this change listens on every address until you add `--listen
+127.0.0.1` to it.
+
 ## Install from a local binary
 
 Build the binary using the [host setup guide](building-and-testing.md#requirements),
