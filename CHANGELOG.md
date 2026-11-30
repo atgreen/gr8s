@@ -20,6 +20,12 @@ the Kubernetes API version with a gr8s release suffix (see
   that couldn't be published, or named no Pod, the failure was swallowed and the
   connection waited out the whole ask. It is now refused at once, and the agent's log
   says why.
+- `gr8s upgrade apply` keeps its ClusterUpgrade record in step after a voter
+  restarts (podster-wsfq). A write the restarting member took could lose its answer,
+  and every later step's record was then refused as "The resource was modified", so
+  `gr8s upgrade status` showed a host Pending that already ran the release. A refused
+  write now reads the stored copy's version and writes again, and a write no member
+  can answer yet is tried again for a minute.
 
 ## [v1.37.2-gr8s.15] — 2026-11-30
 

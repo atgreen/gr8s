@@ -325,3 +325,77 @@ request function and the registry's objects, by (repository reference)."
   ;; back on v1.37.2-gr8s.7 answered the next member's upgrade with "route not found".
   (is (equal '("gr8s-local" "pfwit" "gr8s2" "gvision")
              (mapcar #'first (plan-summary (lab-hosts :version "v1.37.2-gr8s.9") :allow-downgrade t)))))
+
+(defun call-with-fake-cluster-upgrade-api (answer function)
+  "Call FUNCTION with an upgrade API whose every request ANSWER takes instead of a
+member: (funcall ANSWER method target body) returns (values body status)."
+  (let ((original (symbol-function 'gr8s.server::debug-api-request-json)))
+    (unwind-protect
+         (progn
+           (setf (symbol-function 'gr8s.server::debug-api-request-json)
+                 (lambda (config method target &key body)
+                   (declare (ignore config))
+                   (funcall answer method target body)))
+           (let ((gr8s.server::*upgrade-api-retry-pause-seconds* 0))
+             (funcall function (gr8s.server::make-upgrade-api '(:server "https://member.example:6443")))))
+      (setf (symbol-function 'gr8s.server::debug-api-request-json) original))))
+
+(defun fake-cluster-upgrade-store ()
+  "A one-object store for ClusterUpgrades that, like the API, refuses a write naming
+a resourceVersion it doesn't hold. Returns (values answer stored bump): BUMP moves
+the stored copy on, as a write whose answer a restarting member lost does."
+  (let ((stored nil) (version 0))
+    (flet ((store (object)
+             (setf stored (gr8s.resources::copy-core-object object))
+             (setf (gethash "resourceVersion" (gethash "metadata" stored)) (princ-to-string (incf version)))
+             (values (gr8s.resources::copy-core-object stored) 200)))
+      (values
+       (lambda (method target body)
+         (declare (ignore target))
+         (cond ((equal method "GET") (if stored (values (gr8s.resources::copy-core-object stored) 200) (values nil 404)))
+               ((equal method "POST") (if stored (values (gr8s.resources::core-object "message" "already exists") 409) (store body)))
+               ((not (equal (gethash "resourceVersion" (gethash "metadata" body))
+                            (gethash "resourceVersion" (gethash "metadata" stored))))
+                (values (gr8s.resources::core-object "message" "The resource was modified") 409))
+               (t (store body))))
+       (lambda () stored)
+       (lambda () (setf (gethash "resourceVersion" (gethash "metadata" stored)) (princ-to-string (incf version))))))))
+
+(defun fresh-test-cluster-upgrade ()
+  (gr8s.server::new-cluster-upgrade-record "v1.37.2-gr8s.14" "r.example/g@sha256:00"
+                                           '((:name "gr8s-local" :role "voter" :version "v1.37.2-gr8s.11"))
+                                           '((:host "gr8s-local" :action :upgrade))))
+
+(test recording-a-step-after-the-stored-upgrade-moved-on-writes-it-again
+  ;; In the lab, after a voter restarted, every later step's record was refused as
+  ;; modified, and gr8s-local stayed Pending though it ran the release (podster-wsfq).
+  (multiple-value-bind (answer stored bump) (fake-cluster-upgrade-store)
+    (call-with-fake-cluster-upgrade-api
+     answer
+     (lambda (api)
+       (let* ((*error-output* (make-broadcast-stream))
+              (record (gr8s.server::save-cluster-upgrade api (fresh-test-cluster-upgrade))))
+         (funcall bump)
+         (gr8s.server::note-host-state api record "gr8s-local" "Upgrading")
+         (is (equal "Upgrading" (gethash "state" (gr8s.server::cluster-upgrade-host (funcall stored) "gr8s-local"))))
+         (funcall bump)
+         (gr8s.server::note-host-state api record "gr8s-local" "Done" "runs v1.37.2-gr8s.14")
+         (is (equal "Done" (gethash "state" (gr8s.server::cluster-upgrade-host (funcall stored) "gr8s-local"))))
+         ;; And a step after that one is recorded with the version it last wrote.
+         (setf (gethash "phase" (gethash "status" record)) "Succeeded")
+         (gr8s.server::save-cluster-upgrade api record)
+         (is (equal "Succeeded" (gr8s.server::json-path (funcall stored) "status" "phase"))))))))
+
+(test recording-a-step-waits-out-a-member-restarting
+  (multiple-value-bind (answer stored) (fake-cluster-upgrade-store)
+    (let ((unanswered 0))
+      (call-with-fake-cluster-upgrade-api
+       (lambda (method target body)
+         (case (incf unanswered)
+           (1 (error "connection refused"))
+           (2 (values (gr8s.resources::core-object "message" "no leader") 503))
+           (t (funcall answer method target body))))
+       (lambda (api)
+         (let ((*error-output* (make-broadcast-stream)))
+           (gr8s.server::save-cluster-upgrade api (fresh-test-cluster-upgrade))
+           (is (equal "Pending" (gethash "state" (gr8s.server::cluster-upgrade-host (funcall stored) "gr8s-local"))))))))))

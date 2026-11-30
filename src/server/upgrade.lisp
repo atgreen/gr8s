@@ -26,6 +26,9 @@
 (defparameter *upgrade-host-wait-seconds* 900
   "How long `apply' waits for a host to come back on the new release.")
 
+(defparameter *upgrade-api-retry-pause-seconds* 3
+  "How long `apply' pauses between tries of a request no member could answer.")
+
 (defparameter +cluster-version-config-map+ '("kube-system" "gr8s-cluster-version")
   "The ConfigMap holding the cluster's format level, which `finalize' raises.")
 
@@ -357,24 +360,56 @@ gr8s release stores custom resources, so a member not yet upgraded keeps working
             until (eql 200 (nth-value 1 (ignore-errors (upgrade-api-call api "GET" +cluster-upgrade-path+))))
             do (sleep 0.2)))))
 
+(defun patient-upgrade-api-call (api method target &key body (attempts 20))
+  "Send METHOD to TARGET as UPGRADE-API-CALL does, and while no member answers, or
+the one that does is unavailable (HTTP 5xx), as while a voter restarts, try again a
+while; return (values body status), or signal the last failure."
+  (loop for attempt from 1
+        do (multiple-value-bind (body status)
+               (handler-case (upgrade-api-call api method target :body body)
+                 (error (condition)
+                   (when (>= attempt attempts) (error condition))
+                   (values nil nil)))
+             (when (or (and status (< status 500)) (>= attempt attempts))
+               (return (values body status))))
+           (sleep *upgrade-api-retry-pause-seconds*)))
+
 (defun load-cluster-upgrade (api name)
-  (multiple-value-bind (body status) (upgrade-api-call api "GET" (format nil "~A/~A" +cluster-upgrade-path+ name))
+  (multiple-value-bind (body status) (patient-upgrade-api-call api "GET" (format nil "~A/~A" +cluster-upgrade-path+ name))
     (and (eql status 200) body)))
 
 (defun save-cluster-upgrade (api record)
-  "Store RECORD, creating it the first time; a member restarting just now is no
-reason to stop, so a failure is only reported."
-  (let ((name (json-path record "metadata" "name")))
+  "Store RECORD, creating it the first time. This command is the record's only
+writer, so RECORD is what it should hold: when the stored copy has moved on (409),
+as it does when a member restarting lost the answer to a write it took, take the
+stored copy's metadata and write RECORD again, as client-go's RetryOnConflict does.
+A member restarting just now is no reason to stop, so a failure is only reported."
+  (let ((name (json-path record "metadata" "name"))
+        (failure nil))
     (handler-case
-        (multiple-value-bind (body status)
-            (if (json-path record "metadata" "resourceVersion")
-                (upgrade-api-call api "PUT" (format nil "~A/~A" +cluster-upgrade-path+ name) :body record)
-                (upgrade-api-call api "POST" +cluster-upgrade-path+ :body record))
-          (if (member status '(200 201))
-              (setf (gethash "metadata" record) (gethash "metadata" body))
-              (format *error-output* "gr8s: recording the upgrade failed: ~A~%" (member-api-error-message body status))))
-      (error (condition) (format *error-output* "gr8s: recording the upgrade failed: ~A~%" condition)))
+        (loop repeat 5
+              do (multiple-value-bind (body status)
+                     (if (json-path record "metadata" "resourceVersion")
+                         (patient-upgrade-api-call api "PUT" (format nil "~A/~A" +cluster-upgrade-path+ name) :body record)
+                         (patient-upgrade-api-call api "POST" +cluster-upgrade-path+ :body record))
+                   (when (member status '(200 201))
+                     (setf (gethash "metadata" record) (gethash "metadata" body))
+                     (return-from save-cluster-upgrade record))
+                   (setf failure (member-api-error-message body status))
+                   (unless (eql status 409) (loop-finish))
+                   (adopt-stored-cluster-upgrade-metadata api record)))
+      (error (condition) (setf failure condition)))
+    (format *error-output* "gr8s: recording the upgrade failed: ~A~%" failure)
     record))
+
+(defun adopt-stored-cluster-upgrade-metadata (api record)
+  "Give RECORD the metadata of the stored ClusterUpgrade it names, so that the next
+write replaces that copy; with none stored, the next write creates it."
+  (multiple-value-bind (body status)
+      (patient-upgrade-api-call api "GET" (format nil "~A/~A" +cluster-upgrade-path+ (json-path record "metadata" "name")))
+    (case status
+      (200 (setf (gethash "metadata" record) (gethash "metadata" body)))
+      (404 (remhash "resourceVersion" (gethash "metadata" record))))))
 
 (defun cluster-upgrade-host (record name)
   (find name (json-path record "status" "hosts") :key (lambda (host) (gethash "name" host)) :test #'equal))
@@ -582,12 +617,12 @@ runs at refuses to start (CHECK-CLUSTER-FORMAT-LEVEL)."
              (format output "The cluster's format level stays at ~D.~%" current))
             (t
              (multiple-value-bind (body status)
-                 (upgrade-api-call api "PUT" (format nil "/api/v1/namespaces/~A/configmaps/~A"
-                                                     (first +cluster-version-config-map+) (second +cluster-version-config-map+))
-                                   :body (core-object "apiVersion" "v1" "kind" "ConfigMap"
-                                                      "metadata" (core-object "name" (second +cluster-version-config-map+)
-                                                                              "namespace" (first +cluster-version-config-map+))
-                                                      "data" (core-object "formatLevel" (princ-to-string level))))
+                 (patient-upgrade-api-call api "PUT" (format nil "/api/v1/namespaces/~A/configmaps/~A"
+                                                             (first +cluster-version-config-map+) (second +cluster-version-config-map+))
+                                           :body (core-object "apiVersion" "v1" "kind" "ConfigMap"
+                                                              "metadata" (core-object "name" (second +cluster-version-config-map+)
+                                                                                      "namespace" (first +cluster-version-config-map+))
+                                                              "data" (core-object "formatLevel" (princ-to-string level))))
                (unless (member status '(200 201)) (error "raising the format level failed: ~A" (member-api-error-message body status))))
              (format output "The cluster's format level is now ~D.~%" level)))
       (finish-output output)
