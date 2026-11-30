@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.12] — 2026-11-30
+
 ### Added
 
 - SecurityProfile `tokenTransformation.type: ClientCertificate` names a
@@ -1644,7 +1646,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.11...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.12...HEAD
+[v1.37.2-gr8s.12]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.11...v1.37.2-gr8s.12
 [v1.37.2-gr8s.11]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.10...v1.37.2-gr8s.11
 [v1.37.2-gr8s.10]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.9...v1.37.2-gr8s.10
 [v1.37.2-gr8s.9]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.8...v1.37.2-gr8s.9
