@@ -494,3 +494,57 @@
                                      (gethash "name" (gethash "metadata" (gethash "object" event)))))))
                    (close stream))))
           (stop-server server))))))
+
+;;; podster-flml: a reconcile step that reaches the store while a checkpoint has
+;;; it closed waits the checkpoint out and runs again, instead of failing the
+;;; pass. Under KubeVirt's churn a leader closed the store about twice a minute,
+;;; and publish-service-discovery-snapshots, the step that renews projected
+;;; tokens, failed nearly every pass.
+
+(defun store-gate-test-step (store attempts)
+  "A step that writes to STORE, counting its attempts in the cons ATTEMPTS."
+  (lambda ()
+    (incf (car attempts))
+    (gr8s.resources::create-core-resource
+     store "configmaps" (core-fixture "ConfigMap" (format nil "gate-~D" (car attempts))) "default")
+    :written))
+
+(test a-step-waits-out-a-checkpoint-and-runs-again
+  (with-temporary-store (store path)
+    (declare (ignorable path))
+    (let ((attempts (list 0)) (*error-output* (make-broadcast-stream)))
+      (gr8s.store::quiesce-store-access store :timeout 0 :brief t)
+      (let ((opener (bt:make-thread (lambda ()
+                                      (sleep 0.3)
+                                      (gr8s.store::resume-store-access store))
+                                    :name "gr8s test checkpoint end")))
+        (unwind-protect
+             (is (eq :written (gr8s.store:call-waiting-out-store-checkpoints
+                               store (store-gate-test-step store attempts))))
+          (bt:join-thread opener)))
+      (is (= 2 (car attempts)) "refused once, then run again after the checkpoint")
+      (is (not (gr8s.store::store-access-blocked-p store))))))
+
+(test a-step-is-not-held-by-a-restore-or-a-long-checkpoint
+  (with-temporary-store (store path)
+    (declare (ignorable path))
+    (let ((attempts (list 0)) (*error-output* (make-broadcast-stream)))
+      ;; A restore is not waited on: the step fails as before.
+      (gr8s.store::quiesce-store-access store :timeout 0)
+      (signals kubernetes-error
+        (gr8s.store:call-waiting-out-store-checkpoints store (store-gate-test-step store attempts)))
+      (is (= 1 (car attempts)))
+      (gr8s.store::resume-store-access store)
+      ;; A checkpoint that outlasts the patience fails the step too.
+      (gr8s.store::quiesce-store-access store :timeout 0 :brief t)
+      (let ((started (get-internal-real-time)))
+        (signals kubernetes-error
+          (gr8s.store:call-waiting-out-store-checkpoints
+           store (store-gate-test-step store attempts) :patience 0.3))
+        (is (< (/ (- (get-internal-real-time) started) internal-time-units-per-second) 5)))
+      (gr8s.store::resume-store-access store)
+      ;; With the store open, the step simply runs.
+      (setf (car attempts) 0)
+      (is (eq :written (gr8s.store:call-waiting-out-store-checkpoints
+                        store (store-gate-test-step store attempts))))
+      (is (= 1 (car attempts))))))

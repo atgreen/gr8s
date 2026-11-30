@@ -3737,8 +3737,12 @@ between later ones. An ordinary restart recovers within the first.")
                                       ;; (which would also stall service-discovery
                                       ;; projection to node agents). Log and go on;
                                       ;; the next pass retries from committed state.
+                                      ;; A step that meets a checkpoint waits it out
+                                      ;; and runs again (podster-flml).
                                       (macrolet ((run (form)
-                                                   `(handler-case ,form
+                                                   `(handler-case
+                                                        (gr8s.store:call-waiting-out-store-checkpoints
+                                                         store (lambda () ,form))
                                                       (error (condition)
                                                         (format *error-output*
                                                                 "gr8s: reconcile step ~S failed this pass, continuing: ~A~%"

@@ -78,6 +78,11 @@
   (received-revision -1)
   applied-snapshot
   full-snapshot-applied-at
+  ;; Since when (internal real time) every snapshot application has been
+  ;; superseded before reaching every assigned Pod, and when that was last
+  ;; reported; both NIL once one reaches them all (podster-1n03).
+  pod-pass-superseded-since
+  pod-pass-stall-reported-at
   discovery-resources
   discovery-cache
   gateway-base-revision
@@ -2523,6 +2528,38 @@ health checks, Gateway listeners) are that node's agent's to open, not this one'
 (podster-mtqe)."
   (and (gethash (node-runtime-node-name node-runtime) *virtual-agents*) t))
 
+(defvar *pod-pass-stall-report-seconds* 60
+  "How long snapshot applications may keep being superseded before they reach every
+assigned Pod, before the agent says so, and how often it says it again.")
+
+(defun note-pod-pass-superseded (node-runtime pod reached total
+                                 &optional (now (get-internal-real-time)))
+  "Record that this application was superseded at POD, the REACHED-th of
+TOTAL assigned Pods, and say so once applications have stopped short of the last
+Pod for *POD-PASS-STALL-REPORT-SECONDS*. Each application starts again from the
+first Pod, so while snapshots arrive faster than a pass takes, the Pods late in the
+order are never reconciled: they get no renewed projected token, no updated
+ConfigMap and no status, and nothing else reports it (podster-1n03)."
+  (let ((since (node-runtime-pod-pass-superseded-since node-runtime))
+        (reported (node-runtime-pod-pass-stall-reported-at node-runtime))
+        (interval (* *pod-pass-stall-report-seconds* internal-time-units-per-second)))
+    (cond ((null since) (setf (node-runtime-pod-pass-superseded-since node-runtime) now))
+          ((and (>= (- now since) interval)
+                (or (null reported) (>= (- now reported) interval)))
+           (setf (node-runtime-pod-pass-stall-reported-at node-runtime) now)
+           (format *error-output* "gr8s: for ~Ds every snapshot application was superseded ~
+before it reached every Pod; the last stopped at Pod ~A/~A, ~D of ~D. Pods after it are not being updated.~%"
+                   (round (- now since) internal-time-units-per-second)
+                   (pod-namespace pod) (pod-name pod) reached total)
+           t))))
+
+(defun note-pod-pass-completed (node-runtime)
+  "Record that a snapshot application reached every assigned Pod."
+  (when (node-runtime-pod-pass-stall-reported-at node-runtime)
+    (format *error-output* "gr8s: a snapshot application reached every Pod again.~%"))
+  (setf (node-runtime-pod-pass-superseded-since node-runtime) nil
+        (node-runtime-pod-pass-stall-reported-at node-runtime) nil))
+
 (defun reconcile-node-snapshot (node-runtime snapshot)
   "Apply one control-plane SNAPSHOT to this node and return the assigned Pods' observed
 statuses. Errors unless the runtime is running, and waits briefly for a restarting
@@ -2677,33 +2714,44 @@ or Gateway listeners did not converge, so the revision is retried."
               (when gateway-failure (error 'node-snapshot-incomplete :message gateway-failure))
               (return-from reconcile-node-snapshot statuses)))
           (let* ((parsed (mapcar #'parse-node-assignment assignments))
+                 (pods (stable-sort (remove nil parsed)
+                                    (lambda (left right)
+                                      (and (deletion-requested-p left)
+                                           (not (deletion-requested-p right))))))
+                 (reached 0)
                  (statuses
-                  (loop for pod in (stable-sort (remove nil parsed)
-                                                (lambda (left right)
-                                                  (and (deletion-requested-p left)
-                                                       (not (deletion-requested-p right)))))
-                        for status = (handler-case
-                                         (progn
-                                           (ensure-node-snapshot-current node-runtime snapshot)
-                                           (put-assigned-pod (node-runtime-store node-runtime) pod)
-                                           (ensure-node-snapshot-current node-runtime snapshot)
-                                           (let* ((started (get-internal-real-time))
-                                                  (status (reconcile-pod (node-runtime-reconciler node-runtime)
-                                                                         (pod-namespace pod) (pod-name pod))))
-                                             ;; As the kubelet's pod workers and start latency measure them.
-                                             (ignore-errors
-                                               (note-pod-sync (pod-uid pod) (pod-resource-version pod) (deletion-requested-p pod)
-                                                              (/ (- (get-internal-real-time) started) internal-time-units-per-second))
-                                               (note-pod-phase (pod-uid pod) (gethash "phase" status)))
-                                             (cache-node-observation node-runtime pod status)))
-                                       ;; The next Pod still has to run. Cancellation and
-                                       ;; supersession aren't errors, so they still unwind this.
-                                       (error (condition)
-                                         (format *error-output* "gr8s Pod ~A/~A assignment failed: ~A~%"
-                                                 (pod-namespace pod) (pod-name pod) condition)
-                                         (push pod failed)
-                                         nil))
-                        when status collect status)))
+                  (handler-bind
+                      ((pod-reconciliation-superseded
+                         (lambda (condition)
+                           (declare (ignore condition))
+                           (ignore-errors
+                             (note-pod-pass-superseded node-runtime (nth (max 0 (1- reached)) pods)
+                                                       reached (length pods))))))
+                    (loop for pod in pods
+                          for status = (handler-case
+                                           (progn
+                                             (incf reached)
+                                             (ensure-node-snapshot-current node-runtime snapshot)
+                                             (put-assigned-pod (node-runtime-store node-runtime) pod)
+                                             (ensure-node-snapshot-current node-runtime snapshot)
+                                             (let* ((started (get-internal-real-time))
+                                                    (status (reconcile-pod (node-runtime-reconciler node-runtime)
+                                                                           (pod-namespace pod) (pod-name pod))))
+                                               ;; As the kubelet's pod workers and start latency measure them.
+                                               (ignore-errors
+                                                 (note-pod-sync (pod-uid pod) (pod-resource-version pod) (deletion-requested-p pod)
+                                                                (/ (- (get-internal-real-time) started) internal-time-units-per-second))
+                                                 (note-pod-phase (pod-uid pod) (gethash "phase" status)))
+                                               (cache-node-observation node-runtime pod status)))
+                                         ;; The next Pod still has to run. Cancellation and
+                                         ;; supersession aren't errors, so they still unwind this.
+                                         (error (condition)
+                                           (format *error-output* "gr8s Pod ~A/~A assignment failed: ~A~%"
+                                                   (pod-namespace pod) (pod-name pod) condition)
+                                           (push pod failed)
+                                           nil))
+                          when status collect status))))
+            (note-pod-pass-completed node-runtime)
             (ensure-node-snapshot-current node-runtime snapshot)
             (bt:with-lock-held ((node-runtime-observed-lock node-runtime))
               (forget-unassigned-pod-records (node-runtime-assigned-versions node-runtime)))
