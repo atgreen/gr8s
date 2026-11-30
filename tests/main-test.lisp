@@ -1065,6 +1065,14 @@ does; --kubelet-port moves them, and 0 turns them off."
     (is (search "kind: DashboardTab" output))
     (is (search "services/proxy" output))))
 
+(test skill-describes-every-credential-type-admission-takes
+  ;; podster-wv1w.37: admission took ClientCertificate and SSHKey, and the guide
+  ;; still said anything but ApiKey and OAuthRefresh was rejected.
+  (let ((output (with-output-to-string (stream) (gr8s.server::print-skill stream))))
+    (dolist (type '("ApiKey" "OAuthRefresh" "ClientCertificate" "SSHKey" "gr8s-ssh" "sshKey.ports"
+                    "gr8_" "gr8s.io/stand-in-expires"))
+      (is (search type output) "the guide doesn't mention ~A" type))))
+
 (test cli-doctor-subcommands
   (is (eq :doctor-cluster (getf (parse-cli-options '("doctor" "checkup" "--json")) :command)))
   (is (equal '("diagnose" "pod/web" "--kubeconfig" "test.config")

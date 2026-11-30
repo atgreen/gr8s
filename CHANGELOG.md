@@ -7,6 +7,41 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- SecurityProfile `tokenTransformation.type: ClientCertificate` names a
+  `kubernetes.io/tls` Secret whose certificate and key the egress proxy presents on
+  the upstream TLS handshake with the rule's hosts, so a Pod reaches an mTLS service
+  without holding the key. It matches by host alone; a missing or unreadable Secret
+  refuses the connection (podster-wv1w.32).
+- SecurityProfile `tokenTransformation.type: SSHKey` names a
+  `kubernetes.io/ssh-auth` Secret with `ssh-privatekey` and the host's `known_hosts`.
+  The egress proxy hands a Pod's SSH connection to the rule's host to `gr8s-ssh`, a
+  new bastion helper packaged with gr8s, which answers with a host certificate from
+  the egress CA, logs in to the host with the key only once the host's key matches a
+  known one, and relays the command, as git runs it; an interactive shell is refused
+  saying why. `sshKey.user` sets who to log in as, and `sshKey.ports` the ports, 22
+  by default (podster-wv1w.31, .36).
+- A Secret's `gr8s.io/stand-in-expires` annotation (RFC 3339, UTC) ends its stand-in
+  before the Secret goes: past it, or when it can't be read, the proxy refuses a
+  request carrying the stand-in (podster-wv1w.30).
+
+### Changed
+
+- Stand-ins take KeyFence's shape, `gr8_` and 32 hex digits after an optional
+  prefix such as `gho_`, so the proxy finds them anywhere in a request, and
+  each is unique to its Secret. The old `gr8s-injected-` form is still recognised
+  (podster-wv1w.30).
+
+### Security
+
+- A proxied upstream TLS connection keeps its session tickets to itself. pure-tls
+  kept one per host for the whole process, and a resumed session skips client
+  authentication, so with client certificates one Pod could have ridden on
+  another's.
+- The egress proxy closes an upstream socket whose TLS handshake fails; it was left
+  open.
+
 ## [v1.37.2-gr8s.11] — 2026-11-29
 
 ### Added
