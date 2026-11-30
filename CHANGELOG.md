@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.15] — 2026-11-30
+
 ### Fixed
 
 - The dashboard's Network view draws the cluster again (podster-85rn). Since gr8s.10
@@ -1675,7 +1677,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.14...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.15...HEAD
+[v1.37.2-gr8s.15]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.14...v1.37.2-gr8s.15
 [v1.37.2-gr8s.14]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.13...v1.37.2-gr8s.14
 [v1.37.2-gr8s.13]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.12...v1.37.2-gr8s.13
 [v1.37.2-gr8s.12]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.11...v1.37.2-gr8s.12
