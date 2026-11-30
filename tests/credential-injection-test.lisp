@@ -321,6 +321,41 @@
                    "{\"type\":\"OAuthRefresh\"}"))
       (signals gr8s.resources::kubernetes-error (with-transformation bad)))))
 
+(test client-certificates-and-ssh-keys-are-admitted
+  ;; podster-wv1w.31, .32, .36: the rules gr8 writes are admitted, and what the proxy
+  ;; couldn't do as written is refused rather than dropped.
+  (flet ((with-rule (match transformation)
+           (gr8s.resources::normalize-core-resource
+            "securityprofiles"
+            (com.inuoe.jzon:parse
+             (format nil "{\"apiVersion\":\"agents.kruise.io/v1alpha1\",\"kind\":\"SecurityProfile\",\"metadata\":{\"name\":\"p\",\"namespace\":\"gr8\"},
+               \"spec\":{\"selector\":{},\"rules\":[{\"name\":\"r\",\"match\":[~A],
+               \"actions\":{\"tokenTransformation\":~A}}]}}" match transformation))
+            "gr8" nil nil)))
+    (let ((host "{\"domains\":[\"git.example.com\"]}")
+          (https "{\"domains\":[\"git.example.com\"],\"schemes\":[\"https\"]}")
+          (secret "\"failStrategy\":\"Block\",\"credentialRef\":{\"secret\":{\"name\":\"s\"}}"))
+      (is (with-rule https (format nil "{\"type\":\"ClientCertificate\",~A}" secret)))
+      (is (with-rule host (format nil "{\"type\":\"SSHKey\",~A,\"sshKey\":{}}" secret)))
+      (is (with-rule host (format nil "{\"type\":\"SSHKey\",~A,\"sshKey\":{\"user\":\"git\",\"ports\":[22,443]}}" secret)))
+      (is (with-rule host (format nil "{\"type\":\"SSHKey\",~A}" secret)))
+      (dolist (bad (list (list https (format nil "{\"type\":\"ClientCertificate\",~A,\"apiKey\":{}}" secret))
+                         (list https (format nil "{\"type\":\"ClientCertificate\",~A,\"sshKey\":{}}" secret))
+                         (list "{\"domains\":[\"git.example.com\"],\"schemes\":[\"http\"]}"
+                               (format nil "{\"type\":\"ClientCertificate\",~A}" secret))
+                         (list "{\"domains\":[\"git.example.com\"],\"methods\":[\"GET\"]}"
+                               (format nil "{\"type\":\"ClientCertificate\",~A}" secret))
+                         (list "{\"domains\":[\"git.example.com\"],\"paths\":[{\"value\":\"/a\"}]}"
+                               (format nil "{\"type\":\"SSHKey\",~A}" secret))
+                         (list https (format nil "{\"type\":\"SSHKey\",~A}" secret))
+                         (list host (format nil "{\"type\":\"SSHKey\",~A,\"sshKey\":{\"user\":\"a b\"}}" secret))
+                         (list host (format nil "{\"type\":\"SSHKey\",~A,\"sshKey\":{\"ports\":[0]}}" secret))
+                         (list host (format nil "{\"type\":\"SSHKey\",~A,\"sshKey\":{\"ports\":[]}}" secret))
+                         (list host (format nil "{\"type\":\"SSHKey\",~A,\"sshKey\":{\"ports\":[\"22\"]}}" secret))
+                         (list host (format nil "{\"type\":\"SSHKey\",~A,\"sshKey\":{\"other\":1}}" secret))
+                         (list host (format nil "{\"type\":\"SSHKey\",~A,\"apiKey\":{}}" secret))))
+        (signals gr8s.resources::kubernetes-error (apply #'with-rule bad))))))
+
 (test ci-the-proxy-swaps-the-refresh-tokens-in-and-out
   (flet ((octets (string) (trivial-utf-8:string-to-utf-8-bytes string))
          (text (octets) (trivial-utf-8:utf-8-bytes-to-string octets)))
