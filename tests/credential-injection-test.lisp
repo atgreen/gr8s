@@ -566,6 +566,28 @@
     (is (= 1 (length rules)))
     (is (eq :ssh-key (gr8s.network::injection-rule-kind (first rules))))
     (is (equal "git" (gr8s.network::injection-rule-user (first rules))))
-    (is (eq (first rules) (gr8s.network::ssh-key-rule rules "github.com")))
-    (is (null (gr8s.network::ssh-key-rule rules "narrow.example")))
+    (is (eq (first rules) (gr8s.network::ssh-key-rule rules "github.com" 22)))
+    (is (null (gr8s.network::ssh-key-rule rules "narrow.example" 22)))
+    ;; Without ports, the rule is for port 22 alone.
+    (is (null (gr8s.network::ssh-key-rule rules "github.com" 2222)))
     (is (not (gr8s.network::injection-host-p rules "github.com")))))
+
+(test an-ssh-key-rule-may-name-its-ports
+  ;; podster-wv1w.36: GitHub's SSH also answers on ssh.github.com:443. A port that
+  ;; isn't one is ignored, and a rule left with none matches no port.
+  (flet ((rules (ports)
+           (gr8s.network::security-profile-spec-rules
+            (first (gr8s.network::security-profile-specs-from-objects
+                    (list (com.inuoe.jzon:parse
+                           (format nil "{\"metadata\":{\"name\":\"p\",\"namespace\":\"gr8\"},
+  \"spec\":{\"selector\":{},\"rules\":[{\"name\":\"ssh\",\"match\":[{\"domains\":[\"ssh.github.com\"]}],
+   \"actions\":{\"tokenTransformation\":{\"type\":\"SSHKey\",\"sshKey\":{\"ports\":~A},
+     \"credentialRef\":{\"secret\":{\"name\":\"key\"}}}}}]}}" ports))))))))
+    (let ((rules (rules "[443, 2222, \"22\", 0, 65536, 1.5]")))
+      (is (equal '(443 2222) (gr8s.network::injection-rule-ports (first rules))))
+      (is (eq (first rules) (gr8s.network::ssh-key-rule rules "ssh.github.com" 443)))
+      (is (eq (first rules) (gr8s.network::ssh-key-rule rules "ssh.github.com" 2222)))
+      (is (null (gr8s.network::ssh-key-rule rules "ssh.github.com" 22)))
+      (is (null (gr8s.network::ssh-key-rule rules "other.example" 443))))
+    (let ((rules (rules "[\"x\"]")))
+      (is (null (gr8s.network::ssh-key-rule rules "ssh.github.com" 22))))))

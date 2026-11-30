@@ -261,13 +261,13 @@ unreadable, which refuses the connection, or NIL when none does."
   "What the SSH bastion needs to log the Pod at PEER in to HOST's SSH on PORT with a
 SecurityProfile's key (podster-wv1w.31): the preamble object, without the address the
 proxy adds; :unavailable when the key, the host's known keys or the egress CA is
-missing, which refuses the connection; NIL when no SSHKey rule selecting it names HOST."
+missing, which refuses the connection; NIL when no SSHKey rule selecting it names HOST
+and PORT (22 unless the rule lists its ports, podster-wv1w.36)."
   (destructuring-bind (&optional ip-map specs cluster-policies profiles &rest more)
       (node-runtime-egress-view node-runtime)
     (declare (ignore specs cluster-policies more))
     (let* ((pod (and ip-map (gethash peer ip-map)))
-           (rule (and pod (eql port 22)
-                      (gr8s.network::ssh-key-rule (gr8s.network::pod-injection-rules pod profiles) host))))
+           (rule (and pod (gr8s.network::ssh-key-rule (gr8s.network::pod-injection-rules pod profiles) host port))))
       (when rule
         (let* ((store (node-runtime-store node-runtime))
                (secret (ignore-errors
