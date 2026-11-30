@@ -46,6 +46,17 @@ the Kubernetes API version with a gr8s release suffix (see
   so while that lasts the Pods late in the order get no renewed projected token and
   nothing reported it. After a minute the agent logs where the applications stop,
   once a minute, and logs again when one reaches every Pod.
+### Security
+
+- A gr8-only gr8s offers nothing to the network (podster-o7bo). The packaged
+  `/etc/gr8s/server.env`, which gr8 starts, now passes `--listen 127.0.0.1`. A server
+  no other machine can join (`--listen` and `--node-listen` on loopback, no
+  `--node-address`, HA or browser nodes) keeps its API, kubelet (10250) and image
+  peers (7444) on loopback, where before they listened on every address; its Pods
+  reach the API at `10.96.0.1:6443`, on the host's own `gr8s-services` interface.
+  Servers other machines join listen as before. The packages keep an existing
+  `server.env`; add `--listen 127.0.0.1` to one by hand. docs/installing.md says how
+  to open a server up for other machines.
 
 ## [v1.37.2-gr8s.15] — 2026-11-30
 

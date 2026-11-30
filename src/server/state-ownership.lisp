@@ -89,6 +89,54 @@ address once the node roams off that network (podster-1ig)."
                        (ignore-errors (gr8s.network::host-ipv4-addresses)))
           "127.0.0.1"))))
 
+(defun loopback-ipv4-p (address)
+  (and (stringp address) (uiop:string-prefix-p "127." address)))
+
+(defun serve-single-machine-p (options)
+  "True for a server no other machine takes part in: its API --listen and its node
+endpoint (--node-listen) are on loopback, so no agent can join, and it has no
+--node-address, no HA members and no browser or virtual nodes. The packaged
+server.env, which gr8 starts, makes one (podster-o7bo). Its kubelet and image peers
+then listen on --listen too, and its Pods reach the API at the Service address."
+  (and (loopback-ipv4-p (getf options :listen "0.0.0.0"))
+       (loopback-ipv4-p (getf options :node-listen "127.0.0.1"))
+       (null (getf options :node-address))
+       (not (or (getf options :raft-init) (getf options :raft-join)))
+       (null (getf options :browser-listen))
+       (null (getf options :virtual-nodes))))
+
+(defun serve-node-listener-address (options)
+  "Where serve's own node offers its kubelet and image peers: on --listen for a
+single-machine server, else on every address, which other nodes reach them by."
+  (if (serve-single-machine-p options) (getf options :listen) "0.0.0.0"))
+
+(defun serve-in-cluster-api-address (options)
+  "The address the kubernetes Service leads Pods to. A single-machine server's API is
+on loopback, which is each Pod's own, so its Pods reach the API at the Service
+address itself, 10.96.0.1, which this host holds on its gr8s-services interface and
+the network does not route to."
+  (if (serve-single-machine-p options) "10.96.0.1" (serve-api-advertise-address options)))
+
+(defun serve-in-cluster-api-listen-address (options)
+  "Where the API listener for the kubernetes Service binds, when the admin API doesn't
+serve it: SERVE-IN-CLUSTER-API-ADDRESS on a single-machine server, else every
+address, as Pods on other nodes reach it at this node's."
+  (if (serve-single-machine-p options) (serve-in-cluster-api-address options) "0.0.0.0"))
+
+(defun serve-local-dial-address (options address port
+                                 &optional (host-addresses
+                                            (ignore-errors (gr8s.network::host-ipv4-addresses))))
+  "Where serve dials ADDRESS:PORT on its own node. The node proxy dials the node's
+address, a LAN one, while a single-machine server's kubelet listens on --listen
+alone, so a dial of one of this host's addresses on the kubelet port goes there. A
+Pod's address is not the host's, and is dialled as given."
+  (if (and (serve-single-machine-p options)
+           (eql port (getf options :kubelet-port))
+           (not (loopback-ipv4-p address))
+           (member address host-addresses :test #'equal))
+      (getf options :listen)
+      address))
+
 (defun serve-local-kubeconfig-address (options)
   "Return the address the locally generated admin kubeconfig should target. Like
 k3s, prefer loopback: the kubeconfig is written on the same host as the server
