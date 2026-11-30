@@ -19,22 +19,27 @@
 (defstruct (injection-rule (:constructor make-injection-rule
                                (&key name profile namespace priority domains schemes paths methods
                                      headers template secret-name secret-key
-                                     (kind :api-key) access-token-key refresh-token-key user)))
+                                     (kind :api-key) access-token-key refresh-token-key user ports)))
   "One SecurityProfile rule as the proxy applies it. PATHS is a list of (:prefix or
 :exact . path); SCHEMES, METHODS and PATHS are NIL for any. KIND :api-key overwrites
 HEADERS with TEMPLATE rendered from SECRET-KEY; :oauth-refresh exchanges the Secret's
 REFRESH-TOKEN-KEY in a refresh request and keeps the tokens it returns (podster-kn03);
 :client-certificate presents the Secret's tls.crt and tls.key on the upstream TLS
-handshake (podster-wv1w.32), and :ssh-key logs in to the host's SSH as USER (the
-client's when NIL) with the Secret's ssh-privatekey through the bastion, checking its
-known_hosts (podster-wv1w.31): both match by host alone."
+handshake (podster-wv1w.32), and :ssh-key logs in to the host's SSH on PORTS as USER
+(the client's when NIL) with the Secret's ssh-privatekey through the bastion, checking
+its known_hosts (podster-wv1w.31, .36): both match by host alone."
   name profile namespace priority domains schemes paths methods headers template secret-name secret-key
-  kind access-token-key refresh-token-key user)
+  kind access-token-key refresh-token-key user ports)
 
 (defstruct (security-profile-spec (:constructor make-security-profile-spec (&key name namespace selector rules)))
   name namespace selector rules)
 
 (defun %sp-strings (value) (and (vectorp value) (coerce value 'list)))
+
+(defun %sp-ports (value)
+  "The TCP ports VALUE lists, ignoring what isn't one."
+  (and (vectorp value)
+       (remove-if-not (lambda (port) (and (integerp port) (<= 1 port 65535))) (coerce value 'list))))
 
 (defun security-profile-specs-from-objects (objects)
   "Parse stored or projected SecurityProfiles into security-profile-specs, one
@@ -86,7 +91,10 @@ injection-rule per (rule, match) pair."
                                                    :secret-key (gethash "key" secret)
                                                    :access-token-key (and refresh (gethash "accessTokenKey" refresh "accessToken"))
                                                    :refresh-token-key (and refresh (gethash "refreshTokenKey" refresh "refreshToken"))
-                                                   :user (and ssh-key (gethash "user" ssh-key)))))))))
+                                                   :user (and ssh-key (gethash "user" ssh-key))
+                                                   :ports (and ssh-key
+                                                               (multiple-value-bind (ports given) (gethash "ports" ssh-key)
+                                                                 (if given (%sp-ports ports) '(22)))))))))))
 
 (defun security-profile-selects-pod-p (profile pod)
   (and (equal (security-profile-spec-namespace profile) (np-pod-namespace pod))
@@ -118,10 +126,12 @@ profile name), each profile's in written order."
                   (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))))
            rules))
 
-(defun ssh-key-rule (rules host)
-  "The first of RULES logging in to HOST's SSH with a key (podster-wv1w.31), or NIL."
+(defun ssh-key-rule (rules host port)
+  "The first of RULES logging in to HOST's SSH on PORT with a key (podster-wv1w.31,
+.36), or NIL."
   (find-if (lambda (rule)
              (and (eq :ssh-key (injection-rule-kind rule))
+                  (member port (injection-rule-ports rule))
                   (some (lambda (domain) (egress-domain-matches-p domain host)) (injection-rule-domains rule))))
            rules))
 
