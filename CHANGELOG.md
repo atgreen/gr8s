@@ -7,6 +7,20 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- SSH through the egress proxy no longer hangs (podster-wv1w.38). A client that
+  speaks first but not HTTP, as ssh does with its banner, was read as an HTTP request
+  head until a blank line that never came, while it waited for the server's banner.
+  The proxy now stops reading once the bytes can't begin a request, and splices them
+  upstream; a host with an injected credential, such as github.com in `gr8 claude`,
+  relays only TLS or HTTP and splices the rest.
+- A gr8 run is no longer held for a minute, then refused, over a host it was never
+  asked about (podster-wv1w.40). The proxy asks through a PENDING flow event; when
+  that couldn't be published, or named no Pod, the failure was swallowed and the
+  connection waited out the whole ask. It is now refused at once, and the agent's log
+  says why.
+
 ## [v1.37.2-gr8s.15] — 2026-11-30
 
 ### Fixed

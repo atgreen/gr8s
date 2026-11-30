@@ -264,6 +264,20 @@ to have been dialled to; DECISIONS and CONNECTS return what was reported and dia
             (is (equal '("203.0.113.5") (funcall connects)))))
       (funcall stop))))
 
+;; A client that speaks first, but not HTTP (SSH's banner, then it waits for the
+;; server's): spliced as soon as its bytes can't begin a request (podster-wv1w.38).
+(test egress-proxy-splices-a-client-first-protocol-that-isnt-http
+  (multiple-value-bind (stop backend) (egress-start-echo-backend)
+    (unwind-protect
+         (call-with-synthetic-proxy
+          backend
+          (lambda (port table dial decisions connects)
+            (declare (ignore decisions connects))
+            (funcall dial (gr8s.network::egress-name-answer table "db.example.com"))
+            (let ((banner (babel:string-to-octets (format nil "SSH-2.0-test~C~C" #\Return #\Newline))))
+              (is (equal (babel:octets-to-string banner) (l4-client-read-tag port :send banner))))))
+      (funcall stop))))
+
 (test egress-proxy-refuses-a-synthetic-address-the-policy-or-table-doesnt-admit
   (multiple-value-bind (stop backend) (l4-start-tag-backend "UP")
     (unwind-protect
@@ -453,6 +467,21 @@ are the proxy's (podster-wv1w.11)."
                         (is (search "x-api-key: sk-real" body)))
                       (is (= 421 (egress-test-request stream "evil.example.test" "/v1/messages"))))
                  (ignore-errors (sb-bsd-sockets:socket-close socket)))))
+        (funcall stop)))))
+
+;; A host that carries a credential, reached on a port its client doesn't speak HTTP
+;; on (ssh to github.com, whose HTTPS has a token): spliced, not read as a request head
+;; that never ends (podster-wv1w.38).
+(test egress-proxy-splices-ssh-to-a-host-that-carries-a-credential
+  (multiple-value-bind (stop upstream) (egress-start-echo-backend)
+    (let* ((table (gr8s.network::make-egress-name-table
+                   :resolve (lambda (name) (declare (ignore name)) (values '("203.0.113.5") 30 0))))
+           (address (gr8s.network::egress-name-answer table "api.example.test")))
+      (unwind-protect
+           (with-injecting-proxy (port :matcher (egress-test-matcher "sk-real") :upstream-port upstream
+                                       :names table :dialed address)
+             (let ((banner (babel:string-to-octets (format nil "SSH-2.0-test~C~C" #\Return #\Newline))))
+               (is (equal (babel:octets-to-string banner) (l4-client-read-tag port :send banner)))))
         (funcall stop)))))
 
 (defun egress-test-pem-material (certificate-pem key-pem)
@@ -956,6 +985,31 @@ request bodies it got. Returns (values stop port bodies)."
   (multiple-value-bind (proxy) (egress-asking-proxy (lambda (&rest arguments) (declare (ignore arguments)) nil)
                                                     :seconds 1)
     (is-false (gr8s.controllers::egress-await-approval proxy "10.80.0.5" "pypi.org" 443 :interval 0.05))))
+
+;; The user is asked through the PENDING flow; one that can't be published asks no one,
+;; so the connection is refused at once, not held for an answer that can't come
+;; (podster-wv1w.40).
+(test a-held-connection-nobody-was-asked-about-is-refused-at-once
+  (let ((start (get-internal-real-time))
+        (proxy (gr8s.controllers::make-egress-proxy
+                :decide (lambda (&rest arguments) (declare (ignore arguments)) (values nil "gr8-sandbox"))
+                :ask-seconds 30
+                :pending (lambda (peer host port) (declare (ignore peer host port)) (error "no flow sink")))))
+    (is-false (gr8s.controllers::egress-await-approval proxy "10.80.0.5" "google.com" 443 :interval 0.05))
+    (is (< (- (get-internal-real-time) start) (* 5 internal-time-units-per-second)))))
+
+(test the-pending-flow-must-reach-the-runs-pod
+  (let ((kept '()))
+    ;; Kept, naming the Pod: published.
+    (let ((gr8s.controllers::*gateway-flow-sink*
+            (lambda (flow) (setf (gethash "pod" flow) "gr8-claude-x") (push flow kept))))
+      (finishes (gr8s.controllers::egress-publish-pending "10.80.0.5" "google.com" 443))
+      (is (equal "PENDING" (gethash "verdict" (first kept)))))
+    ;; No Pod at the address, so gr8 would never see it; or nowhere to keep it.
+    (let ((gr8s.controllers::*gateway-flow-sink* (lambda (flow) (push flow kept))))
+      (signals error (gr8s.controllers::egress-publish-pending "10.80.0.5" "google.com" 443)))
+    (let ((gr8s.controllers::*gateway-flow-sink* nil))
+      (signals error (gr8s.controllers::egress-publish-pending "10.80.0.5" "google.com" 443)))))
 
 (test the-users-no-is-a-label-any-host-name-fits-in
   (let ((label (gr8s.agent::gr8-refuse-label "PyPI.org")))
