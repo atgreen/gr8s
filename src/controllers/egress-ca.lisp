@@ -69,6 +69,12 @@ Ironclad key and the certificate parsed, or NIL before the CA reaches the node."
         (values (pure-tls::parse-ec-private-key (pure-tls::pem-decode (field "tls.key") "EC PRIVATE KEY"))
                 (pure-tls:parse-certificate (pure-tls::pem-decode (field "tls.crt") "CERTIFICATE")))))))
 
+(defun egress-ca-key-pem (store)
+  "The egress CA's private key from STORE, as the PEM its Secret holds, or NIL: what the
+SSH bastion signs its host certificates with (podster-wv1w.31)."
+  (let ((secret (ignore-errors (get-core-resource store "secrets" +egress-ca-namespace+ +egress-ca-secret+))))
+    (and secret (gr8s.network::secret-credential secret "tls.key"))))
+
 (defun make-egress-leaf-minter (ca-key ca-certificate &key (duration-seconds (* 7 24 60 60)))
   "A function from a host to (values certificate-chain key) for a leaf the egress CA
 signs, cached per host until a day before it expires."

@@ -324,7 +324,6 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
 
 ## Not in the first version
 - Credentials used locally to sign (AWS SigV4, minted JWTs).
-- SSH keys (KeyFence handles them; podster-wv1w.31).
 - Namespaced hostname rules: `ClusterNetworkPolicy` is cluster-scoped, so a
   namespace owner can't write one. Add a namespaced form only if needed.
 
@@ -414,6 +413,17 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
   or unreadable refuses the connection. A proxied upstream never resumes a TLS session:
   pure-tls keeps one ticket per host for the whole process, and a resumed session skips
   client authentication, so another Pod could otherwise ride on this one's certificate.
+- **SSH keys** (podster-wv1w.31). A SecurityProfile rule whose `tokenTransformation` is
+  `type: SSHKey` (optionally `sshKey: {user: git}`) names a Secret holding
+  `ssh-privatekey` and the host's `known_hosts`. A captured port-22 connection to the
+  rule's host goes to `gr8s-ssh`, a Go helper started for that connection, after one
+  JSON line of what to do. It answers as the host with a fresh host key certified by the
+  node's egress CA, which the sandbox trusts as an `@cert-authority`; it asks the
+  sandbox for no authentication, since the Pod is already known by its address, as for
+  an HTTP credential. It connects to the host with the real key once the host's key
+  matches a known one, and bridges the command. Only `exec` is bridged, which is what
+  git uses; a shell is refused saying why. An SSH rule doesn't make the proxy terminate
+  the host's TLS. A missing key, known_hosts or CA refuses the connection.
 - **Domain fronting.** A TLS connection the proxy doesn't terminate is admitted by its
   SNI; a different Host inside it reaches whatever that server routes it to. Hosts
   with an injected credential, and a gr8 sandbox's hosts, are terminated, and their

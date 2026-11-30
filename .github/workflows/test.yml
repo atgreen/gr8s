@@ -94,6 +94,25 @@ jobs:
           make test-service-packet-program
           make test-service-packet-guard
 
+  ssh-bastion:
+    name: gr8s-ssh bastion
+    # The egress proxy's SSH bastion (podster-wv1w.31) is Go, so the Lisp suite
+    # doesn't cover it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+
+      - name: Vet and test
+        run: make test-ssh
+
   packages:
     name: RPM/DEB packaging
     # Builds the packages from stand-in binaries so every PR validates the
@@ -122,6 +141,8 @@ jobs:
           cp build/release/gr8s-linux-amd64 build/release/gr8s-linux-arm64
           printf '#!/bin/sh\necho gr8s-kms\n' > build/release/gr8s-kms-linux-amd64
           cp build/release/gr8s-kms-linux-amd64 build/release/gr8s-kms-linux-arm64
+          printf '#!/bin/sh\necho gr8s-ssh\n' > build/release/gr8s-ssh-linux-amd64
+          cp build/release/gr8s-ssh-linux-amd64 build/release/gr8s-ssh-linux-arm64
           PKG_OUTPUT_DIRECTORY=build/packages releng/build-packages.sh
           for package in gr8s-0.0.0+gr8s.0-1.x86_64.rpm \
                          gr8s-0.0.0+gr8s.0-1.aarch64.rpm \

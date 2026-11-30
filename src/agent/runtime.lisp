@@ -257,6 +257,33 @@ unreadable, which refuses the connection, or NIL when none does."
                            (gr8s.network::secret-credential secret "tls.key")))
             (if chain (values chain key) :unavailable)))))))
 
+(defun node-runtime-ssh (node-runtime peer host port)
+  "What the SSH bastion needs to log the Pod at PEER in to HOST's SSH on PORT with a
+SecurityProfile's key (podster-wv1w.31): the preamble object, without the address the
+proxy adds; :unavailable when the key, the host's known keys or the egress CA is
+missing, which refuses the connection; NIL when no SSHKey rule selecting it names HOST."
+  (destructuring-bind (&optional ip-map specs cluster-policies profiles &rest more)
+      (node-runtime-egress-view node-runtime)
+    (declare (ignore specs cluster-policies more))
+    (let* ((pod (and ip-map (gethash peer ip-map)))
+           (rule (and pod (eql port 22)
+                      (gr8s.network::ssh-key-rule (gr8s.network::pod-injection-rules pod profiles) host))))
+      (when rule
+        (let* ((store (node-runtime-store node-runtime))
+               (secret (ignore-errors
+                        (gr8s.resources::get-core-resource
+                         store "secrets" (gr8s.network::injection-rule-namespace rule)
+                         (gr8s.network::injection-rule-secret-name rule))))
+               (key (and secret (gr8s.network::secret-credential secret "ssh-privatekey")))
+               (known (and secret (gr8s.network::secret-credential secret "known_hosts")))
+               (ca (gr8s.controllers::egress-ca-key-pem store)))
+          (if (and key known ca)
+              (let ((preamble (gr8s.resources::core-object "host" host "privateKey" key "knownHosts" known "hostCA" ca)))
+                (when (gr8s.network::injection-rule-user rule)
+                  (setf (gethash "user" preamble) (gr8s.network::injection-rule-user rule)))
+                preamble)
+              :unavailable))))))
+
 (defun node-runtime-egress-injector (node-runtime peer host scheme)
   "For the Pod at PEER, a request matcher injecting credentials into its requests to HOST
 over SCHEME, or NIL when no SecurityProfile selecting it names HOST (podster-wv1w.3). The
@@ -277,10 +304,11 @@ stand-in (podster-wv1w.27)."
       (when (and rules (gr8s.network::injection-host-p rules host))
         (lambda (method path)
           (let ((rule nil) (secret nil) (swaps nil))
-            ;; A client certificate goes on the handshake, not in a header (podster-wv1w.32).
-            (dolist (candidate (remove :client-certificate
-                                       (gr8s.network::matching-injection-rules rules host scheme method path)
-                                       :key #'gr8s.network::injection-rule-kind))
+            ;; A client certificate goes on the handshake (podster-wv1w.32), and an SSH
+            ;; key to the bastion (podster-wv1w.31), not in a header.
+            (dolist (candidate (remove-if (lambda (kind) (member kind '(:client-certificate :ssh-key)))
+                                          (gr8s.network::matching-injection-rules rules host scheme method path)
+                                          :key #'gr8s.network::injection-rule-kind))
               ;; Qualified: gr8s.agent has no GET-CORE-RESOURCE of its own, and unqualified
               ;; the call signalled UNDEFINED-FUNCTION, which IGNORE-ERRORS made "no
               ;; credential", so no node ever injected one (podster-sxfe).
@@ -1617,6 +1645,8 @@ the node from starting."
                ;; Which program in a gr8 sandbox may reach a host (podster-wv1w.13).
                :binaries (lambda (peer peer-port host)
                            (node-runtime-binary-verdict node-runtime peer peer-port host))
+               ;; A SecurityProfile's SSH key for the host, through the bastion (podster-wv1w.31).
+               :ssh (lambda (peer host port) (node-runtime-ssh node-runtime peer host port))
                ;; A SecurityProfile's client certificate for the host (podster-wv1w.32).
                :client-certificate (lambda (peer host)
                                      (node-runtime-client-certificate node-runtime peer host))
