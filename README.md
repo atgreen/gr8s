@@ -260,7 +260,8 @@ machine's gr8s node, and the node, not the agent, decides what it can do:
   the hostnames a policy allows resolve, and a rule can limit a host to the
   programs that may reach it.
 - **Credentials:** the agent holds stand-ins; the egress proxy puts the real token
-  into requests to the host it belongs to, and nowhere else.
+  into requests to the host it belongs to, and nowhere else. Client certificates
+  and SSH keys never enter the sandbox: the proxy presents them on the connection.
 - **Everything seen:** each lookup, connection and HTTP request is a flow event,
   live on the gr8s dashboard or shipped over OpenTelemetry.
 

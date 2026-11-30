@@ -13,7 +13,12 @@
 ;;;; One extension of gr8s's own, type OAuthRefresh (podster-kn03): for an OAuth token
 ;;;; endpoint, the proxy puts the Secret's real refresh token into a refresh request in
 ;;;; place of the stand-in, keeps the new real tokens the response carries (the node
-;;;; writes them back to the Secret) and hands the client stand-ins.
+;;;; writes them back to the Secret) and hands the client stand-ins. Two more go on a
+;;;; connection's handshake rather than into its requests, and so match by host alone:
+;;;; ClientCertificate (podster-wv1w.32) presents the Secret's tls.crt and tls.key on
+;;;; the upstream TLS handshake, and SSHKey (podster-wv1w.31, .36) has the bastion log
+;;;; in to the host's SSH, on sshKey.ports (22 by default) as sshKey.user, with the
+;;;; Secret's ssh-privatekey.
 
 (in-package #:gr8s.resources)
 
@@ -70,11 +75,41 @@
                  (unless (and (stringp value) (plusp (length value)) (char= #\/ (char value 0)))
                    (%sp-invalid "~A.value must be a path beginning with /" item-path)))))))
 
+(defun %sp-ssh-key (ssh-key path)
+  (%sp-object ssh-key path)
+  (%sp-fields ssh-key '("user" "ports") path)
+  (multiple-value-bind (user present) (gethash "user" ssh-key)
+    (when (and present (not (and (stringp user) (plusp (length user))
+                                 (notany (lambda (char) (member char '(#\Space #\Tab #\Newline #\Return))) user))))
+      (%sp-invalid "~A.user must be a user name" path)))
+  (multiple-value-bind (ports present) (gethash "ports" ssh-key)
+    (when present
+      (unless (and (vectorp ports) (not (stringp ports)) (plusp (length ports))
+                   (every (lambda (port) (and (integerp port) (<= 1 port 65535))) ports)
+                   (= (length ports) (length (remove-duplicates ports))))
+        (%sp-invalid "~A.ports must be a non-empty list of distinct TCP ports" path)))))
+
+(defun %sp-handshake-match (match type path)
+  "A ClientCertificate or SSHKey covers the whole connection: nothing narrower than
+the host can hold, and an SSH key's connection has no scheme."
+  (when (or (nth-value 1 (gethash "paths" match)) (nth-value 1 (gethash "methods" match)))
+    (%sp-invalid "~A: a ~A covers the whole connection, so it takes no paths or methods" path type))
+  (multiple-value-bind (schemes present) (gethash "schemes" match)
+    (when present
+      (if (equal type "SSHKey")
+          (%sp-invalid "~A: an SSHKey is for the host's SSH, so it takes no schemes" path)
+          (unless (every (lambda (scheme) (equal scheme "https")) schemes)
+            (%sp-invalid "~A: a ClientCertificate goes on TLS, so its schemes may be https alone" path))))))
+
 (defun %sp-token-transformation (transformation path)
   (%sp-object transformation path)
-  (%sp-fields transformation '("type" "failStrategy" "credentialRef" "apiKey" "oauthRefresh") path)
-  (unless (member (gethash "type" transformation) '("ApiKey" "OAuthRefresh") :test #'equal)
-    (%sp-invalid "~A.type must be ApiKey or OAuthRefresh" path))
+  (%sp-fields transformation '("type" "failStrategy" "credentialRef" "apiKey" "oauthRefresh" "sshKey") path)
+  (unless (member (gethash "type" transformation) '("ApiKey" "OAuthRefresh" "ClientCertificate" "SSHKey")
+                  :test #'equal)
+    (%sp-invalid "~A.type must be ApiKey, OAuthRefresh, ClientCertificate or SSHKey" path))
+  (unless (equal (gethash "type" transformation) "SSHKey")
+    (when (nth-value 1 (gethash "sshKey" transformation))
+      (%sp-invalid "~A.sshKey is for type SSHKey" path)))
   (unless (member (gethash "failStrategy" transformation "Block") '("Block") :test #'equal)
     (%sp-invalid "~A.failStrategy must be Block: gr8s never sends a request whose credential it couldn't add" path))
   (let* ((reference-path (format nil "~A.credentialRef" path))
@@ -88,6 +123,12 @@
       (multiple-value-bind (key present) (gethash "key" secret)
         (when (and present (not (and (stringp key) (plusp (length key)))))
           (%sp-invalid "~A.key must be a data key" secret-path)))))
+  (when (member (gethash "type" transformation) '("ClientCertificate" "SSHKey") :test #'equal)
+    (when (or (nth-value 1 (gethash "apiKey" transformation)) (nth-value 1 (gethash "oauthRefresh" transformation)))
+      (%sp-invalid "~A: a ~A takes no apiKey or oauthRefresh" path (gethash "type" transformation)))
+    (multiple-value-bind (ssh-key present) (gethash "sshKey" transformation)
+      (when present (%sp-ssh-key ssh-key (format nil "~A.sshKey" path))))
+    (return-from %sp-token-transformation))
   (when (equal (gethash "type" transformation) "OAuthRefresh")
     (when (nth-value 1 (gethash "apiKey" transformation))
       (%sp-invalid "~A.apiKey is for type ApiKey" path))
@@ -151,5 +192,10 @@
                        do (%sp-match match (format nil "~A.match[~D]" path m))))
                (let ((actions (%sp-object (gethash "actions" rule) (format nil "~A.actions" path))))
                  (%sp-fields actions '("tokenTransformation") (format nil "~A.actions" path))
-                 (%sp-token-transformation (gethash "tokenTransformation" actions)
-                                           (format nil "~A.actions.tokenTransformation" path)))))))
+                 (let ((transformation (gethash "tokenTransformation" actions)))
+                   (%sp-token-transformation transformation (format nil "~A.actions.tokenTransformation" path))
+                   (let ((type (gethash "type" transformation)))
+                     (when (member type '("ClientCertificate" "SSHKey") :test #'equal)
+                       (loop for match across (gethash "match" rule)
+                             for m from 0
+                             do (%sp-handshake-match match type (format nil "~A.match[~D]" path m)))))))))))

@@ -4381,8 +4381,16 @@ upstream CRDs.
   anything else is rejected at admission), plus gr8s's own type `OAuthRefresh`
   for a token endpoint: the proxy swaps the real refresh token in, keeps the
   new tokens the response carries (the node writes them back to the Secret)
-  and hands the client stand-ins. A stand-in (`gr8s-injected`) sent anywhere
-  its rules don't inject for gets 403 saying where it is bound. The Pod keeps only a placeholder. A
+  and hands the client stand-ins. Two more gr8s types go on the connection, so
+  their matches name hosts alone: `ClientCertificate` (a `kubernetes.io/tls`
+  Secret the proxy presents on the upstream TLS handshake) and `SSHKey` (a
+  `kubernetes.io/ssh-auth` Secret with `ssh-privatekey` and `known_hosts`; the
+  `gr8s-ssh` bastion answers the Pod's SSH with an egress-CA host certificate
+  and runs its command on the host with the key; `sshKey.user`, `sshKey.ports`,
+  22 by default; no interactive shell). A stand-in (`gr8_` and 32 hex digits,
+  or the older `gr8s-injected`) sent anywhere its rules don't inject for gets
+  403 saying where it is bound, as does one past its Secret's
+  `gr8s.io/stand-in-expires`. The Pod keeps only a placeholder. A
   selected Pod's Secret travels only with that Pod's assignment. For HTTPS the
   proxy terminates TLS with a leaf from the egress CA, which Pods trust through
   the `gr8s-egress` ClusterTrustBundle (a projected `clusterTrustBundle` volume);
