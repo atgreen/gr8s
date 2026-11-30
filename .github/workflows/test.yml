@@ -3,9 +3,8 @@
 #
 # Continuous integration for gr8s.
 #
-# The `unit` job runs on every push to main and every pull request. It builds
-# the dependency tree from the vendored OCICL lockfile and runs the unit and
-# HTTP test suite (`make test`) plus cheap static checks. It deliberately does
+# The `unit` job runs on every push to main and every pull request. It restores
+# the dependencies pinned in ocicl.csv and runs the unit and HTTP test suite (`make test`) plus cheap static checks. It deliberately does
 # NOT run the privileged dataplane tests: loading eBPF, attaching cgroups,
 # creating veths and running containers needs real root and a real kernel,
 # which GitHub-hosted runners do not provide (see AGENTS.md, "Testing eBPF and
@@ -33,30 +32,53 @@ jobs:
   unit:
     name: unit + HTTP suite
     runs-on: ubuntu-latest
+    # Fedora 44 packages SBCL 2.6.10, the compiler release.yml pins, so the suite
+    # runs on the release's SBCL without building it. Nothing ships from this job,
+    # so Fedora's glibc, newer than the release's floor, doesn't matter
+    # (podster-1u2u).
+    container: registry.fedoraproject.org/fedora:44
     steps:
+      - name: Install SBCL and build tools
+        # openssl, node and dig are tools the suite checks real certificates,
+        # browser tabs and DNS with; Ubuntu's runner image had them.
+        run: |
+          dnf -y install sbcl git make gcc python3 tar gzip zstd findutils diffutils which \
+            openssl nodejs bind-utils
+          # A container job runs as root, and some tests need an ordinary user.
+          useradd --uid 1001 ci
+
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install SBCL
-        # The vendored OCICL tree is resolved by SBCL + the ocicl ASDF runtime,
-        # so SBCL is the only language toolchain this job needs. If distro SBCL
-        # proves too old for the current ocicl, pin a newer SBCL here instead.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends sbcl git build-essential
+      # ocicl restores ocicl.csv's dependencies into ocicl/. Fedora doesn't package
+      # it, so build the release's pinned 2.21.0 once and cache it.
+      - name: Cache ocicl 2.21.0
+        id: ocicl
+        uses: actions/cache@v4
+        with:
+          path: ~/.local
+          key: ocicl-a8607c9b8c7bcc375d553cebd866b120022a23b3-fedora44-sbcl2.6.10-${{ runner.arch }}
 
-      - name: Install and set up ocicl
-        # ocicl's ASDF runtime lets SBCL resolve systems from the repo's
-        # committed ocicl/ tree + ocicl.csv lockfile. Dependencies are already
-        # vendored in the checkout, so no registry fetch is required here.
+      - name: Check out ocicl 2.21.0
+        if: steps.ocicl.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ocicl/ocicl
+          ref: a8607c9b8c7bcc375d553cebd866b120022a23b3
+          path: build/ocicl-tool
+          persist-credentials: false
+
+      - name: Build ocicl
+        if: steps.ocicl.outputs.cache-hit != 'true'
+        working-directory: build/ocicl-tool
+        # setup.lisp builds and installs the ocicl binary to ~/.local/bin.
+        run: sbcl --noinform --non-interactive --load setup.lisp
+
+      - name: Set up ocicl
         run: |
-          git clone --depth 1 https://github.com/ocicl/ocicl.git /tmp/ocicl
-          # setup.lisp builds and installs the ocicl binary to ~/.local/bin.
-          (cd /tmp/ocicl && sbcl --load setup.lisp)
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          ocicl setup
-          ocicl version
+          "$HOME/.local/bin/ocicl" setup > "$HOME/.sbclrc"
+          "$HOME/.local/bin/ocicl" version
 
       - name: Cache ASDF build artifacts
         # SBCL caches compiled FASLs under ~/.cache/common-lisp; caching it
@@ -79,7 +101,7 @@ jobs:
         # suite fails the job.
         #
         # CL_SOURCE_REGISTRY points ASDF at the repo root (for gr8s.asd) and at
-        # the vendored ocicl/ tree recursively (//) for every dependency. The
+        # the restored ocicl/ tree recursively (//) for every dependency. The
         # recursive scan is needed because deps' secondary systems (e.g.
         # 0conf/dns-wire, defined inside 0conf.asd) are not individual rows in
         # ocicl.csv, so ocicl's name-keyed search can't resolve them; finding
@@ -87,12 +109,15 @@ jobs:
         env:
           CL_SOURCE_REGISTRY: "${{ github.workspace }}/:${{ github.workspace }}/ocicl//:"
         run: |
-          # Fail on any undefined function or variable in gr8s's own code (podster-8o0k).
-          make check-undefined
-          make test
-          make test-service-lb-program
-          make test-service-packet-program
-          make test-service-packet-guard
+          # As the ci user: a test of who the kernel says a local user is skips as root.
+          chown -R ci "$GITHUB_WORKSPACE" "$HOME"
+          runuser -u ci -- env HOME="$HOME" PATH="$PATH" CL_SOURCE_REGISTRY="$CL_SOURCE_REGISTRY" sh -ec '
+            # Fail on any undefined function or variable in gr8s code (podster-8o0k).
+            make check-undefined
+            make test
+            make test-service-lb-program
+            make test-service-packet-program
+            make test-service-packet-guard'
 
   ssh-bastion:
     name: gr8s-ssh bastion
