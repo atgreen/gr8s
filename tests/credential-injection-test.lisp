@@ -491,7 +491,48 @@
              (annotate "gr8s-injected-short")
              (is (equal "claude-anthropic/anthropic-api-key"
                         (funcall (gr8s.agent::node-runtime-egress-injector runtime "10.80.32.7" "api.anthropic.com" "https")
-                                 "POST" "/v1/messages"))))
+                                 "POST" "/v1/messages")))
+             ;; gr8's newer stand-ins (podster-wv1w.30), and their expiry: one past it is
+             ;; swapped for nothing, so the proxy refuses it.
+             (flet ((swaps (&rest annotations)
+                      (gr8s.resources::update-core-resource
+                       store "secrets" "gr8" "anthropic"
+                       (lambda (secret)
+                         (setf (gethash "annotations" (gethash "metadata" secret))
+                               (apply #'gr8s.resources::core-object annotations))
+                         secret))
+                      (nth-value 4 (funcall (gr8s.agent::node-runtime-egress-injector
+                                             runtime "10.80.32.7" "api.anthropic.com" "https")
+                                            "POST" "/v1/messages"))))
+               (let ((stand-in "gr8_0123456789abcdef0123456789abcdef"))
+                 (is (equal `((,stand-in "sk-ant-real" "claude-anthropic/anthropic-api-key"))
+                            (swaps "gr8s.io/stand-in" stand-in)))
+                 (is (equal `((,stand-in "sk-ant-real" "claude-anthropic/anthropic-api-key"))
+                            (swaps "gr8s.io/stand-in" stand-in "gr8s.io/stand-in-expires" "2999-01-01T00:00:00Z")))
+                 (is (equal `((,stand-in nil "claude-anthropic/anthropic-api-key"))
+                            (swaps "gr8s.io/stand-in" stand-in "gr8s.io/stand-in-expires" "2001-01-01T00:00:00Z"))))))
            ;; Another Pod's address gets nothing.
            (is (null (gr8s.agent::node-runtime-egress-injector runtime "10.80.32.9" "api.anthropic.com" "https"))))
       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+(test stand-ins-of-both-forms-are-known-and-expire
+  (flet ((secret (&rest annotations)
+           (gr8s.resources::core-object
+            "metadata" (gr8s.resources::core-object "annotations" (apply #'gr8s.resources::core-object annotations)))))
+    ;; gr8_ and 32 hex digits (podster-wv1w.30), after any shaping prefix; the older form;
+    ;; a login's bare placeholder. A real KeyFence token is none of them.
+    (is (gr8s.network::stand-in-p "Bearer gho_gr8_0123456789abcdef0123456789abcdef"))
+    (is (gr8s.network::stand-in-p "gr8s-injected-0123456789abcdef"))
+    (is (gr8s.network::stand-in-p "gr8s-injected"))
+    (is (not (gr8s.network::stand-in-p "Bearer kf_0123456789abcdef0123456789abcdef")))
+    (is (not (gr8s.network::stand-in-p "gr8_0123456789abcdef")))
+    (is (equal "gr8_0123456789abcdef0123456789abcdef"
+               (gr8s.network::secret-stand-in (secret "gr8s.io/stand-in" "gr8_0123456789abcdef0123456789abcdef"))))
+    (is (null (gr8s.network::secret-stand-in (secret "gr8s.io/stand-in" "gr8_0123"))))
+    ;; No expiry lasts as long as the Secret; an unreadable one fails closed.
+    (let ((now (encode-universal-time 0 0 12 30 11 2026 0)))
+      (is (not (gr8s.network::secret-stand-in-expired-p (secret) now)))
+      (is (not (gr8s.network::secret-stand-in-expired-p (secret "gr8s.io/stand-in-expires" "2026-11-30T12:00:01Z") now)))
+      (is (gr8s.network::secret-stand-in-expired-p (secret "gr8s.io/stand-in-expires" "2026-11-30T12:00:00Z") now))
+      (is (gr8s.network::secret-stand-in-expired-p (secret "gr8s.io/stand-in-expires" "2026-11-30T13:00:00+01:00") now))
+      (is (gr8s.network::secret-stand-in-expired-p (secret "gr8s.io/stand-in-expires" "tomorrow") now)))))

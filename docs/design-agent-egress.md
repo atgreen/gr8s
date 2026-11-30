@@ -395,6 +395,17 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
   credentials are bound to; under Audit it is reported (`l7.audit`) and forwarded,
   since a stand-in is worthless where it isn't swapped. The client learns why instead
   of the server answering 401.
+- **Stand-ins in KeyFence's shape** (podster-wv1w.30). A policy credential's stand-in
+  is `gr8_` and 32 hex digits, after any prefix shaping it like the real token
+  (`gho_gr8_...`): KeyFence's `kf_` form, with gr8's own prefix so a real KeyFence token
+  passes through. The older `gr8s-injected-` form is still known, and logins'
+  placeholders still hold `gr8s-injected` (podster-wv1w.28). Each stand-in is minted for
+  one run and recorded on that run's own Secret, which gr8 deletes when the run ends
+  (and which the run's Pod owns, so it goes with the Pod even if gr8 doesn't): a stand-in
+  copied out of a finished run is swapped for nothing. It is swapped only in requests from
+  its run's Pod, found by source address, which is the binding KeyFence gets from a
+  cgroup. The annotation `gr8s.io/stand-in-expires` (RFC 3339, UTC) ends it sooner; past
+  it, or unreadable, a request carrying it is refused.
 - **Domain fronting.** A TLS connection the proxy doesn't terminate is admitted by its
   SNI; a different Host inside it reaches whatever that server routes it to. Hosts
   with an injected credential, and a gr8 sandbox's hosts, are terminated, and their

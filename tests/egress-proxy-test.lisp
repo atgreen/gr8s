@@ -747,10 +747,18 @@ request bodies it got. Returns (values stop port bodies)."
                (is (= 200 status))
                (is (search "token mine" body))
                (is (not (search "real-" body))))
-             ;; A stand-in no credential here owns is refused, saying why.
+             ;; A stand-in no credential here owns is refused, saying why, of either form
+             ;; (podster-wv1w.30).
              (multiple-value-bind (status body) (ask '(("Authorization" . "Bearer gr8s-injected-99999999999999999999")))
                (is (= 403 status))
-               (is (search "carries a gr8 stand-in credential" body)))))
+               (is (search "carries a gr8 stand-in credential" body)))
+             (multiple-value-bind (status body) (ask '(("Authorization" . "Bearer gr8_99999999999999999999999999999999")))
+               (is (= 403 status))
+               (is (search "carries a gr8 stand-in credential" body)))
+             ;; A real KeyFence token is the client's own, and passes.
+             (multiple-value-bind (status body) (ask '(("Authorization" . "Bearer kf_99999999999999999999999999999999")))
+               (is (= 200 status))
+               (is (search "kf_99999999999999999999999999999999" body)))))
       (funcall stop))))
 
 (test egress-proxy-refuses-a-stand-in-whose-credential-is-missing
