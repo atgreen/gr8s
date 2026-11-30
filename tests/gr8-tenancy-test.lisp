@@ -142,3 +142,12 @@ so a client change the server would refuse fails here.")
         (gr8s.resources::admit-gr8-user-cluster-delete store "clusternetworkpolicies" "gr8-curl-gr8-alice" bob))
       (finishes
         (gr8s.resources::admit-gr8-user-cluster-delete store "clusternetworkpolicies" "gr8-curl-gr8-alice" alice)))))
+
+(test a-service-account-is-no-gr8-user
+  ;; podster-ipsn: a ServiceAccount's identity is no api-user-identity. Reading a
+  ;; username from it failed every list of a cluster-scoped resource it made with a
+  ;; 500, and virt-controller crash-looped.
+  (let ((account (gr8s.resources::make-api-service-account-identity
+                  :namespace "kubevirt" :name "kubevirt-controller" :uid "u")))
+    (is (not (gr8s.resources::gr8-user-identity-p account)))
+    (is (gr8s.resources::gr8-user-may-see-p nil "clusternetworkpolicies" (make-hash-table :test 'equal) account))))

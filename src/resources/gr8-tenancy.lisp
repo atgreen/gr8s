@@ -227,8 +227,9 @@ run's, would hold its agent's token."
              namespace uid violations)))))))
 
 (defun gr8-user-identity-p (identity)
-  "True when IDENTITY is one gr8 --setup issued."
-  (let ((name (and identity (api-user-identity-username identity))))
+  "True when IDENTITY is one gr8 --setup issued. A ServiceAccount's never is
+(podster-ipsn)."
+  (let ((name (and identity (api-identity-username identity))))
     (and (stringp name) (eql 0 (search +gr8-user-prefix+ name)))))
 
 (defun gr8-namespace-owned-by-p (store namespace username)
