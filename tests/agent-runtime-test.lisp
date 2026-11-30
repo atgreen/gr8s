@@ -718,6 +718,120 @@
     (is (null (nth-value 1 (gr8s.agent::node-exec-status-exit-code (gr8s.apiserver::exec-exit-status-bytes 7))))
         "an exit code is not a failure to start")))
 
+(test late-exec-input-never-answers-before-the-exec-result
+  ;; podster-0zdd: the client's stdin EOF can reach the node just as the command's result goes
+  ;; out. Answered as an unknown operation, it failed the exec with "Interactive operation was
+  ;; not found" before the control plane saw the exit code.
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let* ((node-runtime (gr8s.agent::make-node-runtime
+                          (merge-pathnames "late-input-agent/" path) (make-fake-runtime) nil))
+           (replies nil)
+           (eof (make-instance 'gr8s.node.v1::operation-input
+                               :operation-id "late-input" :sequence 1
+                               :channel gr8s.node.v1::+streamchannel-stream_channel_stdin+
+                               :data (make-array 0 :element-type '(unsigned-byte 8)) :eof t)))
+      (labels ((reply (variant payload)
+                 (push (cons variant payload) replies))
+               (emit (variant payload)
+                 ;; The session's reader takes the EOF while the result is on its way out.
+                 (when (eq variant :operation-response)
+                   (gr8s.agent::dispatch-node-operation node-runtime :operation-input eof #'reply))
+                 (reply variant payload)))
+        (let ((operation (gr8s.agent::make-node-exec-operation
+                          node-runtime
+                          (make-instance 'gr8s.node.v1::operation-request
+                                         :operation-id "late-input"
+                                         :kind gr8s.node.v1::+operationkind-operation_kind_exec+)
+                          nil nil #'emit)))
+          (gr8s.agent::remember-node-exec-operation node-runtime operation)
+          (setf (gr8s.agent::node-exec-operation-exit-code operation) 6)
+          (gr8s.agent::finish-node-exec-operation operation))
+        (let ((responses (mapcar #'cdr (remove :operation-response (reverse replies)
+                                               :key #'car :test-not #'eq))))
+          (is (= 1 (length responses)) "~D responses, the first saying ~S" (length responses)
+              (slot-value (first responses) 'gr8s.node.v1::error-message))
+          (is (= gr8s.node.v1::+operationstatus-operation_status_complete+
+                 (slot-value (first responses) 'gr8s.node.v1::status)))
+          (is (= 6 (slot-value (first responses) 'gr8s.node.v1::exit-code))))
+        (is (null (gr8s.agent::find-node-exec-operation node-runtime "late-input")))))))
+
+(defun exec-response-when-runtime-ends-streams (name end-streams)
+  "Run an exec against a fake runtime that writes a failing command's output and then calls
+END-STREAMS with its socket stream and stream alist, and return the terminal responses emitted."
+  (with-temporary-store (store path)
+    (let* ((pod (create-pod store (parse-pod *valid-pod-json*)))
+           (runtime (make-fake-runtime))
+           (node-runtime (gr8s.agent::make-node-runtime (merge-pathnames "lost-status-agent/" path) runtime nil))
+           (listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t :element-type '(unsigned-byte 8)))
+           (emitted nil)
+           (emitted-lock (bt:make-lock "gr8s lost status emitted messages"))
+           (request (make-instance 'gr8s.node.v1::operation-request
+                                   :operation-id name
+                                   :kind gr8s.node.v1::+operationkind-operation_kind_exec+
+                                   :namespace "default" :pod (pod-name pod) :pod-uid (pod-uid pod)
+                                   :container "web" :command '("curl" "https://example.com/")
+                                   :stdout t :stderr t))
+           (upstream
+             (bt:make-thread
+              (lambda ()
+                (let* ((socket (usocket:socket-accept listener :element-type '(unsigned-byte 8)))
+                       (stream (usocket:socket-stream socket)))
+                  (unwind-protect
+                       (let ((streams (fake-spdy-accept stream 3)))
+                         (fake-spdy-send stream (cdr (assoc "stdout" streams :test #'equal)) nil
+                                         :octets (make-array 0 :element-type '(unsigned-byte 8)) :fin t)
+                         (fake-spdy-send stream (cdr (assoc "stderr" streams :test #'equal))
+                                         (format nil "curl: (6) Could not resolve host~%") :fin t)
+                         (funcall end-streams stream streams))
+                    (ignore-errors (usocket:socket-close socket)))))
+              :name "gr8s fake runtime without a status")))
+      (labels ((emit (variant payload)
+                 (bt:with-lock-held (emitted-lock)
+                   (setf emitted (nconc emitted (list (cons variant payload))))))
+               (responses ()
+                 (bt:with-lock-held (emitted-lock)
+                   (loop for (variant . payload) in emitted
+                         when (and (eq variant :operation-response)
+                                   (/= gr8s.node.v1::+operationstatus-operation_status_accepted+
+                                       (slot-value payload 'gr8s.node.v1::status)))
+                           collect payload))))
+        (gr8s.runtime::set-fake-runtime-exec-url
+         runtime (format nil "http://127.0.0.1:~D/exec/token" (usocket:get-local-port listener)))
+        (unwind-protect
+             (progn
+               (gr8s.agent::start-node-runtime node-runtime)
+               (gr8s.agent::reconcile-node-snapshot node-runtime (desired-snapshot-for-test pod))
+               (gr8s.agent::dispatch-node-operation node-runtime :operation-request request #'emit)
+               (wait-until #'responses :timeout 5)
+               (bt:join-thread upstream)
+               (responses))
+          (gr8s.agent::stop-node-runtime node-runtime)
+          (ignore-errors (usocket:socket-close listener)))))))
+
+(test node-exec-without-a-status-is-not-a-success
+  ;; podster-devy: a command that failed was reported as exit 0 when the runtime's streams
+  ;; ended before its status. remotecommand v4 reports success too, so no status is no answer.
+  (flet ((check (responses)
+           (is (= 1 (length responses)))
+           (let ((response (first responses)))
+             (is (= gr8s.node.v1::+operationstatus-operation_status_failed+
+                    (slot-value response 'gr8s.node.v1::status))
+                 "an exec with no status ended with status ~D, exit code ~D"
+                 (slot-value response 'gr8s.node.v1::status)
+                 (slot-value response 'gr8s.node.v1::exit-code))
+             (is (search "exit status" (slot-value response 'gr8s.node.v1::error-message))))))
+    ;; The connection closes with the status unsent.
+    (check (exec-response-when-runtime-ends-streams
+            "lost-status-closed" (lambda (stream streams) (declare (ignore stream streams)))))
+    ;; The error stream ends empty.
+    (check (exec-response-when-runtime-ends-streams
+            "lost-status-empty"
+            (lambda (stream streams)
+              (fake-spdy-send stream (cdr (assoc "error" streams :test #'equal)) nil
+                              :octets (make-array 0 :element-type '(unsigned-byte 8)) :fin t)
+              (ignore-errors (loop while (fake-spdy-read-frame stream))))))))
+
 (test ending-agent-session-abandons-its-interactive-exec-operations
   (with-temporary-store (store path)
     (let* ((pod (create-pod store (parse-pod *valid-pod-json*)))
