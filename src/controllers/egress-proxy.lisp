@@ -891,8 +891,9 @@ an upgraded connection (a WebSocket) carries after its 101."
     (ignore-errors (bt:join-thread other))))
 
 (defparameter +egress-stand-in+ "gr8s-injected"
-  "What every stand-in credential a gr8 sandbox holds contains: gr8's placeholder files'
-tokens and a SandboxProfile's placeholder values.")
+  "What a login's placeholder tokens hold, in gr8's placeholder files and in the token
+responses the proxy hands back, and a SandboxProfile's placeholder values. A policy
+credential's stand-in is gr8_ and hex instead (gr8s.network::stand-in-p knows both).")
 
 (defun egress-read-body (in framing)
   "Read one message body from IN as FRAMING says it ends, whole. Returns the octets."
@@ -997,8 +998,9 @@ the client got."
                       (return-from egress-relay-refresh status))))))))))))
 
 (defun egress-stand-in-header (headers)
-  "The first of HEADERS whose value still carries a stand-in credential, or NIL."
-  (find-if (lambda (header) (search +egress-stand-in+ (cdr header))) headers))
+  "The first of HEADERS whose value still carries a stand-in credential, of either
+form (podster-wv1w.30), or NIL."
+  (find-if (lambda (header) (gr8s.network::stand-in-p (cdr header))) headers))
 
 (defun egress-relay-http (client host open-upstream inject report &key (enforcement :enforce) bound-hosts)
   "Relay HTTP/1.1 requests from the CLIENT stream for HOST to the stream

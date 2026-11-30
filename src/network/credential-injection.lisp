@@ -177,17 +177,60 @@ refused rather than matched by a raw prefix (podster-g4nm.10)."
 (defparameter +stand-in-annotation+ "gr8s.io/stand-in"
   "The annotation on a credential's Secret recording the stand-in its Pod holds.")
 
-(defparameter +stand-in-marker+ "gr8s-injected-"
-  "What every recorded stand-in contains, before at least 16 random characters.")
+(defparameter +stand-in-expires-annotation+ "gr8s.io/stand-in-expires"
+  "The annotation on a credential's Secret recording, as an RFC 3339 UTC time, when its
+stand-in stops being swapped (podster-wv1w.30). Without it the stand-in lasts as long
+as the Secret, which gr8 deletes when the run ends.")
 
-(defun secret-stand-in (secret)
-  "The stand-in SECRET's annotation records, or NIL. Only one holding +STAND-IN-MARKER+
-and 16 characters after it counts: a short one could match text by chance."
+(defparameter +stand-in-scanner+ (cl-ppcre:create-scanner "gr8_[0-9a-f]{32}")
+  "A stand-in gr8 mints (podster-wv1w.30): gr8_ and 32 hex digits, after any prefix
+shaping it like the real token. KeyFence's shape, with gr8's own prefix, so a real
+KeyFence kf_ token passes through.")
+
+(defparameter +stand-in-marker+ "gr8s-injected-"
+  "What a stand-in of the older form contains, before at least 16 random characters.
+Logins' placeholders still hold gr8s-injected.")
+
+(defun stand-in-p (text)
+  "Whether TEXT carries a gr8 stand-in of either form, or a login's placeholder."
+  (and (stringp text)
+       (or (search "gr8s-injected" text) (cl-ppcre:scan +stand-in-scanner+ text))
+       t))
+
+(defun secret-annotation (secret name)
+  "SECRET's annotation NAME, or NIL."
   (let* ((metadata (gethash "metadata" secret))
          (annotations (and (hash-table-p metadata) (gethash "annotations" metadata)))
-         (stand-in (and (hash-table-p annotations) (gethash +stand-in-annotation+ annotations)))
-         (at (and (stringp stand-in) (search +stand-in-marker+ stand-in))))
-    (and at (>= (- (length stand-in) at (length +stand-in-marker+)) 16) stand-in)))
+         (value (and (hash-table-p annotations) (gethash name annotations))))
+    (and (stringp value) value)))
+
+(defun secret-stand-in (secret)
+  "The stand-in SECRET's annotation records, or NIL. Only one gr8 could have minted
+counts -- gr8_ and 32 hex digits, or +STAND-IN-MARKER+ and 16 characters after it -- since
+a short one could match text by chance."
+  (let* ((stand-in (secret-annotation secret +stand-in-annotation+))
+         (at (and stand-in (search +stand-in-marker+ stand-in))))
+    (and stand-in
+         (or (cl-ppcre:scan +stand-in-scanner+ stand-in)
+             (and at (>= (- (length stand-in) at (length +stand-in-marker+)) 16)))
+         stand-in)))
+
+(defun parse-utc-time (text)
+  "The universal time of TEXT, an RFC 3339 time in UTC (YYYY-MM-DDThh:mm:ss, then any
+fraction, then Z), or NIL."
+  (and (stringp text) (>= (length text) 20) (char-equal #\Z (char text (1- (length text))))
+       (ignore-errors
+        (encode-universal-time (parse-integer text :start 17 :end 19) (parse-integer text :start 14 :end 16)
+                               (parse-integer text :start 11 :end 13) (parse-integer text :start 8 :end 10)
+                               (parse-integer text :start 5 :end 7) (parse-integer text :start 0 :end 4) 0))))
+
+(defun secret-stand-in-expired-p (secret &optional (now (get-universal-time)))
+  "Whether SECRET's stand-in has outlived its +STAND-IN-EXPIRES-ANNOTATION+. One that
+can't be read counts as expired: a stand-in fails closed."
+  (let ((expires (secret-annotation secret +stand-in-expires-annotation+)))
+    (and expires
+         (let ((at (parse-utc-time expires)))
+           (or (null at) (>= now at))))))
 
 (defun replace-all (text old new)
   "TEXT with every OLD replaced by NEW."

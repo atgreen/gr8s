@@ -268,9 +268,12 @@ stand-in (podster-wv1w.27)."
                                     (eq :api-key (gr8s.network::injection-rule-kind candidate))
                                     (gr8s.network::secret-stand-in candidate-secret))))
                 (cond (stand-in
+                       ;; An expired stand-in is swapped for nothing, so a request carrying
+                       ;; it is refused (podster-wv1w.30).
                        (push (list stand-in
-                                   (node-runtime-credential node-runtime candidate-secret
-                                                            (gr8s.network::injection-rule-secret-key candidate))
+                                   (and (not (gr8s.network::secret-stand-in-expired-p candidate-secret))
+                                        (node-runtime-credential node-runtime candidate-secret
+                                                                 (gr8s.network::injection-rule-secret-key candidate)))
                                    (node-runtime-rule-name candidate))
                              swaps))
                       ((null rule) (setf rule candidate secret candidate-secret)))))
