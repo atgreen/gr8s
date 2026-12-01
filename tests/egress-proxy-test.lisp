@@ -948,7 +948,7 @@ request bodies it got. Returns (values stop port bodies)."
 ;; A resolver tries the node's search domains before the name itself (ndots:5): a
 ;; reserved answer for github.com.lab.example would end the search there, and hold
 ;; the connection to a name no one typed until the ask timed out (podster-vrfu).
-(test an-asked-runs-search-domain-guess-is-refused-not-reserved
+(test an-asked-runs-search-domain-guess-is-no-such-name-not-reserved
   (let* ((table (gr8s.network::make-egress-name-table
                  :resolve (lambda (name) (declare (ignore name)) (values '("140.82.112.3") 300 0))))
          (patterns '("github.com")))
@@ -958,10 +958,16 @@ request bodies it got. Returns (values stop port bodies)."
               :synthesize (lambda (name) (gr8s.network::egress-name-answer table name))
               :reserve (lambda (name) (gr8s.network::egress-name-reserve table name))
               :search-suffixes '("lab.example" "corp.example."))))
-      ;; The guesses are refused, so the resolver goes on to the name itself.
-      (is (= 5 (cl-dns-proxy:dns-response-code (answer "github.com.lab.example"))))
-      (is (= 5 (cl-dns-proxy:dns-response-code (answer "GitHub.com.Corp.Example."))))
-      (is (= 5 (cl-dns-proxy:dns-response-code (answer "pypi.org.lab.example"))))
+      ;; The guesses don't exist (NXDOMAIN), so every resolver goes on to the name
+      ;; itself; REFUSED ended hickory's search there (Codex's login failed).
+      (is (= 3 (cl-dns-proxy:dns-response-code (answer "github.com.lab.example"))))
+      (is (= 3 (cl-dns-proxy:dns-response-code (answer "GitHub.com.Corp.Example."))))
+      (is (= 3 (cl-dns-proxy:dns-response-code (answer "pypi.org.lab.example"))))
+      ;; A name outside the search domains the policy doesn't allow is still refused.
+      (is (= 5 (cl-dns-proxy:dns-response-code
+                (gr8s.controllers::egress-dns-gate-answer
+                 (egress-dns-query "evil.example" 1) patterns (lambda (packet) packet)
+                 :search-suffixes '("lab.example")))))
       ;; Which is answered: allowed, or held for the user.
       (is (= 0 (cl-dns-proxy:dns-response-code (answer "github.com"))))
       (let ((records (0conf:dns-message-answers (0conf:decode-message (answer "pypi.org")))))
