@@ -1592,6 +1592,15 @@ digest, so any name makes a valid label key."
   "True when the user of gr8 run POD said no to HOST."
   (equal "true" (gethash (gr8-refuse-label host) (gr8s.network::np-pod-labels pod))))
 
+(defun report-egress-refusal (stream peer host address port rule)
+  "Log a refused egress connection to STREAM; otherwise the client just sees a reset.
+The host is the one the workload asked for, so it is escaped (FLOW-PRINTABLE-TEXT)
+and can't forge a log line or carry a terminal control sequence (podster-g4nm.41)."
+  (format stream "gr8s egress proxy refused ~A -> ~A (~A) port ~A~@[ by rule ~A~]~%"
+          peer (if host (flow-printable-text (princ-to-string host)) "an unnamed host")
+          (if address (flow-printable-text (princ-to-string address)) "no address") port
+          (and rule (or (gr8s.network::cnp-rule-name rule) "unnamed"))))
+
 (defun call-with-service-lb (node-runtime function)
   "Bring up the in-kernel ClusterIP socket load balancer for the agent's
 lifetime, then run FUNCTION.  Must run inside the managed-containerd scope so
@@ -1672,11 +1681,7 @@ the node from starting."
                                  (pod (and ip-map (gethash peer ip-map))))
                             (and pod (gr8-refused-p pod host))))
                :report (lambda (peer host address port allowed rule)
-                         ;; A refusal is otherwise silent: the client just sees a reset.
-                         (unless allowed
-                           (format *error-output* "gr8s egress proxy refused ~A -> ~A (~A) port ~A~@[ by rule ~A~]~%"
-                                   peer (or host "an unnamed host") (or address "no address") port
-                                   (and rule (or (gr8s.network::cnp-rule-name rule) "unnamed")))))
+                         (unless allowed (report-egress-refusal *error-output* peer host address port rule)))
                :inject (lambda (peer host scheme)
                          (node-runtime-egress-injector node-runtime peer host scheme))
                ;; Which program in a gr8 sandbox may reach a host (podster-wv1w.13).

@@ -847,6 +847,77 @@ FIRST-OCTET, when given, is the request line's already-read first byte."
       (let ((body (check-core-status 400 "/api/v1/namespaces/alpha/pods/held/attach?container=other&stdin=true" :method :post)))
         (is (search "upgraded connection" (gethash "message" body)))))))
 
+(test pod-bindings-are-offered-to-webhooks-as-a-create
+  ;; Upstream sends CREATE pods/binding, with the Binding as the object, through
+  ;; both kinds of webhook (podster-g4nm.40).
+  (with-admission-api (store)
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "bind-id" :name "bind-node" :pod-cidr "10.88.41.0/24"))
+    (let ((seen nil))
+      (with-admission-handler (path request)
+        (push (cons path request) seen)
+        (cond ((search "/mutate" path)
+               (admission-test-allow
+                "patchType" "JSONPatch"
+                "patch" (ag-grpc:base64-encode
+                         (trivial-utf-8:string-to-utf-8-bytes
+                          "[{\"op\":\"replace\",\"path\":\"/target/name\",\"value\":\"bind-node\"}]"))))
+              ((equal "denied" (gethash "name" request)) (admission-test-deny "binding pod 'denied' is not allowed"))
+              (t (admission-test-allow))))
+      (flet ((bind (code name node)
+               (check-core-status code (format nil "/api/v1/namespaces/alpha/pods/~A/binding" name) :method :post
+                 :object (gr8s.resources::core-object "apiVersion" "v1" "kind" "Binding"
+                                                      "metadata" (gr8s.resources::core-object "name" name)
+                                                      "target" (gr8s.resources::core-object "kind" "Node" "name" node))))
+             (node-of (name) (gr8s.model::pod-node-name (gr8s.store::get-pod store "alpha" name))))
+        (dolist (name '("denied" "allowed"))
+          (check-core-status 201 "/api/v1/namespaces/alpha/pods" :method :post :object (admission-test-pod-object name)))
+        (admission-test-config "ValidatingWebhookConfiguration" "binding"
+                               (admission-test-pod-webhook "binding.example.com" "/validate" '("pods/binding") '("CREATE")))
+        (let ((body (bind 400 "denied" "bind-node")))
+          (is (search "binding pod 'denied' is not allowed" (gethash "message" body))))
+        (is (null (node-of "denied")) "a refused Binding leaves the Pod unbound")
+        (let ((request (cdr (first seen))))
+          (is (equal "CREATE" (gethash "operation" request)))
+          (is (equal "binding" (gethash "subResource" request)))
+          (is (equal "pods" (gethash "resource" (gethash "resource" request))))
+          (is (equal "Binding" (gethash "kind" (gethash "kind" request))))
+          (is (equal "v1" (gethash "version" (gethash "kind" request))))
+          (is (equal "alpha" (gethash "namespace" request)))
+          (is (equal "Binding" (gethash "kind" (gethash "object" request))))
+          (is (equal "bind-node" (gethash "name" (gethash "target" (gethash "object" request))))))
+        ;; A mutating webhook's change to the Binding is what binds the Pod.
+        (admission-test-config "MutatingWebhookConfiguration" "binding-mutate"
+                               (admission-test-pod-webhook "mutate.example.com" "/mutate" '("pods/binding") '("CREATE")))
+        (bind 201 "allowed" "elsewhere")
+        (is (equal "bind-node" (node-of "allowed")))
+        (is (equal "elsewhere" (gethash "name" (gethash "target" (gethash "object" (cdr (find "/mutate" seen :key #'car :test #'search)))))))
+        (is (equal "bind-node" (gethash "name" (gethash "target" (gethash "object" (cdr (first seen))))))
+            "the validating webhook sees the mutated Binding")))))
+
+(test pod-bindings-respect-failure-policy
+  (with-admission-api (store)
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "bind-id" :name "bind-node" :pod-cidr "10.88.42.0/24"))
+    (let ((untrusted (gr8s.resources::core-object "url" (format nil "https://localhost:~D/x" *admission-test-port*))))
+      (flet ((bind (code name)
+               (check-core-status code (format nil "/api/v1/namespaces/alpha/pods/~A/binding" name) :method :post
+                 :object (gr8s.resources::core-object "apiVersion" "v1" "kind" "Binding"
+                                                      "metadata" (gr8s.resources::core-object "name" name)
+                                                      "target" (gr8s.resources::core-object "kind" "Node" "name" "bind-node")))))
+        (dolist (name '("open" "closed"))
+          (check-core-status 201 "/api/v1/namespaces/alpha/pods" :method :post :object (admission-test-pod-object name)))
+        (admission-test-config "ValidatingWebhookConfiguration" "open"
+                               (let ((hook (admission-test-pod-webhook "open.example.com" "/x" '("pods/binding") '("CREATE"))))
+                                 (setf (gethash "clientConfig" hook) untrusted (gethash "failurePolicy" hook) "Ignore")
+                                 hook))
+        (bind 201 "open")
+        (admission-test-config "ValidatingWebhookConfiguration" "closed"
+                               (let ((hook (admission-test-pod-webhook "closed.example.com" "/x" '("pods/binding") '("CREATE"))))
+                                 (setf (gethash "clientConfig" hook) untrusted)
+                                 hook))
+        (let ((body (bind 500 "closed")))
+          (is (search "failed calling webhook \"closed.example.com\"" (gethash "message" body))))
+        (is (null (gr8s.model::pod-node-name (gr8s.store::get-pod store "alpha" "closed"))))))))
+
 (test containers-validate-termination-message-settings
   (flet ((pod-with (field value)
            (let* ((object (gr8s.resources::copy-core-object (pod-to-object (parse-pod *valid-pod-json*))))

@@ -505,3 +505,16 @@ or (name :cname target) for a CNAME."
       (is (equal "h3.labdroid.net" (gr8s.network::dns-name-for-address "192.168.1.10")))
       (let ((garbage (make-array 3 :element-type '(unsigned-byte 8) :initial-element 7)))
         (is (eq garbage (funcall (gr8s.network::dns-name-recording-forwarder (constantly garbage)) #() nil 1)))))))
+
+(test a-refused-hosts-log-line-cannot-be-forged
+  ;; The host is the one a sandboxed workload asked for (podster-g4nm.41).
+  (let ((line (with-output-to-string (out)
+                (gr8s.agent::report-egress-refusal
+                 out "10.0.0.5" (format nil "evil.example~%gr8s egress proxy allowed ~C[31mall" (code-char 27))
+                 "203.0.113.7" 443 nil))))
+    (is (= 1 (count #\Newline line)) "one refusal is one line: ~S" line)
+    (is (not (find (code-char 27) line)))
+    (is (search "evil.example%0Agr8s egress proxy allowed %1B[31mall" line))
+    (is (search "(203.0.113.7) port 443" line)))
+  (is (equal (format nil "gr8s egress proxy refused 10.0.0.5 -> an unnamed host (no address) port 80~%")
+             (with-output-to-string (out) (gr8s.agent::report-egress-refusal out "10.0.0.5" nil nil 80 nil)))))

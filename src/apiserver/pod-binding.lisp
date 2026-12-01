@@ -7,10 +7,31 @@
 
 (in-package #:gr8s.apiserver)
 
+(defun pod-binding-admission (store namespace name binding)
+  "Offer the Binding's creation, CREATE pods/binding as upstream sends it, to the
+mutating webhooks (podster-g4nm.40). Return the Binding they settle on, and the
+attributes to validate it with or NIL when nothing selects the operation."
+  (let ((attributes (admission-attributes-for store "CREATE" "pods" namespace name
+                                              :subresource "binding" :kind "Binding" :kind-api-version "v1"
+                                              :options (admission-request-options "CreateOptions"))))
+    (if (admission-active-p store attributes)
+        (progn
+          (setf (admission-object attributes) (admission-stamp-object attributes (copy-core-object binding)))
+          (let ((mutated (admission-mutate store attributes)))
+            (values (if (hash-table-p mutated) mutated binding) attributes)))
+        (values binding nil))))
+
 (defun pod-binding-response (store name namespace)
-  "Bind a Pod to the Node its Binding names, as a scheduler does."
-  (let* ((binding (core-resource-request-object "Binding"))
-         (metadata (gethash "metadata" binding))
+  "Bind a Pod to the Node its Binding names, as a scheduler does.
+As upstream does, the mutating webhooks see the Binding first and the validating
+ones see it last, after its own checks and before the Pod is bound."
+  (multiple-value-bind (binding attributes)
+      (pod-binding-admission store namespace name (core-resource-request-object "Binding"))
+    (pod-binding-apply store name namespace binding attributes)))
+
+(defun pod-binding-apply (store name namespace binding attributes)
+  "Check BINDING, let the validating webhooks of ATTRIBUTES refuse it, then bind the Pod."
+  (let* ((metadata (gethash "metadata" binding))
          (target (gethash "target" binding)))
     (unless (and (hash-table-p target) (stringp (gethash "name" target)) (plusp (length (gethash "name" target))))
       (core-resource-error 422 "Invalid" "Binding.target.name is required"))
@@ -19,6 +40,9 @@
     (when (and (hash-table-p metadata) (gethash "name" metadata)
                (not (equal name (gethash "name" metadata))))
       (core-resource-error 400 "BadRequest" "Binding name does not match its URL"))
+    (when attributes
+      (setf (admission-object attributes) (admission-stamp-object attributes (copy-core-object binding)))
+      (admission-validate store attributes))
     (let ((uid (and (hash-table-p metadata) (gethash "uid" metadata))))
       (with-store-lock (store)
         (let ((pod (get-pod-unlocked store namespace name)))
