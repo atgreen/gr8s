@@ -511,19 +511,23 @@ the acknowledgements of members it is removing until they learn they are out."
 
 (defun raft-member-deliver (member message)
   "Dispatch MESSAGE, which the Deliver handler has authenticated, unless its sender has
-left the configuration (RAFT-MEMBER-HEARS-SENDER-P). A refusal signals, as a sender
-posing as another member does, so the sender sees why."
-  (let ((sender (getf message :from)))
-    (unless (bt:with-lock-held ((raft-member-lock member))
-              (raft-member-hears-sender-p member sender (getf message :type)))
-      (gr8s.security::pki-fail "not-a-member" "Raft member ~A is not a member of this cluster" sender)))
+left the configuration: RAFT-MEMBER-DISPATCH-MESSAGE checks, under the member lock it
+takes anyway, so a message waits on the snapshot barriers as it always did."
   (raft-member-dispatch-message member message))
+
+(defun raft-member-check-sender (member message)
+  "Signal, as for a sender posing as another member, so the sender sees why, unless
+MEMBER hears MESSAGE's sender (RAFT-MEMBER-HEARS-SENDER-P). Caller holds the member lock."
+  (let ((sender (getf message :from)))
+    (unless (raft-member-hears-sender-p member sender (getf message :type))
+      (gr8s.security::pki-fail "not-a-member" "Raft member ~A is not a member of this cluster" sender))))
 
 (defun raft-member-dispatch-message (member message)
   "Acquire optional outer snapshot barriers BEFORE the member mutex.
 Normal replication continues while the barrier drains outstanding application writers."
   (let ((barrier nil))
     (bt:with-lock-held ((raft-member-lock member))
+      (raft-member-check-sender member message)
       (if (and (raft-member-snapshot-barrier-fn member)
                (or (raft-node-snapshot-pending (raft-member-node member))
                    (raft-member-snapshot-barrier-pending member)
