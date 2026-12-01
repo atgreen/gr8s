@@ -18,7 +18,14 @@ the Kubernetes API version with a gr8s release suffix (see
   a ClusterNetworkPolicy letting its Pod reach the policy's hosts, and a
   SandboxProfile carrying its egress block, both for that Pod of that namespace
   alone, named `gr8run.NAMESPACE.NAME`. The Gr8Run's status lists them, and they go
-  when it does. Credentials come next.
+  when it does.
+- A Gr8Run's credentials (multigr8-1uy.3): gr8s copies each value from the Secret
+  the Gr8Run names into a Secret of its own, shaped per kind as gr8's are (token,
+  client certificate, SSH key, signing key), mints a token's stand-in once and keeps
+  it there (with its expiry, for a `ttl`), and builds the SecurityProfile injecting
+  them for the run's Pod alone. The Gr8Run's status gives each stand-in and its
+  variable, for whoever makes the Pod, and never a value; a credential whose Secret
+  is missing is listed under `status.refused`, not built.
 
 ### Fixed
 

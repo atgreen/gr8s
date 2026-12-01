@@ -154,3 +154,165 @@
     (is (null (gr8run-store-get store "sandboxprofiles" "gr8run.agents.s-x")))
     (is (zerop (length (gethash "built" (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x"))
                                 #()))))))
+
+;;; A Gr8Run's credentials (multigr8-1uy.3): gr8s copies each value from the Secret
+;;; the Gr8Run names into one of its own, mints the stand-in the sandbox holds, and
+;;; builds the SecurityProfile rule gr8's RunSecurityProfile builds. The value never
+;;; reaches the Gr8Run; the stand-in does, for whoever makes the Pod.
+
+(defun gr8run-secret (store name data)
+  (gr8s.resources::create-core-resource
+   store "secrets"
+   (com.inuoe.jzon:parse
+    (format nil "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":~S},\"data\":{~{~S:~S~^,~}}}"
+            name (loop for (key value) on data by #'cddr
+                       append (list key (cl-base64:string-to-base64-string value)))))
+   "agents"))
+
+(defun gr8run-secret-value (store name key)
+  (let ((secret (ignore-errors (gr8s.resources::get-core-resource store "secrets" "agents" name))))
+    (and secret (cl-base64:base64-string-to-string (gethash key (gethash "data" secret))))))
+
+(defmacro with-gr8run-namespace ((store) &body body)
+  `(with-temporary-store (,store directory)
+     (values directory)
+     (gr8s.resources::create-core-resource
+      ,store "namespaces"
+      (com.inuoe.jzon:parse "{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"agents\"}}") nil)
+     ,@body))
+
+(test gr8run-credentials-become-stand-ins
+  (with-gr8run-namespace (store)
+    (gr8run-secret store "anthropic" '("token" "sk-real-value"))
+    (gr8run-secret store "signing" '("ssh-privatekey" "PRIVATE SIGNING KEY"))
+    (gr8s.resources::create-core-resource
+     store "gr8runs"
+     (gr8run-object "{\"credentials\":[
+        {\"secretRef\":{\"name\":\"anthropic\"},\"hosts\":[\"api.anthropic.com\"],\"header\":\"x-api-key\",
+         \"template\":\"{{ .Token }}\",\"env\":\"ANTHROPIC_API_KEY\",\"prefix\":\"sk_\",\"ttl\":\"30m\",
+         \"paths\":[\"/v1/\",\"=/health\"],\"methods\":[\"POST\"]},
+        {\"kind\":\"signingKey\",\"secretRef\":{\"name\":\"signing\"},\"namespaces\":[\"git\"]}]}")
+     "agents")
+    (gr8s.server::reconcile-gr8runs store)
+    ;; The value, copied into a Secret of gr8s's, with its stand-in and expiry.
+    (is (equal "sk-real-value" (gr8run-secret-value store "gr8run-s-x-credential-0" "token")))
+    (is (equal "PRIVATE SIGNING KEY" (gr8run-secret-value store "gr8run-s-x-credential-1" "ssh-privatekey")))
+    (let* ((secret (gr8s.resources::get-core-resource store "secrets" "agents" "gr8run-s-x-credential-0"))
+           (annotations (gethash "annotations" (gethash "metadata" secret)))
+           (stand-in (gethash "gr8s.io/stand-in" annotations)))
+      (is (cl-ppcre:scan "^sk_gr8_[0-9a-f]{32}$" stand-in))
+      (is (gethash "gr8s.io/stand-in-expires" annotations))
+      (is (equal "Gr8Run" (gethash "kind" (aref (gethash "ownerReferences" (gethash "metadata" secret)) 0))))
+      ;; The stand-in, not the value, is the Gr8Run's to tell.
+      (let* ((gr8run (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x"))
+             (credential (aref (gethash "credentials" (gethash "status" gr8run)) 0))
+             (text (com.inuoe.jzon:stringify gr8run)))
+        (is (equal "ANTHROPIC_API_KEY" (gethash "env" credential)))
+        (is (equal stand-in (gethash "standIn" credential)))
+        (is (null (search "sk-real-value" text)))
+        (is (null (search (cl-base64:string-to-base64-string "sk-real-value") text))))
+      ;; The same stand-in on every pass; a changed value is copied under it.
+      (gr8s.resources::update-core-resource
+       store "secrets" "agents" "anthropic"
+       (lambda (current)
+         (setf (gethash "token" (gethash "data" current)) (cl-base64:string-to-base64-string "sk-rotated"))
+         current))
+      (gr8s.server::reconcile-gr8runs store)
+      (is (equal "sk-rotated" (gr8run-secret-value store "gr8run-s-x-credential-0" "token")))
+      (is (equal stand-in (gethash "gr8s.io/stand-in"
+                                   (gethash "annotations"
+                                            (gethash "metadata"
+                                                     (gr8s.resources::get-core-resource
+                                                      store "secrets" "agents" "gr8run-s-x-credential-0")))))))
+    ;; gr8's RunSecurityProfile rules, for this run's Pod alone.
+    (let* ((profile (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))
+           (spec (gethash "spec" profile))
+           (rules (gethash "rules" spec)))
+      (is (equal "s-x" (gethash "gr8s.io/gr8-run" (gethash "matchLabels" (gethash "selector" spec)))))
+      (is (equal (com.inuoe.jzon:stringify
+                  (com.inuoe.jzon:parse
+                   "{\"name\":\"credential-0\",
+                     \"match\":[{\"domains\":[\"api.anthropic.com\"],\"schemes\":[\"https\"],
+                                 \"paths\":[{\"type\":\"Prefix\",\"value\":\"/v1/\"},{\"type\":\"Exact\",\"value\":\"/health\"}],
+                                 \"methods\":[\"POST\"]}],
+                     \"actions\":{\"tokenTransformation\":{\"type\":\"ApiKey\",\"failStrategy\":\"Block\",
+                       \"credentialRef\":{\"secret\":{\"name\":\"gr8run-s-x-credential-0\",\"key\":\"token\"}},
+                       \"apiKey\":{\"targetHeaders\":{\"names\":[\"x-api-key\"]},\"value\":{\"template\":\"{{ .Token }}\"}}}}}"))
+                 (com.inuoe.jzon:stringify (aref rules 0))))
+      (is (equal (com.inuoe.jzon:stringify
+                  (com.inuoe.jzon:parse
+                   "{\"name\":\"credential-1\",
+                     \"actions\":{\"tokenTransformation\":{\"type\":\"SigningKey\",\"failStrategy\":\"Block\",
+                       \"credentialRef\":{\"secret\":{\"name\":\"gr8run-s-x-credential-1\"}},
+                       \"signingKey\":{\"namespaces\":[\"git\"]}}}}"))
+                 (com.inuoe.jzon:stringify (aref rules 1)))))
+    ;; No credentials, none of it.
+    (gr8s.resources::update-core-resource
+     store "gr8runs" "agents" "s-x"
+     (lambda (current) (remhash "credentials" (gethash "policy" (gethash "spec" current))) current))
+    (gr8s.server::reconcile-gr8runs store)
+    (is (null (gr8run-secret-value store "gr8run-s-x-credential-0" "token")))
+    (is (null (ignore-errors (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))))))
+
+(test gr8run-ssh-keys-and-certificates-keep-gr8s-shape
+  (with-gr8run-namespace (store)
+    (gr8run-secret store "deploy" '("ssh-privatekey" "SSH KEY"))
+    (gr8run-secret store "known" '("known_hosts" "github.com ssh-ed25519 AAAA"))
+    (gr8run-secret store "client" '("tls.crt" "CERT" "tls.key" "KEY"))
+    (gr8s.resources::create-core-resource
+     store "gr8runs"
+     (gr8run-object "{\"credentials\":[
+        {\"kind\":\"sshKey\",\"secretRef\":{\"name\":\"deploy\"},\"knownHostsSecretRef\":{\"name\":\"known\"},
+         \"hosts\":[\"github.com\"],\"user\":\"git\",\"ports\":[22]},
+        {\"kind\":\"clientCertificate\",\"secretRef\":{\"name\":\"client\"},\"hosts\":[\"mtls.example\"]}]}")
+     "agents")
+    (gr8s.server::reconcile-gr8runs store)
+    (is (equal "SSH KEY" (gr8run-secret-value store "gr8run-s-x-credential-0" "ssh-privatekey")))
+    (is (equal "github.com ssh-ed25519 AAAA" (gr8run-secret-value store "gr8run-s-x-credential-0" "known_hosts")))
+    (is (equal "CERT" (gr8run-secret-value store "gr8run-s-x-credential-1" "tls.crt")))
+    (is (equal "KEY" (gr8run-secret-value store "gr8run-s-x-credential-1" "tls.key")))
+    ;; Neither carries a stand-in: the sandbox gets nothing for them.
+    (is (null (gethash "gr8s.io/stand-in"
+                       (gethash "annotations" (gethash "metadata" (gr8s.resources::get-core-resource
+                                                                   store "secrets" "agents" "gr8run-s-x-credential-0"))
+                                (make-hash-table)))))
+    (let ((rules (gethash "rules" (gethash "spec" (gr8s.resources::get-core-resource
+                                                   store "securityprofiles" "agents" "gr8run-s-x")))))
+      (is (equal (com.inuoe.jzon:stringify
+                  (com.inuoe.jzon:parse
+                   "{\"name\":\"credential-0\",\"match\":[{\"domains\":[\"github.com\"]}],
+                     \"actions\":{\"tokenTransformation\":{\"type\":\"SSHKey\",\"failStrategy\":\"Block\",
+                       \"credentialRef\":{\"secret\":{\"name\":\"gr8run-s-x-credential-0\"}},
+                       \"sshKey\":{\"user\":\"git\",\"ports\":[22]}}}}"))
+                 (com.inuoe.jzon:stringify (aref rules 0))))
+      (is (equal "ClientCertificate"
+                 (gethash "type" (gethash "tokenTransformation" (gethash "actions" (aref rules 1)))))))))
+
+(test gr8run-a-missing-secret-is-said-not-guessed
+  (with-gr8run-namespace (store)
+    (gr8s.resources::create-core-resource
+     store "gr8runs"
+     (gr8run-object "{\"credentials\":[{\"secretRef\":{\"name\":\"absent\"},\"hosts\":[\"x.example\"]}]}")
+     "agents")
+    (gr8s.server::reconcile-gr8runs store)
+    (is (null (gr8run-secret-value store "gr8run-s-x-credential-0" "token")))
+    (let ((refused (gethash "refused" (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x")))))
+      (is (and (vectorp refused) (plusp (length refused))))
+      (is (search "absent" (aref refused 0))))))
+
+(test gr8run-gone-takes-its-credentials
+  (let ((gr8s.server::*gr8run-namespaces* '()))
+    (with-gr8run-namespace (store)
+      (gr8run-secret store "anthropic" '("token" "sk-real-value"))
+      (gr8s.resources::create-core-resource
+       store "gr8runs"
+       (gr8run-object "{\"credentials\":[{\"secretRef\":{\"name\":\"anthropic\"},\"hosts\":[\"api.anthropic.com\"]}]}")
+       "agents")
+      (gr8s.server::reconcile-gr8runs store)
+      (is (equal "sk-real-value" (gr8run-secret-value store "gr8run-s-x-credential-0" "token")))
+      (gr8s.resources::delete-core-resource store "gr8runs" "agents" "s-x")
+      (gr8s.server::reconcile-gr8runs store)
+      (is (null (gr8run-secret-value store "gr8run-s-x-credential-0" "token")))
+      (is (null (ignore-errors (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))))
+      ;; The source Secret is the creator's, untouched.
+      (is (equal "sk-real-value" (gr8run-secret-value store "anthropic" "token"))))))
