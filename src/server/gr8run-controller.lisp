@@ -42,15 +42,18 @@ gr8 run reaches without listing them."
                  (pushnew host hosts :test #'equal)))
     (coerce hosts 'vector)))
 
-(defun gr8run-objects (gr8run)
-  "What GR8RUN's policy asks gr8s to build, as (resource object) pairs."
+(defun gr8run-objects (gr8run &key cluster-namespace)
+  "What GR8RUN's policy asks gr8s to build, as (resource object) pairs. With
+CLUSTER-NAMESPACE, one granting it (GR8RUN-CLUSTER-GRANT), its Pod may also reach the
+API's name and that namespace's Pods, as a gr8 run reaches its own (multigr8-kdw.2)."
   (let* ((metadata (gethash "metadata" gr8run))
          (namespace (gethash "namespace" metadata))
          (name (gethash "name" metadata))
          (spec (gethash "spec" gr8run))
          (pod (gethash "pod" spec))
          (policy (gethash "policy" spec (core-object)))
-         (hosts (gr8run-reachable-hosts policy))
+         (hosts (let ((hosts (gr8run-reachable-hosts policy)))
+                  (if cluster-namespace (concatenate 'vector hosts (vector gr8s.network::+gr8-run-api-host+)) hosts)))
          (egress (gethash "egress" policy))
          (in-namespace (core-object "matchLabels" (core-object "kubernetes.io/metadata.name" namespace)))
          (objects '()))
@@ -65,9 +68,17 @@ gr8 run reaches without listing them."
                                                           "namespaceSelector" in-namespace
                                                           "podSelector" (core-object "matchLabels"
                                                                                      (core-object +gr8-run-label+ pod))))
-                           "egress" (vector (core-object "name" "gr8-allow" "action" "Accept"
-                                                         "to" (vector (core-object "domainNames"
-                                                                                   (gr8s.resources::copy-core-object hosts))))))))
+                           "egress" (concatenate
+                                     'vector
+                                     (vector (core-object "name" "gr8-allow" "action" "Accept"
+                                                          "to" (vector (core-object "domainNames"
+                                                                                    (gr8s.resources::copy-core-object hosts)))))
+                                     (when cluster-namespace
+                                       (vector (core-object "name" "gr8-run-namespace" "action" "Accept"
+                                                            "to" (vector (core-object "namespaces"
+                                                                                      (core-object "matchLabels"
+                                                                                                   (core-object "kubernetes.io/metadata.name"
+                                                                                                                cluster-namespace)))))))))))
             objects))
     (when egress
       (push (list "sandboxprofiles"
@@ -194,16 +205,17 @@ login every run shares (multigr8-1uy.15)."
           rules)
     (nreverse rules)))
 
-(defun gr8run-credential-objects (store gr8run)
+(defun gr8run-credential-objects (store gr8run &key extra-rules)
   "For GR8RUN's credentials: (resource object) pairs, the status entry of each, and
-what could not be built, as three values."
+what could not be built, as three values. EXTRA-RULES go first in its SecurityProfile
+(the cluster's, GR8RUN-CLUSTER-OBJECTS)."
   (let* ((metadata (gethash "metadata" gr8run))
          (namespace (gethash "namespace" metadata))
          (name (gethash "name" metadata))
          (spec (gethash "spec" gr8run))
          (pod (gethash "pod" spec))
          (credentials (gethash "credentials" (gethash "policy" spec (core-object)) #()))
-         (objects '()) (statuses '()) (refused '()) (rules '()))
+         (objects '()) (statuses '()) (refused '()) (rules (reverse extra-rules)))
     (loop for credential across credentials
           for i from 0
           for secret-name = (gr8run-credential-secret-name name i)
@@ -263,7 +275,75 @@ what could not be built, as three values."
             objects))
     (values (nreverse objects) (nreverse statuses) (nreverse refused))))
 
-(defun gr8run-record-status (store gr8run built credentials refused)
+(defparameter +gr8run-cluster-grant+ "gr8.gr8s.io/gr8runs-from"
+  "On a namespace: the namespaces, comma-separated, whose Gr8Runs may act as its
+ServiceAccounts (multigr8-kdw.2). Only one who may change the namespace can set it.")
+
+(defun gr8run-cluster-grant (store gr8run)
+  "For GR8RUN's spec.cluster: (values namespace account) when that namespace grants
+GR8RUN's and has the account; (values NIL NIL reason) when not; NIL without one."
+  (let* ((cluster (gethash "cluster" (gethash "spec" gr8run)))
+         (from (gethash "namespace" (gethash "metadata" gr8run))))
+    (when cluster
+      (let* ((namespace (gethash "namespace" cluster))
+             (account (gethash "serviceAccount" cluster))
+             (object (ignore-errors (gr8s.resources::get-core-resource store "namespaces" nil namespace)))
+             (grants (and object (gethash +gr8run-cluster-grant+ (gethash "annotations" (gethash "metadata" object) (core-object))))))
+        (cond ((null object)
+               (values nil nil (format nil "cluster: namespace ~A is not there" namespace)))
+              ((not (member from (mapcar (lambda (g) (string-trim " " g)) (uiop:split-string (or grants "") :separator ","))
+                            :test #'equal))
+               (values nil nil (format nil "cluster: namespace ~A doesn't grant Gr8Runs from ~A (annotation ~A)"
+                                       namespace from +gr8run-cluster-grant+)))
+              ((null (ignore-errors (gr8s.resources::get-core-resource store "serviceaccounts" namespace account)))
+               (values nil nil (format nil "cluster: ServiceAccount ~A/~A is not there" namespace account)))
+              (t (values namespace account)))))))
+
+(defun gr8run-cluster-objects (store gr8run namespace account-name)
+  "For GR8RUN acting as ACCOUNT-NAME in NAMESPACE: its token's Secret, where the node's
+proxy looks for it (POD-cluster, beside the Pod, with the API's CA), as a (resource
+namespace object) triple, or NIL to keep one still good for a day; and the
+SecurityProfile rule putting the token on the run's requests to the API's name."
+  (let* ((metadata (gethash "metadata" gr8run))
+         (run-namespace (gethash "namespace" metadata))
+         (pod (gethash "pod" (gethash "spec" gr8run)))
+         (secret-name (concatenate 'string pod "-cluster"))
+         (account (gr8s.resources::get-core-resource store "serviceaccounts" namespace account-name))
+         (account-uid (gethash "uid" (gethash "metadata" account)))
+         (current (ignore-errors (gr8s.resources::get-core-resource store "secrets" run-namespace secret-name)))
+         (annotations (and current (gethash "annotations" (gethash "metadata" current) (core-object))))
+         (expiry (and annotations (parse-integer (gethash "gr8s.io/expires" annotations "") :junk-allowed t)))
+         (keep (and current expiry (equal account-uid (gethash "gr8s.io/account-uid" annotations))
+                    (> expiry (+ (gr8s.resources::unix-time-now) (* 24 60 60))))))
+    (values
+     (list "secrets" run-namespace
+           (if keep
+               current
+               (multiple-value-bind (token expires)
+                   (gr8s.resources::mint-service-account-token store account :seconds +gr8-run-token-seconds+)
+                 (core-object "apiVersion" "v1" "kind" "Secret" "type" "Opaque"
+                              "metadata" (core-object
+                                          "name" secret-name "namespace" run-namespace
+                                          "labels" (core-object "app.kubernetes.io/managed-by" "gr8" +gr8-run-label+ pod)
+                                          "annotations" (core-object +gr8run-annotation+ (format nil "~A/~A" run-namespace (gethash "name" metadata))
+                                                                     "gr8s.io/expires" (princ-to-string expires)
+                                                                     "gr8s.io/account-uid" account-uid)
+                                          "ownerReferences" (gr8run-owner gr8run))
+                              "data" (core-object
+                                      "token" (cl-base64:string-to-base64-string token)
+                                      ;; The node's proxy verifies the API against it.
+                                      "ca.crt" (cl-base64:string-to-base64-string
+                                                (or (getf (gr8s.resources::pod-store-in-cluster-config store) :ca-pem) "")))))))
+     (core-object
+      "name" "cluster"
+      "match" (vector (core-object "domains" (vector gr8s.network::+gr8-run-api-host+) "schemes" (vector "https")))
+      "actions" (core-object "tokenTransformation"
+                             (core-object "type" "ApiKey" "failStrategy" "Block"
+                                          "credentialRef" (core-object "secret" (core-object "name" secret-name "key" "token"))
+                                          "apiKey" (core-object "targetHeaders" (core-object "names" (vector "authorization"))
+                                                                "value" (core-object "template" "Bearer {{ .Token }}"))))))))
+
+(defun gr8run-record-status (store gr8run built credentials refused &key cluster)
   "Record on GR8RUN what was BUILT, (resource namespace object) triples, each
 credential's stand-in, and what was REFUSED, when any of that changed."
   (let* ((metadata (gethash "metadata" gr8run))
@@ -275,6 +355,7 @@ credential's stand-in, and what was REFUSED, when any of that changed."
                                   'vector))))
     (when credentials (setf (gethash "credentials" status) (coerce credentials 'vector)))
     (when refused (setf (gethash "refused" status) (coerce refused 'vector)))
+    (when cluster (setf (gethash "cluster" status) cluster))
     (unless (equal (com.inuoe.jzon:stringify status)
                    (com.inuoe.jzon:stringify (gethash "status" gr8run (core-object))))
       (let ((gr8s.resources::*typed-api-status-write* t))
@@ -297,14 +378,22 @@ that is gone or no longer asks for it."
     (dolist (gr8run (gr8s.resources::list-core-resources store "gr8runs"))
       (unless (gethash "deletionTimestamp" (gethash "metadata" gr8run))
         (pushnew (gethash "namespace" (gethash "metadata" gr8run)) namespaces :test #'equal)
-        (multiple-value-bind (credential-objects credentials refused) (gr8run-credential-objects store gr8run)
-          (let ((built (append (loop for (resource object) in (gr8run-objects gr8run)
-                                     collect (list resource nil object))
-                               credential-objects)))
-            (loop for (resource namespace object) in built
-                  do (setf (gethash (list resource namespace (gethash "name" (gethash "metadata" object))) wanted) t)
-                     (gr8-apply-object store resource namespace object))
-            (gr8run-record-status store gr8run built credentials refused)))))
+        (multiple-value-bind (cluster-namespace account cluster-refusal) (gr8run-cluster-grant store gr8run)
+          (multiple-value-bind (cluster-secret cluster-rule)
+              (and cluster-namespace (gr8run-cluster-objects store gr8run cluster-namespace account))
+            (multiple-value-bind (credential-objects credentials refused)
+                (gr8run-credential-objects store gr8run :extra-rules (and cluster-rule (list cluster-rule)))
+              (let ((built (append (loop for (resource object) in (gr8run-objects gr8run :cluster-namespace cluster-namespace)
+                                         collect (list resource nil object))
+                                   (and cluster-secret (list cluster-secret))
+                                   credential-objects)))
+                (loop for (resource namespace object) in built
+                      do (setf (gethash (list resource namespace (gethash "name" (gethash "metadata" object))) wanted) t)
+                         (gr8-apply-object store resource namespace object))
+                (gr8run-record-status store gr8run built credentials
+                                      (if cluster-refusal (cons cluster-refusal refused) refused)
+                                      :cluster (and cluster-namespace
+                                                    (core-object "namespace" cluster-namespace "serviceAccount" account)))))))))
     (flet ((sweep (resource namespace)
              (dolist (object (gr8s.resources::list-core-resources store resource namespace))
                (let ((metadata (gethash "metadata" object)))

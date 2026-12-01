@@ -7,6 +7,18 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A Gr8Run may act in a namespace (multigr8-kdw.2): `spec.cluster: {namespace,
+  serviceAccount}` names a ServiceAccount whose token gr8s puts on the run's requests to
+  `kubernetes.gr8s.internal`, as a gr8 run's requests to its own namespace carry one,
+  and lets the run reach that namespace's Pods. The Pod never holds the token: gr8s
+  mints it into `POD-cluster` beside the Pod, renews it a day before it ends, and takes
+  it with the Gr8Run. The namespace must grant it, by the annotation
+  `gr8.gr8s.io/gr8runs-from` naming the run's namespace, which only those who may change
+  the namespace can set, so a Gr8Run can't borrow an account it merely names; a refusal
+  is listed under `status.refused`.
+
 ## [v1.37.2-gr8s.18] — 2026-12-01
 
 ### Added
