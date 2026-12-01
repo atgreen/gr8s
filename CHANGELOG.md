@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.18] — 2026-12-01
+
 ### Added
 
 - A Gr8Run's credential may be a stored login (multigr8-1uy.15):
@@ -1828,7 +1830,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.17...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.18...HEAD
+[v1.37.2-gr8s.18]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.17...v1.37.2-gr8s.18
 [v1.37.2-gr8s.17]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.16...v1.37.2-gr8s.17
 [v1.37.2-gr8s.16]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.15...v1.37.2-gr8s.16
 [v1.37.2-gr8s.15]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.14...v1.37.2-gr8s.15
