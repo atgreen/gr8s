@@ -12,6 +12,13 @@ the Kubernetes API version with a gr8s release suffix (see
 - A dry run of pods/binding (`?dryRun=All`) binds nothing, as upstream's doesn't
   (podster-g4nm.45). It ran the webhooks and the Binding's checks, told the webhooks
   it was no dry run, then bound the Pod anyway.
+- Under heavy Pod churn, checkpoints no longer hold the store closed long enough
+  for nodes to drop out (podster-r8u8). A Pod list waited for the reconciler with
+  its store lease held, often 30s or more while the reconciler started and
+  stopped containers, so every checkpoint drain ran to its 30s limit with the
+  store closed. A list now reconciles without its lease. And a thread dump cut
+  HA compaction's backoff short: after a failed drain it closed the store again
+  at once, three times in a row, and node leases ran out.
 ### Security
 
 - A removed Raft member can no longer make the leader confirm its leadership

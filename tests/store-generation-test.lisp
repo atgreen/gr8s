@@ -507,6 +507,31 @@
   (is (= 600 (gr8s.ha::ha-compaction-retry-delay 50 1)) "huge failure counts stay capped")
   (is (= 900 (gr8s.ha::ha-compaction-retry-delay 1 900)) "a long interval is never shortened"))
 
+(test a-compaction-pause-outlasts-a-wakeup-that-is-not-a-stop
+  ;; A thread dump interrupts every thread, and an interrupted wait returns
+  ;; early. The worker took that for the end of its backoff and closed the store
+  ;; again at once: three 30s drains back to back (podster-r8u8).
+  (let* ((ha (gr8s.ha::make-ha-control-plane :compaction-running t))
+         (started (get-internal-real-time))
+         (waiter (bt:make-thread (lambda () (gr8s.ha::await-ha-compaction-pause ha 1)))))
+    (sleep .2)
+    (bt:with-lock-held ((gr8s.ha::ha-control-plane-compaction-lock ha))
+      (bt:condition-notify (gr8s.ha::ha-control-plane-compaction-changed ha)))
+    (sb-thread:interrupt-thread waiter (lambda () nil))
+    (is-true (bt:join-thread waiter) "the worker is still running")
+    (is (>= (- (get-internal-real-time) started) (* 9/10 internal-time-units-per-second))
+        "the pause lasts its full length"))
+  ;; Stopping the worker ends the pause at once.
+  (let* ((ha (gr8s.ha::make-ha-control-plane :compaction-running t))
+         (started (get-internal-real-time))
+         (waiter (bt:make-thread (lambda () (gr8s.ha::await-ha-compaction-pause ha 60)))))
+    (sleep .2)
+    (bt:with-lock-held ((gr8s.ha::ha-control-plane-compaction-lock ha))
+      (setf (gr8s.ha::ha-control-plane-compaction-running ha) nil)
+      (bt:condition-notify (gr8s.ha::ha-control-plane-compaction-changed ha)))
+    (is (null (bt:join-thread waiter)))
+    (is (< (- (get-internal-real-time) started) (* 5 internal-time-units-per-second)))))
+
 (test slynk-debug-path-is-exempt-from-the-store-lease
   (is (gr8s.apiserver::store-lease-exempt-path-p
        "/apis/gr8s.io/v1/controlplanemembers/gr8s-local/slynk"))

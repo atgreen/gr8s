@@ -568,11 +568,22 @@ not be changed; add or replace entries instead."
                   "metadata" (json-object "resourceVersion" (write-to-string revision))
                   "items" (coerce
                            ;; In key order, as etcd returns a list. Clients index into it.
-                           (loop for pod in (sort (list-pods store namespace) #'string<
-                                                  :key (lambda (pod) (format nil "~A/~A" (pod-namespace pod) (pod-name pod))))
-                                 for object = (pod-list-observed-object store reconciler pod)
-                                 when (and object (funcall labels object) (funcall fields object))
-                                   collect object) 'vector)))))
+                           (let ((pods (sort (list-pods store namespace) #'string<
+                                             :key (lambda (pod) (format nil "~A/~A" (pod-namespace pod) (pod-name pod))))))
+                             ;; Each reconcile waits for the lock a reconciliation pass
+                             ;; holds while it starts or stops containers. Under churn a
+                             ;; list waited 30-99s for it with its lease held, and every
+                             ;; checkpoint drain timed out with the store closed
+                             ;; (podster-r8u8). So the list reconciles without its lease,
+                             ;; waiting out a checkpoint as a reconcile step does.
+                             (gr8s.store::call-with-store-request-suspended
+                              (lambda ()
+                                (loop for pod in pods
+                                      for object = (gr8s.store:call-waiting-out-store-checkpoints
+                                                    store (lambda () (pod-list-observed-object store reconciler pod)))
+                                      when (and object (funcall labels object) (funcall fields object))
+                                        collect object))))
+                           'vector)))))
 
 (defun get-pod-response (store reconciler name &optional (namespace "default"))
   "Answer a GET on one Pod: its object with the status a fresh reconcile reports.
