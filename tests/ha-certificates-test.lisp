@@ -345,6 +345,32 @@
           (is (rejected-p (lambda () (request-renewal credentials port "w1" key)))
               "a removed member's certificate must be left to run out"))))))
 
+(test a-removed-member-can-not-disrupt-the-cluster
+  ;; podster-g4nm.38: the certificate outlives the membership, so membership is
+  ;; checked on every message, not only at the handshake.
+  (with-founded-cluster (founder)
+    (with-temporary-store (store path)
+      (declare (ignorable store))
+      (with-joined-witness (witness founder path)
+        (let ((credentials (gr8s.raft.transport::raft-member-credentials witness))
+              (member (gr8s.ha::ha-control-plane-member founder)))
+          (flet ((deliver (message)
+                   (deliver-through (gr8s.security::make-raft-channel credentials "127.0.0.1"
+                                                                      (control-plane-port founder) 5)
+                                    message)))
+            (is (not (rejected-p (lambda () (deliver (attack-message "w1" 0)))))
+                "a current member is heard")
+            (is (poll-until
+                 (lambda ()
+                   (or (null (assoc "w1" (gr8s.raft.transport::raft-cluster-members member) :test #'equal))
+                       (progn (gr8s.raft.transport::raft-cluster-remove-member member "w1") nil)))
+                 :timeout 15)
+                "membership removal must commit before the removed member speaks")
+            (let ((term (control-plane-term founder)))
+              (is (rejected-p (lambda () (deliver (attack-message "w1")))))
+              (is (= term (control-plane-term founder))
+                  "the removed member's message didn't reach the Raft core"))))))))
+
 (defun raft-channel-read-limit (channel)
   "Seconds the socket under CHANNEL lets one read wait."
   (sb-impl::fd-stream-timeout

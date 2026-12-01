@@ -355,3 +355,88 @@
     (is (null (gr8s.raft.transport::raft-snapshot-send-failure-report "gr8s2" failure 2)))
     (is (stringp (gr8s.raft.transport::raft-snapshot-send-failure-report
                   "gr8s2" failure gr8s.raft.transport::*raft-snapshot-failure-report-seconds*)))))
+
+;;; podster-g4nm.38: a certificate from the cluster CA is not membership. A member
+;;; removed from the configuration keeps its certificate until it expires; what
+;;; it sends must not move a current member's term or log. A joiner, and a member
+;;; whose configuration lags the leader's, must still hear members it doesn't
+;;; know yet.
+
+(defun membership-test-member (id members &key (term 3) addresses)
+  "A member ID at TERM configured with MEMBERS, an alist of id to role (none for a
+joiner), knowing the address of every id in ADDRESSES."
+  (let* ((node (cl-raft::make-raft-node :id id :current-term term
+                                        :send-fn (lambda (&rest args) (declare (ignore args)))))
+         (member (gr8s.raft.transport::make-raft-member :node node)))
+    (when members (gr8s.raft::raft-configure node members))
+    (dolist (address addresses)
+      (setf (gethash address (cl-raft::raft-node-peer-addresses node)) (list "127.0.0.1" 1)))
+    member))
+
+(defun member-term (member)
+  (cl-raft::raft-node-current-term (gr8s.raft.transport::raft-member-node member)))
+
+(defun refused-as-non-member-p (member message)
+  "Deliver MESSAGE to MEMBER and return true when it was refused because its sender isn't a member."
+  (handler-case (progn (gr8s.raft.transport::raft-member-deliver member message) nil)
+    (gr8s.security::pki-error (condition)
+      (equal "not-a-member" (gr8s.security::pki-error-reason condition)))))
+
+(defun vote-request (from term)
+  (list :type :request-vote :term term :from from :last-log-index 0 :last-log-term 0))
+
+(test a-removed-member-can-not-move-a-members-term
+  (let ((member (membership-test-member "local" '(("local" . :voter) ("peer" . :voter))
+                                        :addresses '("local" "peer" "gone"))))
+    (is (refused-as-non-member-p member (vote-request "gone" 9)))
+    (is (refused-as-non-member-p member (list :type :pre-vote :term 9 :from "gone"
+                                              :last-log-index 0 :last-log-term 0)))
+    (is (refused-as-non-member-p member (list :type :append-entries :term 9 :from "gone" :prev-log-index 0
+                                              :prev-log-term 0 :entries nil :leader-commit 0)))
+    (is (= 3 (member-term member)) "nothing the removed member sent reached the Raft core")
+    (is (not (refused-as-non-member-p member (vote-request "peer" 4))))
+    (is (= 4 (member-term member)) "a current member is heard")
+    (gr8s.raft::raft-configure (gr8s.raft.transport::raft-member-node member)
+                               '(("local" . :voter) ("peer" . :voter) ("gone" . :learner)))
+    (is (not (refused-as-non-member-p member (vote-request "gone" 5)))
+        "a learner is a member, and a removed member can be added again"))
+  (let ((founder (membership-test-member "local" '(("local" . :voter)) :addresses '("local" "gone"))))
+    (is (refused-as-non-member-p founder (vote-request "gone" 9))
+        "a voter left alone is no joiner")
+    (is (= 3 (member-term founder)))))
+
+(test a-member-hears-peers-from-a-configuration-it-has-not-applied
+  ;; A joiner knows no configuration yet, only where its seeds are.
+  (let ((joiner (membership-test-member "joiner" nil :addresses '("leader"))))
+    (setf (cl-raft::raft-node-self-role (gr8s.raft.transport::raft-member-node joiner)) :learner)
+    (is (not (refused-as-non-member-p joiner (list :type :append-entries :term 5 :from "leader"
+                                                   :prev-log-index 0 :prev-log-term 0 :entries nil
+                                                   :leader-commit 0))))
+    (is (= 5 (member-term joiner))))
+  ;; A control plane joins with a configuration that names only itself.
+  (let ((joiner (membership-test-member "joiner" '(("joiner" . :learner)) :addresses '("joiner" "leader"))))
+    (is (not (refused-as-non-member-p joiner (vote-request "leader" 5))))
+    (is (= 5 (member-term joiner))))
+  ;; A member that missed the entries adding a peer has never had its address:
+  ;; that peer may lead now, and the member catches up only by hearing it.
+  (let ((lagging (membership-test-member "local" '(("local" . :voter) ("peer" . :voter))
+                                         :addresses '("local" "peer"))))
+    (is (not (refused-as-non-member-p lagging (list :type :append-entries :term 6 :from "newer"
+                                                    :prev-log-index 0 :prev-log-term 0 :entries nil
+                                                    :leader-commit 0))))
+    (is (= 6 (member-term lagging)))))
+
+(test a-leader-hears-the-members-it-is-adding-and-removing
+  (let* ((member (membership-test-member "local" '(("local" . :voter) ("peer" . :voter))
+                                         :addresses '("local" "peer" "joiner" "gone")))
+         (node (gr8s.raft.transport::raft-member-node member)))
+    (setf (gethash "joiner" (cl-raft::raft-node-pending-members node)) :learner
+          (gethash "gone" (cl-raft::raft-node-departing-members node)) 7)
+    (flet ((reply (from) (list :type :append-entries-reply :term 3 :from from :success nil
+                               :match-index 0)))
+      (is (not (refused-as-non-member-p member (reply "joiner"))) "the joiner's catch-up replies")
+      (is (not (refused-as-non-member-p member (reply "gone")))
+          "a departing member acknowledges the entry that removes it")
+      (is (refused-as-non-member-p member (vote-request "gone" 9))
+          "but a departing member can't call an election")
+      (is (= 3 (member-term member))))))
