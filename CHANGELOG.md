@@ -26,6 +26,8 @@ the Kubernetes API version with a gr8s release suffix (see
   them for the run's Pod alone. The Gr8Run's status gives each stand-in and its
   variable, for whoever makes the Pod, and never a value; a credential whose Secret
   is missing is listed under `status.refused`, not built.
+- `gr8 --setup` grants a gr8 user Gr8Runs in their own namespace (multigr8-1uy.4); a
+  run's agent account gets none, since a Gr8Run widens what its Pod may reach.
 
 ### Fixed
 
