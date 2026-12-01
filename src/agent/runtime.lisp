@@ -1676,6 +1676,9 @@ the node from starting."
                       (let* ((ip-map (first (node-runtime-egress-view node-runtime)))
                              (pod (and ip-map (gethash peer ip-map))))
                         (and pod (gr8-ask-pod-p pod))))
+               ;; Pods' resolvers try the node's search domains first; the gate
+               ;; mustn't hold a connection to such a guess for the user (podster-vrfu).
+               :search-suffixes (ignore-errors (nth-value 1 (gr8s.kubelet::read-host-pod-dns-configuration)))
                :refused (lambda (peer host)
                           (let* ((ip-map (first (node-runtime-egress-view node-runtime)))
                                  (pod (and ip-map (gethash peer ip-map))))

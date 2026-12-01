@@ -945,6 +945,29 @@ request bodies it got. Returns (values stop port bodies)."
       (is (= 0 (cl-dns-proxy:dns-response-code (answer "api.anthropic.com"))))
       (is (equal '("api.anthropic.com") resolved)))))
 
+;; A resolver tries the node's search domains before the name itself (ndots:5): a
+;; reserved answer for github.com.lab.example would end the search there, and hold
+;; the connection to a name no one typed until the ask timed out (podster-vrfu).
+(test an-asked-runs-search-domain-guess-is-refused-not-reserved
+  (let* ((table (gr8s.network::make-egress-name-table
+                 :resolve (lambda (name) (declare (ignore name)) (values '("140.82.112.3") 300 0))))
+         (patterns '("github.com")))
+    (flet ((answer (name)
+             (gr8s.controllers::egress-dns-gate-answer
+              (egress-dns-query name 1) patterns (lambda (packet) packet)
+              :synthesize (lambda (name) (gr8s.network::egress-name-answer table name))
+              :reserve (lambda (name) (gr8s.network::egress-name-reserve table name))
+              :search-suffixes '("lab.example" "corp.example."))))
+      ;; The guesses are refused, so the resolver goes on to the name itself.
+      (is (= 5 (cl-dns-proxy:dns-response-code (answer "github.com.lab.example"))))
+      (is (= 5 (cl-dns-proxy:dns-response-code (answer "GitHub.com.Corp.Example."))))
+      (is (= 5 (cl-dns-proxy:dns-response-code (answer "pypi.org.lab.example"))))
+      ;; Which is answered: allowed, or held for the user.
+      (is (= 0 (cl-dns-proxy:dns-response-code (answer "github.com"))))
+      (let ((records (0conf:dns-message-answers (0conf:decode-message (answer "pypi.org")))))
+        (is (equal "pypi.org" (gr8s.network::egress-name-at
+                               table (format nil "~{~D~^.~}" (coerce (0conf:a-address (first records)) 'list)))))))))
+
 (defun egress-asking-proxy (decide &key (seconds 2) refused)
   "A proxy whose DECIDE is given, asking its user for up to SECONDS, recording pending reports."
   (let ((pending '()))

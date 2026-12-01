@@ -19,6 +19,17 @@ the Kubernetes API version with a gr8s release suffix (see
   it shares one login whose refresh token rotates in one place; it is the
   namespace's, and stays when the Gr8Run goes.
 
+### Fixed
+
+- A run whose user is asked about refused hosts (`gr8s.io/gr8-ask`) no longer hangs
+  for a minute on hosts its policy allows (podster-vrfu). Its resolver tries the
+  node's search domains first (`github.com.lab.example`, with `ndots:5`), and the DNS
+  gate answered such a guess with an address reserved for the user's answer, which
+  ended the search there: the connection was held for a name no one asked for until
+  the ask timed out, and the allowed name was never tried. A name in one of the node's
+  search domains is now refused, as without asking, so the resolver goes on to the
+  name itself. A host in one of those domains can't be allowed by asking; list it.
+
 ## [v1.37.2-gr8s.17] — 2026-12-01
 
 ### Added
