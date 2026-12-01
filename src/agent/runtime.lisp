@@ -2023,6 +2023,31 @@ deletion deadline cannot postpone an earlier one. Holds the store lock."
                            (setf (gethash "incarnationGeneration" record) generation))
                          record))))))
 
+(defparameter *gr8-run-credential-wait-seconds* 30
+  "How long a gr8 run's NetworkReady waits for its cluster credential to reach this node
+(podster-u7g7). A gr8s that never makes one lets the run go on without it, as before.")
+
+(defun node-runtime-awaited-run-credential (node-runtime pod owner profiles)
+  "The name of gr8 run POD's cluster credential while this node lacks it: the
+SecurityProfile in PROFILES, the view the egress proxy injects from, or the Secret it
+reads the token from. gr8s makes both once the run's namespace exists, which can be
+after the sandbox starts, and a kubectl before then was refused (podster-u7g7). NIL
+for any other Pod, and once POD is older than *GR8-RUN-CREDENTIAL-WAIT-SECONDS*."
+  (let ((name (gr8s.network::gr8-run-cluster-credential owner))
+        (namespace (pod-namespace pod)))
+    (when name
+      (let ((created (gr8s.kube-client::parse-rfc3339
+                      (gethash "creationTimestamp" (gethash "metadata" (pod-to-object pod)) ""))))
+        (and created
+             (< (get-universal-time) (+ created *gr8-run-credential-wait-seconds*))
+             (not (and (find-if (lambda (profile)
+                                  (and (equal name (gr8s.network::security-profile-spec-name profile))
+                                       (equal namespace (gr8s.network::security-profile-spec-namespace profile))))
+                                profiles)
+                       (ignore-errors
+                        (gr8s.resources::get-core-resource (node-runtime-store node-runtime) "secrets" namespace name))))
+             name)))))
+
 (defparameter +network-ready-condition+ "gr8s.io/NetworkReady"
   "The readiness gate a Pod names to wait until this node enforces its network policy.")
 
@@ -2030,7 +2055,9 @@ deletion deadline cannot postpone an earlier one. Holds the store lock."
   "Report +NETWORK-READY-CONDITION+ in STATUS when POD's readiness gates name it: True
 once the view the node's policy, egress capture and DNS gate were written from maps
 POD's address to POD (podster-ae08), and, for a gr8 run labelled to expect its own
-SandboxProfile, once this node has it (podster-1npq). Returns whether it is True."
+SandboxProfile, once this node has it (podster-1npq), and for one with a namespace of
+its own, once this node has its cluster credential (podster-u7g7). Returns whether it
+is True."
   (when (member +network-ready-condition+ (gr8s.kubelet::pod-readiness-gate-types pod) :test #'equal)
     (let* ((address (gethash "podIP" status))
            (view (node-runtime-egress-view node-runtime))
@@ -2047,7 +2074,9 @@ SandboxProfile, once this node has it (podster-1npq). Returns whether it is True
                           (or (ignore-errors (list-core-resources (node-runtime-store node-runtime) "sandboxprofiles"))
                               (fifth view))
                           (or (sixth view) (make-hash-table :test #'equal)))))
-           (ready (and written (not awaited)))
+           (credential (and written (not awaited)
+                            (node-runtime-awaited-run-credential node-runtime pod owner (fourth view))))
+           (ready (and written (not awaited) (not credential)))
            (others (remove +network-ready-condition+ (gethash "conditions" status #())
                            :test #'equal :key (lambda (condition) (gethash "type" condition)))))
       (setf (gethash "conditions" status)
@@ -2058,6 +2087,10 @@ SandboxProfile, once this node has it (podster-1npq). Returns whether it is True
                                         (json-object "type" +network-ready-condition+ "status" "False"
                                                      "reason" "SandboxProfilePending"
                                                      "message" (format nil "the node has not yet received this run's SandboxProfile ~A" awaited)))
+                                       (credential
+                                        (json-object "type" +network-ready-condition+ "status" "False"
+                                                     "reason" "ClusterCredentialPending"
+                                                     "message" (format nil "the node has not yet received this run's cluster credential ~A" credential)))
                                        (t
                                         (json-object "type" +network-ready-condition+ "status" "False"
                                                      "reason" "NetworkPolicyPending"
