@@ -482,11 +482,52 @@ to reach a node. PEER is NIL only when this member runs without credentials."
     (gr8s.security::pki-fail "member-role-forbidden"
                              "Raft member ~A is not a voter and may not ~A" peer action)))
 
+(defun raft-member-hears-sender-p (member id type)
+  "True when this member takes a TYPE message from member ID. Caller holds the member lock.
+A certificate from the cluster CA is not membership, and a member removed from the
+configuration keeps its certificate until it expires: what it sends must not move
+this member's term or log (podster-g4nm.38). The address book keeps every member
+the configuration has ever named, so a member it names that the configuration no
+longer does has left. Anyone else may belong to a configuration this member has
+not applied yet -- the leader admitting a joiner, or one added while this member
+was cut off -- and is heard, as Raft hears everyone: refusing it would leave this
+member unable to catch up. The leader also hears the members it is adding, and
+the acknowledgements of members it is removing until they learn they are out."
+  (let ((node (raft-member-node member)))
+    (cond ((raft-member-configured-peer-p member id) t)
+          ((gethash id (raft-node-pending-members node)) t)
+          ((gethash id (raft-node-departing-members node))
+           (and (member type '(:append-entries-reply :install-snapshot-reply)) t))
+          ((equal id (raft-node-id node)) nil)
+          ;; A joiner waits as a learner whose configuration names only itself
+          ;; until it is admitted; it has its seeds' addresses from the Join
+          ;; response, not their roles. A founder alone is a voter.
+          ((and (eq :learner (raft-node-self-role node))
+                (null (raft-node-peers node))
+                (loop for named being the hash-keys of (raft-node-roles node)
+                      always (equal named (raft-node-id node))))
+           t)
+          (t (not (nth-value 1 (gethash id (raft-node-peer-addresses node))))))))
+
+(defun raft-member-deliver (member message)
+  "Dispatch MESSAGE, which the Deliver handler has authenticated, unless its sender has
+left the configuration: RAFT-MEMBER-DISPATCH-MESSAGE checks, under the member lock it
+takes anyway, so a message waits on the snapshot barriers as it always did."
+  (raft-member-dispatch-message member message))
+
+(defun raft-member-check-sender (member message)
+  "Signal, as for a sender posing as another member, so the sender sees why, unless
+MEMBER hears MESSAGE's sender (RAFT-MEMBER-HEARS-SENDER-P). Caller holds the member lock."
+  (let ((sender (getf message :from)))
+    (unless (raft-member-hears-sender-p member sender (getf message :type))
+      (gr8s.security::pki-fail "not-a-member" "Raft member ~A is not a member of this cluster" sender))))
+
 (defun raft-member-dispatch-message (member message)
   "Acquire optional outer snapshot barriers BEFORE the member mutex.
 Normal replication continues while the barrier drains outstanding application writers."
   (let ((barrier nil))
     (bt:with-lock-held ((raft-member-lock member))
+      (raft-member-check-sender member message)
       (if (and (raft-member-snapshot-barrier-fn member)
                (or (raft-node-snapshot-pending (raft-member-node member))
                    (raft-member-snapshot-barrier-pending member)
@@ -573,7 +614,7 @@ Normal replication continues while the barrier drains outstanding application wr
      :deliver-handler (lambda (request context)
                         (let ((msg (gr8s.security::authenticated-raft-message
                                     credentials request context)))
-                          (raft-member-dispatch-message member msg))
+                          (raft-member-deliver member msg))
                         (make-instance 'gr8s.node.v1::raft-ack))
      :propose-handler
      (lambda (request context)

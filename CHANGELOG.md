@@ -12,6 +12,14 @@ the Kubernetes API version with a gr8s release suffix (see
 - A dry run of pods/binding (`?dryRun=All`) binds nothing, as upstream's doesn't
   (podster-g4nm.45). It ran the webhooks and the Binding's checks, told the webhooks
   it was no dry run, then bound the Pod anyway.
+### Security
+
+- A Raft member removed from the cluster can no longer disrupt its elections
+  (podster-g4nm.38). Its certificate stays valid until it expires, and the other
+  members still took its votes and heartbeats, so a higher term from it could unseat
+  the leader. Members now refuse Raft messages from a member that has left the
+  configuration, as the Go witness already does. A joiner, and a member that missed
+  the entries adding a new one, still hear members they don't know yet.
 
 ## [v1.37.2-gr8s.16] — 2026-11-30
 
