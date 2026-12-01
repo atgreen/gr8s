@@ -184,6 +184,9 @@
           ((equal resource "sandboxprofiles")
            (setf (gethash "spec" object)
                  (gr8s.resources::core-object "commands" (vector "claude"))))
+          ((equal resource "gr8runs")
+           (setf (gethash "spec" object)
+                 (gr8s.resources::core-object "pod" "s-x" "command" "claude")))
           ((equal resource "securityprofiles")
            (setf (gethash "spec" object)
                  (com.inuoe.jzon:parse

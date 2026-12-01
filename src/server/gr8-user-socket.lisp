@@ -82,8 +82,8 @@ which they keep, with what's in it."
 
 (defun gr8-user-rbac (identity namespace)
   "The Role, RoleBinding, ClusterRole and ClusterRoleBinding granting IDENTITY what gr8
-calls, and no more: Pods, their exec, Secrets, SecurityProfiles and flow events in
-NAMESPACE, its own; reading Nodes and NAMESPACE itself; and the cluster-scoped SandboxProfiles and
+calls, and no more: Pods, their exec, Secrets, SecurityProfiles, Gr8Runs and flow
+events in NAMESPACE, its own; reading Nodes and NAMESPACE itself; and the cluster-scoped SandboxProfiles and
 ClusterNetworkPolicies gr8 makes for a run, which podster-tcr8 holds to NAMESPACE."
   (let* ((name (concatenate 'string "gr8s:" identity))
          (labels (core-object "app.kubernetes.io/managed-by" "gr8"))
@@ -103,6 +103,9 @@ ClusterNetworkPolicies gr8 makes for a run, which podster-tcr8 holds to NAMESPAC
                           "rules" (vector (rule #("") #("pods" "secrets") verbs)
                                           (rule #("") #("pods/exec" "pods/portforward") #("get" "create"))
                                           (rule #("agents.kruise.io") #("securityprofiles") verbs)
+                                          ;; Their runs, declared to gr8s, which builds what
+                                          ;; fences them (multigr8-1uy.4).
+                                          (rule #("gr8.gr8s.io") #("gr8runs") verbs)
                                           ;; The node's verdicts on their own runs: what was refused.
                                           (rule #("gr8s.io") #("flows") #("get" "list" "watch")))))
        (list "rolebindings" namespace

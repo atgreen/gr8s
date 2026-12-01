@@ -85,6 +85,16 @@
             do (is (notany (lambda (list) (find "*" list :test #'equal))
                            (list (gethash "apiGroups" rule) (gethash "resources" rule) (gethash "verbs" rule))))
                (is (not (find "rbac.authorization.k8s.io" (gethash "apiGroups" rule) :test #'equal))))
+      ;; A gr8 user declares their runs to gr8s in their own namespace (multigr8-1uy.4).
+      (dolist (verb '("get" "list" "watch" "create" "update" "patch" "delete"))
+        (is (grants-p role "gr8.gr8s.io" "gr8runs" verb)))
+      (is (not (grants-p cluster-role "gr8.gr8s.io" "gr8runs" "create")))
+      ;; A run's agent declares none: that would widen its own run.
+      (let ((agent-role (third (find "roles" (gr8s.server::gr8-run-objects (gr8-runs-test-pod "gr8-claude-abcde")
+                                                                            "run-gr8-claude-abcde")
+                                     :key #'first :test #'equal))))
+        (is (notany (lambda (rule) (find "gr8runs" (gethash "resources" rule) :test #'equal))
+                    (gethash "rules" agent-role))))
       (is (not (grants-p cluster-role "" "pods" "get")))
       (is (not (grants-p cluster-role "" "secrets" "get")))
       (is (not (grants-p cluster-role "" "namespaces" "create")))

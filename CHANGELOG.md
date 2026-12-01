@@ -7,6 +7,31 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A Gr8Run declares a gr8 run to gr8s (multigr8-1uy.1): `gr8.gr8s.io/v1alpha1`,
+  namespaced, naming the run's Pod and command and carrying its policy in gr8's
+  policy format. It is validated as gr8 validates a policy file, less what is the
+  host's (`run.before`/`after`, `desktop`, `resources`), and holds no secret: a
+  credential names a Secret in the namespace with `secretRef` instead of `from:`. Each
+  credential kind takes only its own fields, as gr8's do (multigr8-1uy.9): a
+  token no key, user, ports or namespaces; a client certificate or SSH key no
+  stand-in, header, paths or methods; a signing key no hosts.
+- gr8s builds what fences a Gr8Run's run (multigr8-1uy.2), as gr8's client does:
+  a ClusterNetworkPolicy letting its Pod reach the policy's hosts, and a
+  SandboxProfile carrying its egress block, both for that Pod of that namespace
+  alone, named `gr8run.NAMESPACE.NAME`. The Gr8Run's status lists them, and they go
+  when it does.
+- A Gr8Run's credentials (multigr8-1uy.3): gr8s copies each value from the Secret
+  the Gr8Run names into a Secret of its own, shaped per kind as gr8's are (token,
+  client certificate, SSH key, signing key), mints a token's stand-in once and keeps
+  it there (with its expiry, for a `ttl`), and builds the SecurityProfile injecting
+  them for the run's Pod alone. The Gr8Run's status gives each stand-in and its
+  variable, for whoever makes the Pod, and never a value; a credential whose Secret
+  is missing is listed under `status.refused`, not built.
+- `gr8 --setup` grants a gr8 user Gr8Runs in their own namespace (multigr8-1uy.4); a
+  run's agent account gets none, since a Gr8Run widens what its Pod may reach.
+
 ### Fixed
 
 - A dry run of pods/binding (`?dryRun=All`) binds nothing, as upstream's doesn't
