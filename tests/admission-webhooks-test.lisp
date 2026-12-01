@@ -894,6 +894,26 @@ FIRST-OCTET, when given, is the request line's already-read first byte."
         (is (equal "bind-node" (gethash "name" (gethash "target" (gethash "object" (cdr (first seen))))))
             "the validating webhook sees the mutated Binding")))))
 
+(test a-dry-run-pod-binding-binds-nothing
+  ;; Upstream honours ?dryRun on pods/binding: the webhooks see it, and nothing is
+  ;; bound (podster-g4nm.45).
+  (with-admission-api (store)
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "bind-id" :name "bind-node" :pod-cidr "10.88.43.0/24"))
+    (let ((seen nil))
+      (with-admission-handler (path request)
+        (declare (ignore path))
+        (push request seen)
+        (admission-test-allow))
+      (check-core-status 201 "/api/v1/namespaces/alpha/pods" :method :post :object (admission-test-pod-object "dry"))
+      (admission-test-config "ValidatingWebhookConfiguration" "binding"
+                             (admission-test-pod-webhook "binding.example.com" "/validate" '("pods/binding") '("CREATE")))
+      (check-core-status 201 "/api/v1/namespaces/alpha/pods/dry/binding?dryRun=All" :method :post
+        :object (gr8s.resources::core-object "apiVersion" "v1" "kind" "Binding"
+                                             "metadata" (gr8s.resources::core-object "name" "dry")
+                                             "target" (gr8s.resources::core-object "kind" "Node" "name" "bind-node")))
+      (is (null (gr8s.model::pod-node-name (gr8s.store::get-pod store "alpha" "dry"))) "a dry-run Binding binds nothing")
+      (is (eq t (gethash "dryRun" (first seen))) "the webhook is told it is a dry run"))))
+
 (test pod-bindings-respect-failure-policy
   (with-admission-api (store)
     (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "bind-id" :name "bind-node" :pod-cidr "10.88.42.0/24"))

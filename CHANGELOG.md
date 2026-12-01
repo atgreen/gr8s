@@ -7,6 +7,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A dry run of pods/binding (`?dryRun=All`) binds nothing, as upstream's doesn't
+  (podster-g4nm.45). It ran the webhooks and the Binding's checks, told the webhooks
+  it was no dry run, then bound the Pod anyway.
+
 ## [v1.37.2-gr8s.16] — 2026-11-30
 
 ### Fixed
