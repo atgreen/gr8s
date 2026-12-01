@@ -14,6 +14,10 @@ the Kubernetes API version with a gr8s release suffix (see
   it was no dry run, then bound the Pod anyway.
 ### Security
 
+- A removed Raft member can no longer make the leader confirm its leadership
+  through ReadIndex (podster-g4nm.44). The RPC checked only that the caller's
+  certificate came from the cluster CA; it now refuses one the configuration no
+  longer names, as Deliver does.
 - A Raft member removed from the cluster can no longer disrupt its elections
   (podster-g4nm.38). Its certificate stays valid until it expires, and the other
   members still took its votes and heartbeats, so a higher term from it could unseat

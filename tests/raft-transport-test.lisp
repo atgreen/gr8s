@@ -405,6 +405,20 @@ joiner), knowing the address of every id in ADDRESSES."
         "a voter left alone is no joiner")
     (is (= 3 (member-term founder)))))
 
+(test a-removed-member-can-not-ask-for-a-read-index
+  ;; ReadIndex makes the leader confirm its leadership with a round of heartbeats;
+  ;; a removed member's certificate must not buy that, as it buys nothing else
+  ;; (podster-g4nm.44).
+  (let ((member (membership-test-member "local" '(("local" . :voter) ("peer" . :voter))
+                                        :addresses '("local" "peer" "gone"))))
+    (flet ((refused-p (peer)
+             (handler-case (progn (gr8s.raft.transport::raft-member-check-read-index-peer member peer) nil)
+               (gr8s.security::pki-error (condition)
+                 (equal "not-a-member" (gr8s.security::pki-error-reason condition))))))
+      (is (refused-p "gone"))
+      (is (not (refused-p "peer")))
+      (is (not (refused-p nil)) "a member without credentials authenticates no one, as before"))))
+
 (test a-member-hears-peers-from-a-configuration-it-has-not-applied
   ;; A joiner knows no configuration yet, only where its seeds are.
   (let ((joiner (membership-test-member "joiner" nil :addresses '("leader"))))

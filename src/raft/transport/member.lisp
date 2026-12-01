@@ -515,6 +515,14 @@ left the configuration: RAFT-MEMBER-DISPATCH-MESSAGE checks, under the member lo
 takes anyway, so a message waits on the snapshot barriers as it always did."
   (raft-member-dispatch-message member message))
 
+(defun raft-member-check-read-index-peer (member peer)
+  "Signal unless MEMBER hears PEER, the member a ReadIndex request's certificate names:
+a removed member's certificate must not make the leader confirm its leadership, as it
+moves nothing else (podster-g4nm.44). PEER is NIL without credentials."
+  (when peer
+    (bt:with-lock-held ((raft-member-lock member))
+      (raft-member-check-sender member (list :from peer :type :read-index)))))
+
 (defun raft-member-check-sender (member message)
   "Signal, as for a sender posing as another member, so the sender sees why, unless
 MEMBER hears MESSAGE's sender (RAFT-MEMBER-HEARS-SENDER-P). Caller holds the member lock."
@@ -642,7 +650,8 @@ Normal replication continues while the barrier drains outstanding application wr
      :read-index-handler
      (lambda (request context)
        (declare (ignore request))
-       (when credentials (gr8s.security::authenticate-raft-peer credentials context))
+       (raft-member-check-read-index-peer
+        member (and credentials (gr8s.security::authenticate-raft-peer credentials context)))
        (multiple-value-bind (index confirmed)
            (raft-member-confirm-leadership
             member (+ (get-internal-real-time) (* 2 internal-time-units-per-second)))
