@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.21] — 2026-12-01
+
 ### Fixed
 
 - A Gr8Run's `claude` login puts its token on requests to `mcp-proxy.anthropic.com` as
@@ -1861,7 +1863,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.20...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.21...HEAD
+[v1.37.2-gr8s.21]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.20...v1.37.2-gr8s.21
 [v1.37.2-gr8s.20]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.19...v1.37.2-gr8s.20
 [v1.37.2-gr8s.19]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.18...v1.37.2-gr8s.19
 [v1.37.2-gr8s.18]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.17...v1.37.2-gr8s.18
