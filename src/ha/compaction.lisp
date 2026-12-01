@@ -172,6 +172,21 @@ Drain again before WAL replacement so uncertain durability remains fail-closed."
           (setf (ha-control-plane-compaction-quiescing hcp) nil)
           (gr8s.store::end-brief-store-quiesce store))))))
 
+(defun await-ha-compaction-pause (hcp seconds)
+  "Wait SECONDS before the next compaction attempt; true unless the worker was
+stopped meanwhile. A wait can return early -- a thread dump interrupts every
+thread -- and the worker used to take that for the end of its backoff: after a
+failed drain it closed the store again at once, three times in ninety seconds,
+and node leases ran out (podster-r8u8)."
+  (bt:with-lock-held ((ha-control-plane-compaction-lock hcp))
+    (loop with deadline = (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second)))
+          for remaining = (/ (- deadline (get-internal-real-time)) internal-time-units-per-second)
+          while (and (ha-control-plane-compaction-running hcp) (plusp remaining))
+          do (bt:condition-wait (ha-control-plane-compaction-changed hcp)
+                                (ha-control-plane-compaction-lock hcp)
+                                :timeout (float remaining 1d0)))
+    (ha-control-plane-compaction-running hcp)))
+
 (defun start-ha-compaction-worker (hcp)
   (validate-ha-compaction-options (ha-control-plane-compaction-bytes hcp)
                                   (ha-control-plane-compaction-entries hcp)
@@ -196,15 +211,9 @@ Drain again before WAL replacement so uncertain durability remains fail-closed."
            (lambda ()
              (let ((failures 0))
                (loop
-                 (bt:with-lock-held ((ha-control-plane-compaction-lock hcp))
-                   (unless (ha-control-plane-compaction-running hcp) (return))
-                   (bt:condition-wait (ha-control-plane-compaction-changed hcp)
-                                      (ha-control-plane-compaction-lock hcp)
-                                      :timeout (float (ha-compaction-retry-delay
-                                                       failures
-                                                       (ha-control-plane-compaction-interval hcp))
-                                                      1d0))
-                   (unless (ha-control-plane-compaction-running hcp) (return)))
+                 (unless (await-ha-compaction-pause
+                          hcp (ha-compaction-retry-delay failures (ha-control-plane-compaction-interval hcp)))
+                   (return))
                  (handler-case (progn (compact-ha-store-once hcp) (setf failures 0))
                    (error (condition)
                      (incf failures)

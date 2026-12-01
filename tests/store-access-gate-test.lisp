@@ -353,6 +353,44 @@
   (is (eq :sent (gr8s.store::call-with-store-request-suspended (lambda () :sent)))
       "outside a request the function is simply called"))
 
+(test a-pod-list-waiting-on-the-reconciler-does-not-hold-up-a-checkpoint
+  ;; A Pod list reconciles each Pod, and each reconcile waits for the lock a
+  ;; reconciliation pass holds while it starts or stops containers. Under a
+  ;; scale test a list waited 30-99s for it with its lease held, and every
+  ;; checkpoint drain timed out with the store closed (podster-r8u8).
+  (with-temporary-store (store root)
+    (declare (ignore root))
+    (ha-make-pod store "listed")
+    (let* ((runtime (make-fake-runtime))
+           (reconciler (make-reconciler store runtime))
+           (server (start-http-test-server :store store :runtime runtime :reconciler reconciler))
+           (locked nil) (result nil) (list nil))
+      (unwind-protect
+           (progn
+             (bt:acquire-lock (gr8s.kubelet::reconciler-lock reconciler))
+             (setf locked t
+                   list (bt:make-thread
+                         (lambda ()
+                           (setf result
+                                 (multiple-value-list
+                                  (request "/api/v1/namespaces/default/pods"))))))
+             ;; The list has its Pods and is waiting for the reconciler.
+             (sleep .5)
+             (is (eq store (gr8s.store::quiesce-store-access store :timeout 2 :brief t))
+                 "the checkpoint drains while the list waits for the reconciler")
+             (gr8s.store::resume-store-access store)
+             (bt:release-lock (gr8s.kubelet::reconciler-lock reconciler))
+             (setf locked nil)
+             (bt:join-thread list)
+             (is (= 200 (second result)))
+             (is (equal '("listed")
+                        (map 'list (lambda (item) (gethash "name" (gethash "metadata" item)))
+                             (gethash "items" (response-object (first result))))))
+             (is (zerop (gr8s.store::pod-store-active-requests store))))
+        (when locked (bt:release-lock (gr8s.kubelet::reconciler-lock reconciler)))
+        (when (and list (bt:thread-alive-p list)) (bt:join-thread list))
+        (stop-server server)))))
+
 (test a-checkpoint-does-not-end-a-watch-that-is-between-two-sends
   ;; The watch has sent what there is and waits for more, holding its lease. It
   ;; must give the lease up for the checkpoint and go on afterwards. It used to
