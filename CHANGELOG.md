@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A fenced pod's search-domain guesses for a name its policy doesn't allow (such as
+  `auth.openai.com.labdroid.net`) are answered NXDOMAIN rather than REFUSED
+  (podster-aeqp). glibc went on to the next name after REFUSED, but hickory-resolver,
+  which Codex uses, stopped there, so Codex's device login failed. Other names the
+  policy doesn't allow are still refused.
+
 ## [v1.37.2-gr8s.19] — 2026-12-01
 
 ### Added

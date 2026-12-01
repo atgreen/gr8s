@@ -681,7 +681,9 @@ PATTERNS don't allow but whose connection the proxy holds for the user to decide
 (podster-3zu0): the address stands for the name, which isn't looked up. A name in one of
 SEARCH-SUFFIXES, the node's search domains, is never reserved: a resolver tries those
 before the name itself, and a reserved answer would end its search at a guess
-(podster-vrfu). Such a name the policy doesn't allow is refused, as without RESERVE."
+(podster-vrfu). Such a name the policy doesn't allow is answered NXDOMAIN, with or
+without RESERVE: REFUSED ends some resolvers' search at the guess (hickory, in Codex),
+where no such name sends every resolver on to the next."
   (let* ((query (ignore-errors (0conf:decode-message packet)))
          (questions (and query (0conf:dns-message-questions query))))
     (cond ((null query) nil)
@@ -708,7 +710,11 @@ before the name itself, and a reserved answer would end its search at a guess
           ((not (and questions (every (lambda (question)
                                         (egress-dns-name-allowed-p (0conf:question-name question) patterns))
                                       questions)))
-           (cl-dns-proxy::dns-authoritative-response query :rcode 5))
+           (cl-dns-proxy::dns-authoritative-response
+            query :rcode (if (and (null (rest questions))
+                                  (egress-dns-search-guess-p (0conf:question-name (first questions)) search-suffixes))
+                             3
+                             5)))
           ((or (null synthesize)
                (every (lambda (question) (egress-dns-cluster-name-p (0conf:question-name question))) questions))
            (funcall forward packet))
