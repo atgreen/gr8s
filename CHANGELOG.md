@@ -14,7 +14,11 @@ the Kubernetes API version with a gr8s release suffix (see
   policy format. It is validated as gr8 validates a policy file, less what is the
   host's (`run.before`/`after`, `desktop`, `resources`), and holds no secret: a
   credential names a Secret in the namespace with `secretRef` instead of `from:`.
-  Building what fences the run from it comes next.
+- gr8s builds what fences a Gr8Run's run (multigr8-1uy.2), as gr8's client does:
+  a ClusterNetworkPolicy letting its Pod reach the policy's hosts, and a
+  SandboxProfile carrying its egress block, both for that Pod of that namespace
+  alone, named `gr8run.NAMESPACE.NAME`. The Gr8Run's status lists them, and they go
+  when it does. Credentials come next.
 
 ### Fixed
 

@@ -544,6 +544,7 @@
                                            (:file "main")
                                            (:file "gr8-user-socket")
                                            (:file "gr8-runs")
+                                           (:file "gr8run-controller")
                                            (:file "virtual-nodes")
                                            (:file "foreign-flows")
                                            (:file "doctor-observe")
