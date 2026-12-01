@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.17] — 2026-12-01
+
 ### Added
 
 - A Gr8Run declares a gr8 run to gr8s (multigr8-1uy.1): `gr8.gr8s.io/v1alpha1`,
@@ -44,6 +46,7 @@ the Kubernetes API version with a gr8s release suffix (see
   store closed. A list now reconciles without its lease. And a thread dump cut
   HA compaction's backoff short: after a failed drain it closed the store again
   at once, three times in a row, and node leases ran out.
+
 ### Security
 
 - A removed Raft member can no longer make the leader confirm its leadership
@@ -1802,7 +1805,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.16...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.17...HEAD
+[v1.37.2-gr8s.17]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.16...v1.37.2-gr8s.17
 [v1.37.2-gr8s.16]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.15...v1.37.2-gr8s.16
 [v1.37.2-gr8s.15]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.14...v1.37.2-gr8s.15
 [v1.37.2-gr8s.14]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.13...v1.37.2-gr8s.14
