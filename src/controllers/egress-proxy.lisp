@@ -586,7 +586,7 @@ and REPORT, when given, sees it too."
 
 (defun start-node-egress-proxy (decide patterns-for &key (address gr8s.foundation:*node-egress-proxy-address*) (port 15443)
                                                        inject inspect bindings binaries mint client-certificate ssh
-                                                       report ask refused
+                                                       report ask refused search-suffixes
                                                        upstream-trust (fixed-names (make-hash-table :test #'equal))
                                                        (upstreams (list (cons gr8s.foundation:*node-gateway-address* 53))))
   "Start the node egress proxy on ADDRESS (put on the node gateway interface), steer every
@@ -624,7 +624,7 @@ answers itself: the name a gr8 run reaches the API server by (podster-1prn). Ret
                             (sb-bsd-sockets:socket-file-descriptor (egress-proxy-socket proxy))))
             (values proxy steering
                     (start-egress-dns-gate :address address :port 53 :patterns-for patterns-for
-                                           :names names :upstreams upstreams
+                                           :names names :upstreams upstreams :search-suffixes search-suffixes
                                            :report (lambda (client name allowed)
                                                      (let ((sink *gateway-flow-sink*))
                                                        (when sink
@@ -662,13 +662,26 @@ answers itself: the name a gr8 run reaches the API server by (podster-1prn). Ret
       (let ((name (string-downcase (string-right-trim "." name))))
         (some (lambda (pattern) (gr8s.network::egress-domain-matches-p pattern name)) patterns))))
 
-(defun egress-dns-gate-answer (packet patterns forward &key synthesize reserve)
+(defun egress-dns-search-guess-p (name suffixes)
+  "True when NAME is a name with one of the node's search SUFFIXES appended: a guess
+a resolver makes before trying the name itself (podster-vrfu)."
+  (let ((name (string-downcase (string-right-trim "." name))))
+    (some (lambda (suffix)
+            (let ((suffix (concatenate 'string "." (string-downcase (string-right-trim "." suffix)))))
+              (and (> (length name) (length suffix))
+                   (string= suffix name :start2 (- (length name) (length suffix))))))
+          suffixes)))
+
+(defun egress-dns-gate-answer (packet patterns forward &key synthesize reserve search-suffixes)
   "Answer DNS PACKET for a client allowed PATTERNS: relay it with FORWARD (packet ->
 response) when every question is allowed, else REFUSED. With SYNTHESIZE, a function from
 a name to (values address ttl) or (values NIL rcode), names outside the cluster zone are
 answered with synthetic addresses rather than relayed. With RESERVE, the same for a name
 PATTERNS don't allow but whose connection the proxy holds for the user to decide
-(podster-3zu0): the address stands for the name, which isn't looked up."
+(podster-3zu0): the address stands for the name, which isn't looked up. A name in one of
+SEARCH-SUFFIXES, the node's search domains, is never reserved: a resolver tries those
+before the name itself, and a reserved answer would end its search at a guess
+(podster-vrfu). Such a name the policy doesn't allow is refused, as without RESERVE."
   (let* ((query (ignore-errors (0conf:decode-message packet)))
          (questions (and query (0conf:dns-message-questions query))))
     (cond ((null query) nil)
@@ -679,7 +692,8 @@ PATTERNS don't allow but whose connection the proxy holds for the user to decide
                           questions))
            (cl-dns-proxy::dns-authoritative-response query :rcode 5))
           ((and reserve questions (null (rest questions))
-                (not (egress-dns-name-allowed-p (0conf:question-name (first questions)) patterns)))
+                (not (egress-dns-name-allowed-p (0conf:question-name (first questions)) patterns))
+                (not (egress-dns-search-guess-p (0conf:question-name (first questions)) search-suffixes)))
            (let ((question (first questions)))
              (if (/= (0conf:question-qtype question) 0conf:+type-a+)
                  (cl-dns-proxy::dns-authoritative-response query)
@@ -767,7 +781,7 @@ client, name and verdict within WINDOW seconds of the last report is folded into
     (unless allowed (setf (gethash "reason" flow) "POLICY"))
     flow))
 
-(defun start-egress-dns-gate (&key (address "127.0.0.1") (port 53) patterns-for names report
+(defun start-egress-dns-gate (&key (address "127.0.0.1") (port 53) patterns-for names report search-suffixes
                                    (upstreams (list (cons gr8s.foundation:*node-gateway-address* 53)))
                                    (timeout 2.0))
   "Serve DNS on ADDRESS:PORT over UDP and TCP. PATTERNS-FOR maps a client address to
@@ -796,7 +810,8 @@ Returns the EGRESS-DNS-GATE."
                     :synthesize (and synthetic names
                                      (lambda (name) (gr8s.network::egress-name-answer names name)))
                     :reserve (and ask names
-                                  (lambda (name) (gr8s.network::egress-name-reserve names name)))))))
+                                  (lambda (name) (gr8s.network::egress-name-reserve names name)))
+                    :search-suffixes search-suffixes))))
       (setf (sb-bsd-sockets:sockopt-reuse-address udp) t
             (sb-bsd-sockets:sockopt-reuse-address tcp) t)
       (sb-bsd-sockets:socket-bind udp (sb-bsd-sockets:make-inet-address address) port)
