@@ -162,10 +162,21 @@ where its token goes and how it refreshes are the login's (multigr8-1uy.15)."
   (let ((spec (gethash "spec" object)))
     (unless (hash-table-p spec) (%gr8run-invalid "spec must be an object"))
     (dolist (key (loop for key being the hash-keys of spec collect key))
-      (unless (member key '("pod" "command" "policy") :test #'equal)
+      (unless (member key '("pod" "command" "policy" "cluster") :test #'equal)
         (%gr8run-invalid "spec.~A is not supported" key)))
     (unless (dns-subdomain-p (gethash "pod" spec))
       (%gr8run-invalid "spec.pod must name a Pod in the namespace"))
+    ;; A namespace and an account there to act as (multigr8-kdw.2); the namespace must
+    ;; grant it, which the controller checks.
+    (multiple-value-bind (cluster present) (gethash "cluster" spec)
+      (when present
+        (unless (and (hash-table-p cluster)
+                     (null (set-difference (loop for key being the hash-keys of cluster collect key)
+                                           '("namespace" "serviceAccount") :test #'equal))
+                     (dns-subdomain-p (gethash "namespace" cluster))
+                     (not (find #\. (gethash "namespace" cluster)))
+                     (dns-subdomain-p (gethash "serviceAccount" cluster)))
+          (%gr8run-invalid "spec.cluster must name a namespace and a ServiceAccount there: {namespace, serviceAccount}"))))
     (let ((command (gethash "command" spec)))
       (unless (and (stringp command) (plusp (length command)) (not (find #\/ command)))
         (%gr8run-invalid "spec.command must name the command by its base name")))

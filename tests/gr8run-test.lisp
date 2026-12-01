@@ -435,3 +435,94 @@
     (let ((refused (gethash "refused" (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x")))))
       (is (and (vectorp refused) (search "login-claude" (aref refused 0)))))
     (is (null (ignore-errors (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))))))
+
+;;; Acting in a namespace (multigr8-kdw.2): spec.cluster names a namespace and a
+;;; ServiceAccount there whose token the run's requests to kubernetes.gr8s.internal
+;;; carry, as a gr8 run's do to its own namespace; the Pod never holds it. The
+;;; namespace must grant Gr8Runs from the run's namespace, by an annotation only those
+;;; who may change it can set, so a Gr8Run can't borrow any account it names.
+
+(defun gr8run-cluster-namespace (store name &key grants)
+  (gr8s.resources::create-core-resource
+   store "namespaces"
+   (com.inuoe.jzon:parse
+    (format nil "{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":~S~@[,\"annotations\":{\"gr8.gr8s.io/gr8runs-from\":~S}~]}}"
+            name grants))
+   nil)
+  (gr8s.resources::create-core-resource
+   store "serviceaccounts"
+   (com.inuoe.jzon:parse (format nil "{\"apiVersion\":\"v1\",\"kind\":\"ServiceAccount\",\"metadata\":{\"name\":\"agent\",\"namespace\":~S}}" name))
+   name))
+
+(defun gr8run-with-cluster (namespace)
+  (com.inuoe.jzon:parse
+   (format nil "{\"apiVersion\":\"gr8.gr8s.io/v1alpha1\",\"kind\":\"Gr8Run\",
+                 \"metadata\":{\"name\":\"s-x\",\"namespace\":\"agents\"},
+                 \"spec\":{\"pod\":\"s-x\",\"command\":\"claude\",\"policy\":{\"hosts\":[\"github.com\"]},
+                           \"cluster\":{\"namespace\":~S,\"serviceAccount\":\"agent\"}}}" namespace)))
+
+(test gr8run-cluster-names-a-namespace-and-an-account
+  (is (equal "Gr8Run" (gethash "kind" (gr8s.resources::normalize-core-resource
+                                       "gr8runs" (gr8run-with-cluster "mg8-p") "agents" "s-x" nil))))
+  (dolist (cluster '("{\"namespace\":\"Bad_Name\",\"serviceAccount\":\"agent\"}"
+                     "{\"namespace\":\"mg8-p\"}"
+                     "{\"namespace\":\"mg8-p\",\"serviceAccount\":\"agent\",\"token\":\"x\"}"
+                     "\"mg8-p\""))
+    (signals gr8s.model:kubernetes-error
+      (gr8s.resources::normalize-core-resource
+       "gr8runs"
+       (com.inuoe.jzon:parse
+        (format nil "{\"apiVersion\":\"gr8.gr8s.io/v1alpha1\",\"kind\":\"Gr8Run\",\"metadata\":{\"name\":\"s-x\",\"namespace\":\"agents\"},
+                      \"spec\":{\"pod\":\"s-x\",\"command\":\"claude\",\"policy\":{},\"cluster\":~A}}" cluster))
+       "agents" "s-x" nil))))
+
+(test gr8run-acts-as-an-account-its-namespace-grants
+  (let ((gr8s.server::*gr8run-namespaces* '()))
+    (with-gr8run-namespace (store)
+      (gr8run-cluster-namespace store "mg8-p" :grants "other, agents")
+      (gr8s.resources::create-core-resource store "gr8runs" (gr8run-with-cluster "mg8-p") "agents")
+      (gr8s.server::reconcile-gr8runs store)
+      ;; A token for mg8-p's agent, beside the Pod, where the node's proxy looks.
+      (let ((secret (gr8s.resources::get-core-resource store "secrets" "agents" "s-x-cluster")))
+        (is (plusp (length (gr8run-secret-value store "s-x-cluster" "token"))))
+        (is (gethash "ca.crt" (gethash "data" secret)))
+        (is (equal "Gr8Run" (gethash "kind" (aref (gethash "ownerReferences" (gethash "metadata" secret)) 0)))))
+      ;; Put on the run's requests to the API's name, and on nothing else.
+      (let ((rule (find "cluster" (coerce (gethash "rules" (gethash "spec" (gr8s.resources::get-core-resource
+                                                                             store "securityprofiles" "agents" "gr8run-s-x")))
+                                          'list)
+                        :key (lambda (r) (gethash "name" r)) :test #'equal)))
+        (is (equalp #("kubernetes.gr8s.internal") (gethash "domains" (aref (gethash "match" rule) 0))))
+        (is (equal "s-x-cluster" (gethash "name" (gethash "secret" (gethash "credentialRef" (gethash "tokenTransformation" (gethash "actions" rule))))))))
+      ;; It may reach the API's name and the namespace's Pods.
+      (let* ((policy (gr8s.resources::get-core-resource store "clusternetworkpolicies" nil "gr8run.agents.s-x"))
+             (rules (coerce (gethash "egress" (gethash "spec" policy)) 'list))
+             (text (com.inuoe.jzon:stringify policy)))
+        (is (search "kubernetes.gr8s.internal" text))
+        (is (search "github.com" text))
+        (is (some (lambda (rule) (search "\"mg8-p\"" (com.inuoe.jzon:stringify rule))) rules)))
+      (let ((status (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x"))))
+        (is (equal "mg8-p" (gethash "namespace" (gethash "cluster" status))))
+        (is (null (gethash "refused" status))))
+      ;; Gone, it takes the token with it.
+      (gr8s.resources::delete-core-resource store "gr8runs" "agents" "s-x")
+      (gr8s.server::reconcile-gr8runs store)
+      (is (null (ignore-errors (gr8s.resources::get-core-resource store "secrets" "agents" "s-x-cluster")))))))
+
+(test gr8run-cant-borrow-an-account-not-granted
+  (let ((gr8s.server::*gr8run-namespaces* '()))
+    (with-gr8run-namespace (store)
+      (gr8run-cluster-namespace store "mg8-q")
+      (gr8run-cluster-namespace store "mg8-r" :grants "elsewhere")
+      (dolist (namespace '("mg8-q" "mg8-r" "mg8-absent"))
+        (gr8s.resources::create-core-resource store "gr8runs" (gr8run-with-cluster namespace) "agents")
+        (gr8s.server::reconcile-gr8runs store)
+        (is (null (ignore-errors (gr8s.resources::get-core-resource store "secrets" "agents" "s-x-cluster")))
+            "no token for ~A" namespace)
+        (let ((refused (gethash "refused" (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x")))))
+          (is (and (vectorp refused) (some (lambda (r) (search namespace r)) refused)) "~A is said refused" namespace))
+        (is (not (search namespace (com.inuoe.jzon:stringify
+                                    (gr8s.resources::get-core-resource store "clusternetworkpolicies" nil "gr8run.agents.s-x"))))
+            "nor reachable")
+        (gr8s.resources::delete-core-resource store "gr8runs" "agents" "s-x")
+        (gr8s.server::reconcile-gr8runs store)))))
