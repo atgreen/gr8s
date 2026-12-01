@@ -2991,9 +2991,9 @@ message, through the operation's emit function."
     :exit-code exit-code :message (or message ""))))
 
 (defun finish-node-exec-operation (operation &key error (emit-p t))
-  "Finish OPERATION exactly once: mark it finished, deregister it, shut down and close its
-socket, and -- unless EMIT-P is NIL -- emit a completed response with its exit code, or a
-failed response carrying ERROR. Idempotent; a second call does nothing."
+  "Finish OPERATION exactly once: mark it finished, shut down and close its socket, emit
+(unless EMIT-P is NIL) a completed response with its exit code or a failed response carrying
+ERROR, and only then deregister it. Idempotent; a second call does nothing."
   (let ((finish-p nil)
         (exit-code 0))
     (bt:with-lock-held ((node-exec-operation-lock operation))
@@ -3002,20 +3002,25 @@ failed response carrying ERROR. Idempotent; a second call does nothing."
               finish-p t
               exit-code (node-exec-operation-exit-code operation))))
     (when finish-p
-      (forget-node-exec-operation operation)
-      (ignore-errors
-        (usocket:socket-shutdown (node-exec-operation-socket operation) :io))
-      (ignore-errors
-        (usocket:socket-close (node-exec-operation-socket operation)))
-      (cleanup-node-operation operation)
-      (when emit-p
-        (if error
-            (emit-node-exec-response
-             operation gr8s.node.v1::+operationstatus-operation_status_failed+
-             :exit-code 1 :message error)
-            (emit-node-exec-response
-             operation gr8s.node.v1::+operationstatus-operation_status_complete+
-             :exit-code exit-code))))))
+      ;; Deregistered only once its answer has gone: input arriving meanwhile, such as the
+      ;; client's stdin EOF, finds a finished operation and is dropped. Not found, it was
+      ;; answered with a failure that could reach the control plane first (podster-0zdd).
+      (unwind-protect
+           (progn
+             (ignore-errors
+               (usocket:socket-shutdown (node-exec-operation-socket operation) :io))
+             (ignore-errors
+               (usocket:socket-close (node-exec-operation-socket operation)))
+             (cleanup-node-operation operation)
+             (when emit-p
+               (if error
+                   (emit-node-exec-response
+                    operation gr8s.node.v1::+operationstatus-operation_status_failed+
+                    :exit-code 1 :message error)
+                   (emit-node-exec-response
+                    operation gr8s.node.v1::+operationstatus-operation_status_complete+
+                    :exit-code exit-code))))
+        (forget-node-exec-operation operation)))))
 
 (defun node-exec-status-exit-code (data)
   "Parse the runtime's SPDY error-stream status DATA: (values exit-code failure). The exit
@@ -3113,16 +3118,18 @@ sequence number under the operation lock."
           (unless (node-exec-operation-finished-p operation)
             (finish-node-exec-operation operation :error (princ-to-string condition)))
           (return-from run-node-exec-reader nil)))))
-  ;; A stream that ended without a status was closed from this side.
-  (let ((failure nil))
-    (when (plusp (length (node-exec-operation-status-octets operation)))
-      (multiple-value-bind (code message)
-          (node-exec-status-exit-code (coerce (node-exec-operation-status-octets operation)
-                                              '(simple-array (unsigned-byte 8) (*))))
-        (bt:with-lock-held ((node-exec-operation-lock operation))
-          (setf (node-exec-operation-exit-code operation) code))
-        (setf failure message)))
-    (finish-node-exec-operation operation :error failure)))
+  ;; remotecommand v4 reports every end on the error stream, success included, so streams
+  ;; that ended without a status leave the exit status unknown, never 0 (podster-devy). When
+  ;; this side closed them, the operation is already finished and this does nothing.
+  (let ((status (node-exec-operation-status-octets operation)))
+    (if (zerop (length status))
+        (finish-node-exec-operation
+         operation :error "the container runtime ended the stream without the command's exit status")
+        (multiple-value-bind (code failure)
+            (node-exec-status-exit-code (coerce status '(simple-array (unsigned-byte 8) (*))))
+          (bt:with-lock-held ((node-exec-operation-lock operation))
+            (setf (node-exec-operation-exit-code operation) code))
+          (finish-node-exec-operation operation :error failure)))))
 
 (defun start-node-exec-operation (node-runtime request emit)
   "Start a streamed exec or attach for REQUEST: open the connection to the runtime's
@@ -3381,6 +3388,8 @@ errors becomes a failed response; an error on any other variant is re-signaled."
                (node-operation-response
                 payload gr8s.node.v1::+operationstatus-operation_status_failed+
                 :exit-code 1 :message "Interactive operation was not found")))
+             ;; Its answer is on the way, and its streams are closed.
+             ((node-exec-operation-finished-p operation))
              ((typep operation 'node-port-forward-operation)
               (handler-case (write-node-port-forward-input operation payload)
                 (error (condition)

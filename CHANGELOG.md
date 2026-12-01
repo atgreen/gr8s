@@ -9,6 +9,19 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- An exec no longer fails with "Interactive operation was not found" as it ends
+  (podster-0zdd, podster-zdau). The node forgot a finished exec before it sent the
+  result, so the client's stdin EOF, arriving in between, was answered as input for
+  an unknown operation, and that failure could reach the control plane before the
+  exit code. The node now forgets an exec only once its result has gone, and drops
+  input for one that has finished. Quick commands such as `gr8 sh -c 'echo ok'` hit
+  this about one run in twenty.
+- An exec whose exit status never arrived is no longer reported as exit 0
+  (podster-devy). When the container runtime's streams ended without a status, the
+  node reported success, so a failed command such as `gr8 curl` to a host that
+  doesn't resolve could pass. remotecommand reports success with a status too, so
+  the exec now fails, saying the runtime ended the stream without the command's
+  exit status.
 - SSH through the egress proxy no longer hangs (podster-wv1w.38). A client that
   speaks first but not HTTP, as ssh does with its banner, was read as an HTTP request
   head until a blank line that never came, while it waited for the server's banner.
