@@ -7,13 +7,15 @@
 
 (in-package #:gr8s.apiserver)
 
-(defun pod-binding-admission (store namespace name binding)
+(defun pod-binding-admission (store namespace name binding &optional dry-run)
   "Offer the Binding's creation, CREATE pods/binding as upstream sends it, to the
-mutating webhooks (podster-g4nm.40). Return the Binding they settle on, and the
-attributes to validate it with or NIL when nothing selects the operation."
+mutating webhooks (podster-g4nm.40), saying whether it is a DRY-RUN. Return the
+Binding they settle on, and the attributes to validate it with or NIL when nothing
+selects the operation."
   (let ((attributes (admission-attributes-for store "CREATE" "pods" namespace name
                                               :subresource "binding" :kind "Binding" :kind-api-version "v1"
-                                              :options (admission-request-options "CreateOptions"))))
+                                              :options (admission-request-options "CreateOptions")
+                                              :dry-run dry-run)))
     (if (admission-active-p store attributes)
         (progn
           (setf (admission-object attributes) (admission-stamp-object attributes (copy-core-object binding)))
@@ -25,12 +27,14 @@ attributes to validate it with or NIL when nothing selects the operation."
   "Bind a Pod to the Node its Binding names, as a scheduler does.
 As upstream does, the mutating webhooks see the Binding first and the validating
 ones see it last, after its own checks and before the Pod is bound."
-  (multiple-value-bind (binding attributes)
-      (pod-binding-admission store namespace name (core-resource-request-object "Binding"))
-    (pod-binding-apply store name namespace binding attributes)))
+  (let ((dry-run (core-resource-dry-run-p)))
+    (multiple-value-bind (binding attributes)
+        (pod-binding-admission store namespace name (core-resource-request-object "Binding") dry-run)
+      (pod-binding-apply store name namespace binding attributes dry-run))))
 
-(defun pod-binding-apply (store name namespace binding attributes)
-  "Check BINDING, let the validating webhooks of ATTRIBUTES refuse it, then bind the Pod."
+(defun pod-binding-apply (store name namespace binding attributes &optional dry-run)
+  "Check BINDING, let the validating webhooks of ATTRIBUTES refuse it, then bind the Pod,
+unless it is a DRY-RUN, which checks everything and binds nothing (podster-g4nm.45)."
   (let* ((metadata (gethash "metadata" binding))
          (target (gethash "target" binding)))
     (unless (and (hash-table-p target) (stringp (gethash "name" target)) (plusp (length (gethash "name" target))))
@@ -56,7 +60,8 @@ ones see it last, after its own checks and before the Pod is bound."
             (core-resource-error 409 "Conflict" "pod ~A/~A has non-empty .spec.schedulingGates" namespace name))
           (unless (get-node-unlocked store (gethash "name" target))
             (core-resource-error 404 "NotFound" "Node ~S was not found" (gethash "name" target)))
-          (persist-pod-assignment store pod (gethash "name" target)))))
+          (unless dry-run
+            (persist-pod-assignment store pod (gethash "name" target))))))
     (json-response (core-object "kind" "Status" "apiVersion" "v1" "metadata" (core-object)
                                 "status" "Success" "code" 201)
                    201)))
