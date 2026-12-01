@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.16] — 2026-11-30
+
 ### Fixed
 
 - An exec no longer fails with "Interactive operation was not found" as it ends
@@ -59,6 +61,7 @@ the Kubernetes API version with a gr8s release suffix (see
   so while that lasts the Pods late in the order get no renewed projected token and
   nothing reported it. After a minute the agent logs where the applications stop,
   once a minute, and logs again when one reaches every Pod.
+
 ### Security
 
 - A gr8-only gr8s offers nothing to the network (podster-o7bo). The packaged
@@ -1749,7 +1752,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.15...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.16...HEAD
+[v1.37.2-gr8s.16]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.15...v1.37.2-gr8s.16
 [v1.37.2-gr8s.15]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.14...v1.37.2-gr8s.15
 [v1.37.2-gr8s.14]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.13...v1.37.2-gr8s.14
 [v1.37.2-gr8s.13]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.12...v1.37.2-gr8s.13
