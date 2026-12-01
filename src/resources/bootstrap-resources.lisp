@@ -439,6 +439,8 @@
                        ((member resource '("clusternetworkpolicies" "securityprofiles") :test #'equal)
                         '("spec" "status"))
                        ((equal resource "sandboxprofiles") '("spec"))
+                       ;; Status is gr8s's: what it built from the run's policy.
+                       ((equal resource "gr8runs") '("spec" "status"))
                        ((equal resource "gatewayclasses") '("spec" "status"))
                        ((member resource '("gateways" "httproutes"
                                            "tcproutes" "tlsroutes" "grpcroutes") :test #'equal)
@@ -517,6 +519,8 @@
       ((equal resource "sandboxprofiles")
        (validate-sandbox-profile object)
        (admit-gr8-user-cluster-object store resource object *authenticated-api-identity*))
+      ((equal resource "gr8runs")
+       (validate-gr8run object))
       ((member resource '("gatewayclasses" "gateways" "httproutes"
                           "tcproutes" "tlsroutes" "grpcroutes") :test #'equal)
        (validate-gateway-resource resource object)
@@ -616,7 +620,7 @@ api/discovery. Clients resolve `kubectl get ns` and `kubectl get all` through th
                          "networkpolicies" "services" "podtemplates" "events" "horizontalpodautoscalers" "deployments"
                          "replicasets" "replicationcontrollers" "daemonsets" "statefulsets" "controllerrevisions"
                          "customresourcedefinitions" "clustertrustbundles" "podcertificaterequests"
-                         "clusternetworkpolicies" "securityprofiles" "sandboxprofiles")
+                         "clusternetworkpolicies" "securityprofiles" "sandboxprofiles" "gr8runs")
               :test #'equal)))
 
 (defun stored-resource-discovery (version)

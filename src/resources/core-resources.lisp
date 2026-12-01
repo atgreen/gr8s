@@ -126,6 +126,8 @@
     ("securityprofiles" "SecurityProfile" "agents.kruise.io/v1alpha1" t)
     ;; What a command gr8 runs gets: home paths and environment (podster-wv1w.5).
     ("sandboxprofiles" "SandboxProfile" "gr8.gr8s.io/v1alpha1" nil)
+    ;; A gr8 run declared to gr8s, which builds what fences it (multigr8-1uy.1).
+    ("gr8runs" "Gr8Run" "gr8.gr8s.io/v1alpha1" t)
     ("gatewayclasses" "GatewayClass" "gateway.networking.k8s.io/v1" nil)
     ("gateways" "Gateway" "gateway.networking.k8s.io/v1" t)
     ("httproutes" "HTTPRoute" "gateway.networking.k8s.io/v1" t)

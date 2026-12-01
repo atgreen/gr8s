@@ -7,6 +7,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A Gr8Run declares a gr8 run to gr8s (multigr8-1uy.1): `gr8.gr8s.io/v1alpha1`,
+  namespaced, naming the run's Pod and command and carrying its policy in gr8's
+  policy format. It is validated as gr8 validates a policy file, less what is the
+  host's (`run.before`/`after`, `desktop`, `resources`), and holds no secret: a
+  credential names a Secret in the namespace with `secretRef` instead of `from:`.
+  Building what fences the run from it comes next.
+
 ### Fixed
 
 - A dry run of pods/binding (`?dryRun=All`) binds nothing, as upstream's doesn't
