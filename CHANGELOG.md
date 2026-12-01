@@ -7,6 +7,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A Gr8Run's `claude` login puts its token on requests to `mcp-proxy.anthropic.com` as
+  well as `api.anthropic.com` (podster-eaiw). Claude Code sends its login there for
+  claude.ai's MCP connectors, and gr8s answered 403: a stand-in credential no rule
+  injects for that host.
+
 ## [v1.37.2-gr8s.20] — 2026-12-01
 
 ### Fixed
