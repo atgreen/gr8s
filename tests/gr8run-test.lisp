@@ -351,3 +351,87 @@
       (is (null (ignore-errors (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))))
       ;; The source Secret is the creator's, untouched.
       (is (equal "sk-real-value" (gr8run-secret-value store "anthropic" "token"))))))
+
+;;; Stored logins (multigr8-1uy.15): a credential may be a tool's OAuth login, kept in a
+;;; Secret of the namespace as gr8 --login keeps one (accessToken, refreshToken,
+;;; expiresAt). gr8s injects its access token and handles its refresh against that one
+;;; Secret, as gr8 --login does, so every run naming it shares one login whose refresh
+;;; token rotates in one place.
+
+(test gr8run-a-login-names-its-secret-and-nothing-else
+  (let ((stored (normalize-gr8run "{\"credentials\":[{\"login\":\"claude\",\"secretRef\":{\"name\":\"login-claude\"}},
+                                                     {\"login\":\"codex\",\"secretRef\":{\"name\":\"login-codex\"}}]}")))
+    (is (equal "Gr8Run" (gethash "kind" stored))))
+  (dolist (bad '(;; A login gr8 doesn't know.
+                 "{\"credentials\":[{\"login\":\"acme\",\"secretRef\":{\"name\":\"login-acme\"}}]}"
+                 ;; Its hosts, header and refresh are the login's: a token's fields mean nothing.
+                 "{\"credentials\":[{\"login\":\"claude\",\"secretRef\":{\"name\":\"l\"},\"hosts\":[\"x.example\"]}]}"
+                 "{\"credentials\":[{\"login\":\"claude\",\"secretRef\":{\"name\":\"l\"},\"env\":\"TOKEN\"}]}"
+                 "{\"credentials\":[{\"login\":\"claude\",\"secretRef\":{\"name\":\"l\"},\"kind\":\"sshKey\"}]}"
+                 ;; The login's Secret has its own keys.
+                 "{\"credentials\":[{\"login\":\"claude\",\"secretRef\":{\"name\":\"l\",\"key\":\"token\"}}]}"
+                 "{\"credentials\":[{\"login\":\"claude\"}]}"))
+    (signals gr8s.model:kubernetes-error (normalize-gr8run bad))))
+
+(test gr8run-a-login-is-injected-and-refreshed-from-its-own-secret
+  (let ((gr8s.server::*gr8run-namespaces* '()))
+    (with-gr8run-namespace (store)
+      (gr8run-secret store "login-claude" '("accessToken" "sk-ant-oat01-real" "refreshToken" "sk-ant-ort01-real"
+                                            "expiresAt" "1800000000000"))
+      (gr8s.resources::create-core-resource
+       store "gr8runs"
+       (gr8run-object "{\"credentials\":[{\"login\":\"claude\",\"secretRef\":{\"name\":\"login-claude\"}}]}")
+       "agents")
+      (gr8s.server::reconcile-gr8runs store)
+      ;; No copy: a refresh must rotate the one login every run shares.
+      (is (null (ignore-errors (gr8s.resources::get-core-resource store "secrets" "agents" "gr8run-s-x-credential-0"))))
+      ;; gr8 --login's rules, the refresh first, for this run's Pod alone.
+      (let* ((profile (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))
+             (spec (gethash "spec" profile))
+             (rules (gethash "rules" spec)))
+        (is (equal "s-x" (gethash "gr8s.io/gr8-run" (gethash "matchLabels" (gethash "selector" spec)))))
+        (is (= 2 (length rules)))
+        (is (equal (com.inuoe.jzon:stringify
+                    (com.inuoe.jzon:parse
+                     "{\"name\":\"credential-0-refresh\",
+                       \"match\":[{\"domains\":[\"platform.claude.com\"],\"schemes\":[\"https\"],\"methods\":[\"POST\"],
+                                   \"paths\":[{\"type\":\"Prefix\",\"value\":\"/v1/oauth/token\"}]}],
+                       \"actions\":{\"tokenTransformation\":{\"type\":\"OAuthRefresh\",\"failStrategy\":\"Block\",
+                         \"credentialRef\":{\"secret\":{\"name\":\"login-claude\"}}}}}"))
+                   (com.inuoe.jzon:stringify (aref rules 0))))
+        (is (equal (com.inuoe.jzon:stringify
+                    (com.inuoe.jzon:parse
+                     "{\"name\":\"credential-0\",
+                       \"match\":[{\"domains\":[\"api.anthropic.com\"],\"schemes\":[\"https\"]}],
+                       \"actions\":{\"tokenTransformation\":{\"type\":\"ApiKey\",\"failStrategy\":\"Block\",
+                         \"credentialRef\":{\"secret\":{\"name\":\"login-claude\",\"key\":\"accessToken\"}},
+                         \"apiKey\":{\"targetHeaders\":{\"names\":[\"authorization\"]},
+                                     \"value\":{\"template\":\"Bearer {{ .Token }}\"}}}}}"))
+                   (com.inuoe.jzon:stringify (aref rules 1)))))
+      ;; Its run may reach the login's hosts without listing them, as a gr8 run may.
+      (let* ((policy (gr8s.resources::get-core-resource store "clusternetworkpolicies" nil "gr8run.agents.s-x"))
+             (hosts (coerce (gethash "domainNames" (aref (gethash "to" (aref (gethash "egress" (gethash "spec" policy)) 0)) 0))
+                            'list)))
+        (dolist (host '("api.anthropic.com" "platform.claude.com" "downloads.claude.ai"))
+          (is (member host hosts :test #'equal) "the run reaches ~A" host)))
+      ;; The status says which login, and never a token.
+      (let* ((gr8run (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x"))
+             (credential (aref (gethash "credentials" (gethash "status" gr8run)) 0)))
+        (is (equal "claude" (gethash "login" credential)))
+        (is (null (search "real" (com.inuoe.jzon:stringify gr8run)))))
+      ;; Gone, it takes its rules and leaves the login, which is the namespace's.
+      (gr8s.resources::delete-core-resource store "gr8runs" "agents" "s-x")
+      (gr8s.server::reconcile-gr8runs store)
+      (is (null (ignore-errors (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))))
+      (is (equal "sk-ant-oat01-real" (gr8run-secret-value store "login-claude" "accessToken"))))))
+
+(test gr8run-a-missing-login-is-said
+  (with-gr8run-namespace (store)
+    (gr8s.resources::create-core-resource
+     store "gr8runs"
+     (gr8run-object "{\"credentials\":[{\"login\":\"claude\",\"secretRef\":{\"name\":\"login-claude\"}}]}")
+     "agents")
+    (gr8s.server::reconcile-gr8runs store)
+    (let ((refused (gethash "refused" (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x")))))
+      (is (and (vectorp refused) (search "login-claude" (aref refused 0)))))
+    (is (null (ignore-errors (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))))))

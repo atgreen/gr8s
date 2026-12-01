@@ -7,6 +7,18 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A Gr8Run's credential may be a stored login (multigr8-1uy.15):
+  `{login: claude|codex, secretRef: {name}}` names a Secret in the run's namespace
+  holding the tool's OAuth tokens as `gr8 --login` keeps them (`accessToken`,
+  `refreshToken`, `expiresAt`). gr8s gives the run's Pod what `gr8 --login` gives a
+  gr8 run: its access token on the login's hosts, its refresh handled at the token
+  endpoint with the new tokens written back to that Secret, and the login's hosts
+  reachable without listing them. The Secret is never copied, so every run naming
+  it shares one login whose refresh token rotates in one place; it is the
+  namespace's, and stays when the Gr8Run goes.
+
 ## [v1.37.2-gr8s.17] — 2026-12-01
 
 ### Added

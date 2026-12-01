@@ -31,6 +31,17 @@ namespaces, and never one gr8's client or a run namespace uses."
                "labels" (core-object "app.kubernetes.io/managed-by" "gr8" +gr8-run-label+ pod)
                "annotations" (core-object +gr8run-annotation+ (format nil "~A/~A" namespace name))))
 
+(defun gr8run-reachable-hosts (policy)
+  "The hosts POLICY's run may reach: its own, and its logins' (multigr8-1uy.15), which a
+gr8 run reaches without listing them."
+  (let ((hosts (coerce (gethash "hosts" policy #()) 'list)))
+    (loop for credential across (gethash "credentials" policy #())
+          for login = (and (hash-table-p credential) (gethash "login" credential))
+          when login
+            do (dolist (host (gr8s.resources::gr8run-login-hosts login))
+                 (pushnew host hosts :test #'equal)))
+    (coerce hosts 'vector)))
+
 (defun gr8run-objects (gr8run)
   "What GR8RUN's policy asks gr8s to build, as (resource object) pairs."
   (let* ((metadata (gethash "metadata" gr8run))
@@ -39,7 +50,7 @@ namespaces, and never one gr8's client or a run namespace uses."
          (spec (gethash "spec" gr8run))
          (pod (gethash "pod" spec))
          (policy (gethash "policy" spec (core-object)))
-         (hosts (gethash "hosts" policy #()))
+         (hosts (gr8run-reachable-hosts policy))
          (egress (gethash "egress" policy))
          (in-namespace (core-object "matchLabels" (core-object "kubernetes.io/metadata.name" namespace)))
          (objects '()))
@@ -151,6 +162,38 @@ gives each kind. Signals a string error saying what is missing."
                                           "targetHeaders" (core-object "names" (vector (gethash "header" credential "authorization")))
                                           "value" (core-object "template" (gethash "template" credential "Bearer {{ .Token }}"))))))))))
 
+(defun gr8run-login-rules (login i secret-name)
+  "The SecurityProfile rules gr8's LoginRules gives login LOGIN, the I-th credential,
+held in SECRET-NAME: its refresh at its token endpoint first, since rules match in
+order and the inject rule would otherwise take the token request, then its access
+token on its hosts. Both name the login's own Secret, so a refresh rotates the one
+login every run shares (multigr8-1uy.15)."
+  (let ((definition (gr8s.resources::gr8run-login login))
+        (rules '()))
+    (when (getf definition :refresh-hosts)
+      (push (core-object
+             "name" (format nil "credential-~D-refresh" i)
+             "match" (vector (core-object "domains" (coerce (getf definition :refresh-hosts) 'vector)
+                                          "schemes" (vector "https") "methods" (vector "POST")
+                                          "paths" (vector (core-object "type" "Prefix"
+                                                                       "value" (getf definition :refresh-path)))))
+             "actions" (core-object "tokenTransformation"
+                                    (core-object "type" "OAuthRefresh" "failStrategy" "Block"
+                                                 "credentialRef" (core-object "secret" (core-object "name" secret-name)))))
+            rules))
+    (push (core-object
+           "name" (format nil "credential-~D" i)
+           "match" (vector (core-object "domains" (coerce (getf definition :inject-hosts) 'vector)
+                                        "schemes" (vector "https")))
+           "actions" (core-object "tokenTransformation"
+                                  (core-object "type" "ApiKey" "failStrategy" "Block"
+                                               "credentialRef" (core-object "secret" (core-object "name" secret-name
+                                                                                                  "key" "accessToken"))
+                                               "apiKey" (core-object "targetHeaders" (core-object "names" (vector "authorization"))
+                                                                     "value" (core-object "template" "Bearer {{ .Token }}")))))
+          rules)
+    (nreverse rules)))
+
 (defun gr8run-credential-objects (store gr8run)
   "For GR8RUN's credentials: (resource object) pairs, the status entry of each, and
 what could not be built, as three values."
@@ -165,6 +208,14 @@ what could not be built, as three values."
           for i from 0
           for secret-name = (gr8run-credential-secret-name name i)
           do (handler-case
+                 (if (gethash "login" credential)
+                     ;; A login: its own Secret, never copied (multigr8-1uy.15).
+                     (let ((login-secret (gethash "name" (gethash "secretRef" credential))))
+                       (unless (ignore-errors (gr8s.resources::get-core-resource store "secrets" namespace login-secret))
+                         (error "Secret ~A is not in namespace ~A" login-secret namespace))
+                       (push (core-object "index" i "login" (gethash "login" credential)) statuses)
+                       (dolist (rule (gr8run-login-rules (gethash "login" credential) i login-secret))
+                         (push rule rules)))
                  (multiple-value-bind (data type) (gr8run-secret-data store namespace credential)
                    (let ((annotations (core-object +gr8run-annotation+ (format nil "~A/~A" namespace name))))
                      ;; A token's sandbox holds a stand-in, minted once and kept here.
@@ -194,7 +245,7 @@ what could not be built, as three values."
                                                           "annotations" annotations
                                                           "ownerReferences" (gr8run-owner gr8run))))
                            objects)
-                     (push (gr8run-security-rule credential i secret-name) rules)))
+                     (push (gr8run-security-rule credential i secret-name) rules))))
                (error (condition)
                  (push (format nil "credentials[~D]: ~A" i condition) refused))))
     (when rules
