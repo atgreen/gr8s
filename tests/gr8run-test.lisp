@@ -87,6 +87,41 @@
     (gr8s.model:kubernetes-error (e)
       (is (search "Gr8Run spec.policy" (gr8s.model:kubernetes-error-message e))))))
 
+(test gr8run-credentials-take-only-their-kinds-fields
+  ;; As gr8's ParsePolicy has it (multigr8-1uy.9): a token's stand-in fields mean
+  ;; nothing on a handshake credential, a handshake's on a token, and a signing key
+  ;; is for no host.
+  (flet ((refused (kind field value)
+           (let ((credential (format nil "{~@[\"kind\":\"~A\",~]\"secretRef\":{\"name\":\"k\",\"key\":\"k\"},~
+                                          ~:[\"hosts\":[\"x.example\"],~;~]\"~A\":~A}"
+                                     kind (equal kind "signingKey") field value)))
+             (handler-case (progn (normalize-gr8run (format nil "{\"credentials\":[~A]}" credential)) nil)
+               (gr8s.model:kubernetes-error (e)
+                 (search field (gr8s.model:kubernetes-error-message e)))))))
+    (let ((token-fields '(("env" "\"T\"") ("prefix" "\"gr8\"") ("ttl" "\"30m\"") ("header" "\"X-Key\"")
+                          ("template" "\"Bearer {{ .Token }}\"") ("paths" "[\"/v1\"]") ("methods" "[\"GET\"]")))
+          (handshake-fields '(("keySecretRef" "{\"name\":\"k\",\"key\":\"c\"}")
+                              ("knownHostsSecretRef" "{\"name\":\"k\",\"key\":\"h\"}")
+                              ("user" "\"git\"") ("ports" "[22]")))
+          (namespaces '("namespaces" "[\"git\"]")))
+      (dolist (kind '("clientCertificate" "sshKey" "signingKey"))
+        (dolist (field token-fields)
+          (is (refused kind (first field) (second field)) "~A took ~A" kind (first field))))
+      (dolist (field (cons namespaces handshake-fields))
+        (is (refused nil (first field) (second field)) "a token took ~A" (first field)))
+      (dolist (kind '("clientCertificate" "sshKey"))
+        (is (refused kind (first namespaces) (second namespaces)) "~A took namespaces" kind))
+      (dolist (field handshake-fields)
+        (is (refused "signingKey" (first field) (second field)) "a signingKey took ~A" (first field)))
+      (is (refused "signingKey" "hosts" "[\"x.example\"]") "a signingKey took hosts")
+      (dolist (field '(("knownHostsSecretRef" "{\"name\":\"k\",\"key\":\"h\"}") ("user" "\"git\"") ("ports" "[22]")))
+        (is (refused "clientCertificate" (first field) (second field)) "a clientCertificate took ~A" (first field)))
+      (is (refused "sshKey" "keySecretRef" "{\"name\":\"k\",\"key\":\"c\"}") "an sshKey took keySecretRef")
+      ;; And what each does take still passes.
+      (is (not (refused "sshKey" "user" "\"git\"")))
+      (is (not (refused nil "header" "\"X-Key\"")))
+      (is (not (refused "clientCertificate" "keySecretRef" "{\"name\":\"k\",\"key\":\"c\"}"))))))
+
 ;;; What gr8s builds from a Gr8Run (multigr8-1uy.2): the objects gr8's client
 ;;; builds for the same policy (internal/client allow.go and runpolicy.go in
 ;;; github.com/atgreen/gr8), named for the run and gone with it.

@@ -49,6 +49,20 @@
                    (or (not present) (and (stringp key) (plusp (length key))))))
       (%gr8run-invalid "~A.~A must name a Secret in the namespace: {name, key}" where field))))
 
+(defparameter +gr8run-token-fields+ '("env" "prefix" "ttl" "header" "template" "paths" "methods")
+  "What only a token takes: the stand-in the sandbox holds, and where it goes.")
+
+(defparameter +gr8run-handshake-fields+ '("keySecretRef" "knownHostsSecretRef" "user" "ports")
+  "What only a client certificate or SSH key takes.")
+
+(defun %gr8run-fields-refused (kind)
+  "The credential fields KIND (NIL for a token) may not have."
+  (cond ((null kind) (append +gr8run-handshake-fields+ '("namespaces")))
+        ((equal kind "signingKey") (append '("hosts") +gr8run-token-fields+ +gr8run-handshake-fields+))
+        ((equal kind "clientCertificate")
+         (append +gr8run-token-fields+ '("namespaces" "knownHostsSecretRef" "user" "ports")))
+        ((equal kind "sshKey") (append +gr8run-token-fields+ '("namespaces" "keySecretRef")))))
+
 (defun validate-gr8run-credential (credential where)
   (unless (hash-table-p credential) (%gr8run-invalid "~A must be an object" where))
   (maphash (lambda (key value)
@@ -68,6 +82,12 @@
     (when (and kind (not (member kind +gr8run-credential-kinds+ :test #'equal)))
       (%gr8run-invalid "~A.kind must be one of ~{~A~^, ~}, or absent for a token"
                        where +gr8run-credential-kinds+))
+    ;; Each kind takes only its own fields, as gr8's ParsePolicy has it
+    ;; (multigr8-1uy.9): a token's stand-in shape means nothing on a handshake,
+    ;; a handshake's on a token, and a signing key is for no host.
+    (dolist (field (%gr8run-fields-refused kind))
+      (when (nth-value 1 (gethash field credential))
+        (%gr8run-invalid "~A.~A is not for ~:[a token~;a ~:*~A~]" where field kind)))
     ;; A signing key is for no host: the node's agent signs with it.
     (if (equal kind "signingKey")
         (multiple-value-bind (namespaces present) (gethash "namespaces" credential)
