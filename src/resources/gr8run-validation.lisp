@@ -19,9 +19,30 @@
 
 (defparameter +gr8run-credential-fields+
   '("secretRef" "keySecretRef" "knownHostsSecretRef" "hosts" "header" "template" "env"
-    "prefix" "ttl" "kind" "user" "ports" "namespaces" "paths" "methods"))
+    "prefix" "ttl" "kind" "user" "ports" "namespaces" "paths" "methods" "login"))
 
 (defparameter +gr8run-credential-kinds+ '("clientCertificate" "sshKey" "signingKey"))
+
+(defparameter +gr8run-logins+
+  '(("claude" :inject-hosts ("api.anthropic.com")
+              :refresh-hosts ("platform.claude.com") :refresh-path "/v1/oauth/token"
+              :allow ("downloads.claude.ai"))
+    ("codex" :inject-hosts ("chatgpt.com")
+             :refresh-hosts ("auth.openai.com") :refresh-path "/oauth/token"))
+  "The OAuth logins a Gr8Run credential may name (multigr8-1uy.15), as gr8's presetLogins
+has them (internal/client/logins.go): the hosts its access token goes to, as
+authorization: Bearer, its token endpoint, and hosts it reaches with no token. The
+login's Secret holds accessToken, refreshToken and expiresAt, as gr8 --login's does.")
+
+(defun gr8run-login (name)
+  "The plist of login NAME, or NIL for one gr8s doesn't know."
+  (cdr (assoc name +gr8run-logins+ :test #'equal)))
+
+(defun gr8run-login-hosts (name)
+  "Every host login NAME's run reaches: where its token goes, its token endpoint, and
+its other hosts."
+  (let ((login (gr8run-login name)))
+    (append (getf login :inject-hosts) (getf login :refresh-hosts) (getf login :allow))))
 
 (defparameter +gr8run-host-pattern+ "^(\\*\\.)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$")
 
@@ -63,8 +84,26 @@
          (append +gr8run-token-fields+ '("namespaces" "knownHostsSecretRef" "user" "ports")))
         ((equal kind "sshKey") (append +gr8run-token-fields+ '("namespaces" "keySecretRef")))))
 
+(defun validate-gr8run-login (credential where)
+  "A stored login: a login gr8s knows and the Secret holding it, nothing else, since
+where its token goes and how it refreshes are the login's (multigr8-1uy.15)."
+  (let ((login (gethash "login" credential)))
+    (unless (and (stringp login) (gr8run-login login))
+      (%gr8run-invalid "~A.login must be one of ~{~A~^, ~}" where (mapcar #'car +gr8run-logins+)))
+    (maphash (lambda (key value)
+               (declare (ignore value))
+               (unless (member key '("login" "secretRef") :test #'equal)
+                 (%gr8run-invalid "~A.~A is not for a login, whose hosts and refresh are its own" where key)))
+             credential)
+    (let ((ref (gethash "secretRef" credential)))
+      (unless (and (hash-table-p ref) (dns-subdomain-p (gethash "name" ref))
+                   (= 1 (hash-table-count ref)))
+        (%gr8run-invalid "~A.secretRef must name the login's Secret in the namespace: {name}" where)))))
+
 (defun validate-gr8run-credential (credential where)
   (unless (hash-table-p credential) (%gr8run-invalid "~A must be an object" where))
+  (when (nth-value 1 (gethash "login" credential))
+    (return-from validate-gr8run-credential (validate-gr8run-login credential where)))
   (maphash (lambda (key value)
              (declare (ignore value))
              (cond ((member key '("from" "keyFrom" "knownHostsFrom") :test #'equal)
