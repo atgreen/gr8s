@@ -24,7 +24,7 @@
 (defparameter +gr8run-credential-kinds+ '("clientCertificate" "sshKey" "signingKey"))
 
 (defparameter +gr8run-logins+
-  '(("claude" :inject-hosts ("api.anthropic.com")
+  '(("claude" :inject-hosts ("api.anthropic.com" "mcp-proxy.anthropic.com")
               :refresh-hosts ("platform.claude.com") :refresh-path "/v1/oauth/token"
               :allow ("downloads.claude.ai"))
     ("codex" :inject-hosts ("chatgpt.com")
@@ -32,7 +32,9 @@
   "The OAuth logins a Gr8Run credential may name (multigr8-1uy.15), as gr8's presetLogins
 has them (internal/client/logins.go): the hosts its access token goes to, as
 authorization: Bearer, its token endpoint, and hosts it reaches with no token. The
-login's Secret holds accessToken, refreshToken and expiresAt, as gr8 --login's does.")
+login's Secret holds accessToken, refreshToken and expiresAt, as gr8 --login's does.
+Claude Code sends its login to mcp-proxy.anthropic.com too, for claude.ai's MCP
+connectors (podster-eaiw).")
 
 (defun gr8run-login (name)
   "The plist of login NAME, or NIL for one gr8s doesn't know."

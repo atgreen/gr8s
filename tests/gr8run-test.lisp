@@ -402,7 +402,7 @@
         (is (equal (com.inuoe.jzon:stringify
                     (com.inuoe.jzon:parse
                      "{\"name\":\"credential-0\",
-                       \"match\":[{\"domains\":[\"api.anthropic.com\"],\"schemes\":[\"https\"]}],
+                       \"match\":[{\"domains\":[\"api.anthropic.com\",\"mcp-proxy.anthropic.com\"],\"schemes\":[\"https\"]}],
                        \"actions\":{\"tokenTransformation\":{\"type\":\"ApiKey\",\"failStrategy\":\"Block\",
                          \"credentialRef\":{\"secret\":{\"name\":\"login-claude\",\"key\":\"accessToken\"}},
                          \"apiKey\":{\"targetHeaders\":{\"names\":[\"authorization\"]},
@@ -412,7 +412,7 @@
       (let* ((policy (gr8s.resources::get-core-resource store "clusternetworkpolicies" nil "gr8run.agents.s-x"))
              (hosts (coerce (gethash "domainNames" (aref (gethash "to" (aref (gethash "egress" (gethash "spec" policy)) 0)) 0))
                             'list)))
-        (dolist (host '("api.anthropic.com" "platform.claude.com" "downloads.claude.ai"))
+        (dolist (host '("api.anthropic.com" "mcp-proxy.anthropic.com" "platform.claude.com" "downloads.claude.ai"))
           (is (member host hosts :test #'equal) "the run reaches ~A" host)))
       ;; The status says which login, and never a token.
       (let* ((gr8run (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-x"))
