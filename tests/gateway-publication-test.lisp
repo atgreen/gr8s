@@ -264,3 +264,41 @@
              (is (= 2 (gr8s.apiserver::gateway-listener-attached-routes store gateway listener kinds)))
              (is (= 1 (gr8s.apiserver::gateway-listener-attached-routes store gateway listener kinds))))
         (setf (symbol-function 'gr8s.apiserver::gateway-listener-allows-namespace-p) allows)))))
+
+(test a-reply-to-a-node-never-waits-on-its-session-holding-the-server-lock
+  "podster-vmt6: a credential-token reply took the server lock, then the session's
+send lock; publication takes the session lock, then the server's. Overlapping, each
+waited on the other for good. A reply now finds the session under the server lock and
+sends without it."
+  (let* ((server (gr8s.apiserver::%make-node-grpc-server))
+         (session (gr8s.apiserver::make-node-agent-session nil))
+         (held (bt:make-semaphore)) (release (bt:make-semaphore)))
+    (setf (gethash "n1" (gr8s.apiserver::node-grpc-server-sessions server)) session)
+    ;; Publication's half: hold the session's lock until told.
+    (let ((publisher (bt:make-thread
+                      (lambda ()
+                        (bt:with-lock-held ((gr8s.apiserver::node-agent-session-lock session))
+                          (bt:signal-semaphore held)
+                          (bt:wait-on-semaphore release :timeout 10)))))
+          (replier nil))
+      (bt:wait-on-semaphore held :timeout 5)
+      ;; The node asks for a credential token: its reply goes back on the session.
+      (setf replier (bt:make-thread
+                     (lambda ()
+                       (ignore-errors
+                        (gr8s.apiserver::handle-node-agent-envelope
+                         server "n1"
+                         (ag-proto:deserialize-from-bytes
+                          'gr8s.node.v1::agent-envelope
+                          (ag-proto:serialize-to-bytes
+                           (gr8s.protocol::make-agent-envelope
+                            :credential-token-request
+                            (make-instance 'gr8s.node.v1::credential-token-request :request-id "r1")))))))))
+      (sleep 0.3)
+      ;; The reply now waits for the session; the server lock must still be free.
+      (let ((free (bt:acquire-lock (gr8s.apiserver::node-grpc-server-lock server) nil)))
+        (when free (bt:release-lock (gr8s.apiserver::node-grpc-server-lock server)))
+        (bt:signal-semaphore release)
+        (bt:join-thread publisher)
+        (bt:join-thread replier)
+        (is (eq t free) "the server lock was held while waiting on the session")))))
