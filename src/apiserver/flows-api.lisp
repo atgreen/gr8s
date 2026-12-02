@@ -7,7 +7,8 @@
 ;;;; object per line: every node's recent events, and with ?watch=true new ones
 ;;;; until the client goes. RBAC authorizes it like any list or watch of the
 ;;;; gr8s.io "flows" resource; a namespaced reader sees the flows either side of
-;;;; which is in its namespace.
+;;;; which is in its namespace. A watch with ?replayMarkers=true also gets
+;;;; {"node": NAME, "replayDone": true} once each node's recent events are out.
 
 (in-package #:gr8s.apiserver)
 
@@ -22,6 +23,7 @@
   (declare (ignore store))
   (let ((runtime (reconciler-runtime reconciler))
         (follow (true-parameter-p (hunchentoot:get-parameter "watch")))
+        (markers (true-parameter-p (hunchentoot:get-parameter "replayMarkers")))
         (fd (request-client-fd))
         (gone nil))
     (unless (typep runtime 'control-plane-runtime)
@@ -44,13 +46,13 @@
            (gr8s.controllers::observe-cluster-flows
             runtime
             (lambda (flow)
-              (when (and (not gone) (flow-in-namespace-p flow namespace))
+              (when (and (not gone) (or (gethash "replayDone" flow) (flow-in-namespace-p flow namespace)))
                 (handler-case
                     (progn (write-sequence (gr8s.resources:stringify-to-utf-8-bytes flow) out)
                            (write-byte 10 out)
                            (force-output out))
                   (error () (setf gone t)))))
-            :follow follow :stop-p (lambda () gone))
+            :follow follow :replay-markers markers :stop-p (lambda () gone))
         (setf gone t)
         (when watcher (ignore-errors (bt:join-thread watcher))))
       nil)))

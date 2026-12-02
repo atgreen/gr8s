@@ -272,11 +272,16 @@ can't create the ring still runs; it just has no flow events."
       (close-batch))
     (nreverse batches)))
 
-(defun send-flow-records (collector follow send finished-p)
+(defparameter +flow-replay-done-line+
+  (trivial-utf-8:string-to-utf-8-bytes (format nil "{\"replayDone\":true}~%"))
+  "The line a followed flow stream sends once the recent events are out (podster-83u4).")
+
+(defun send-flow-records (collector follow send finished-p &key replay-marker)
   "Call SEND with the recent events' lines, then with FOLLOW the new ones, until
-FINISHED-P is true or the collector stops. Each call carries one or more whole lines.
-SEND returns NIL to stop early."
-  (let ((next 0))
+FINISHED-P is true or the collector stops; with REPLAY-MARKER, +FLOW-REPLAY-DONE-LINE+
+between the two. Each call carries one or more whole lines. SEND returns NIL to stop
+early."
+  (let ((next 0) (replayed nil))
     (loop
       (multiple-value-bind (lines count) (flow-records-since collector next)
         (setf next count)
@@ -284,6 +289,9 @@ SEND returns NIL to stop early."
           (unless (funcall send batch)
             (return-from send-flow-records))))
       (unless follow (return))
+      (unless (or (not replay-marker) (shiftf replayed t))
+        (unless (funcall send +flow-replay-done-line+)
+          (return-from send-flow-records)))
       (bt:with-lock-held ((flow-collector-lock collector))
         (loop while (and (= next (flow-collector-count collector))
                          (not (funcall finished-p))
@@ -304,7 +312,9 @@ SEND returns NIL to stop early."
            (when (wait-for-node-exec-output-window operation (length lines))
              (emit-node-exec-stream operation gr8s.node.v1::+streamchannel-stream_channel_stdout+ lines)
              t))
-         (lambda () (node-exec-operation-finished-p operation)))
+         (lambda () (node-exec-operation-finished-p operation))
+         ;; The control plane passes it on only to a reader that asks.
+         :replay-marker t)
         (finish-node-exec-operation operation))
     (error (condition)
       (finish-node-exec-operation operation :error (princ-to-string condition)))))
