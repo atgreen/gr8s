@@ -29,6 +29,11 @@ the Kubernetes API version with a gr8s release suffix (see
   framing, couldn't parse it, and passed it to the sandbox whole. It now reads the
   body without the framing, and a successful refresh it can't read is refused with
   502 rather than passed on.
+- A witness or learner can no longer replace the store with a snapshot of its own
+  (podster-ffya). Snapshot chunks skipped the checks AppendEntries gets: a
+  configured witness could send a consistent snapshot with a fresh term, and its
+  receiver installed it and followed it as leader. A snapshot from a member not
+  given the seal key is now refused at its first chunk.
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
   HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
   `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by
