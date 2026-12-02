@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.23] — 2026-12-02
+
 ### Changed
 
 - CI runs the gr8s-kms Go tests (`make test-kms`) on every push and pull request
@@ -27,7 +29,6 @@ the Kubernetes API version with a gr8s release suffix (see
   of those stayed, and every later start, of any release, refused it with "Pod
   publication exceeds durable revision clock; recover Raft state". The member now
   drops that publication, which is only a cache, and says so in its log.
-
 - A node can no longer have a Pod certificate made for a workload it doesn't run
   (podster-gcb6). The control plane took a node's certificate claim at its word, so
   a compromised node could have a request made, and with the built-in signer
@@ -2001,7 +2002,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.22...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.23...HEAD
+[v1.37.2-gr8s.23]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.22...v1.37.2-gr8s.23
 [v1.37.2-gr8s.22]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.21...v1.37.2-gr8s.22
 [v1.37.2-gr8s.21]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.20...v1.37.2-gr8s.21
 [v1.37.2-gr8s.20]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.19...v1.37.2-gr8s.20
