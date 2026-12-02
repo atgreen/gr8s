@@ -1159,12 +1159,22 @@
              (gr8s.raft::raft-storage-save-hard-state storage 1 "one")
              (cl-raft::raft-propose node '(:raft-config :members (("one" . :voter) ("two" . :voter))
                                                   :addresses (("one" "127.0.0.1" 7101) ("two" "127.0.0.1" 7102))))
-             (is (= 1 (cl-raft::raft-node-commit-index node)))
-             (cl-raft::raft-propose node '(:raft-config :members (("one" . :voter))))
+             ;; "two" counts toward the quorum that admits it (cl-raft#6), so the
+             ;; add commits once "two" has stored it.
+             (is (= 0 (cl-raft::raft-node-commit-index node)))
+             (cl-raft:raft-handle-message node '(:type :append-entries-reply :term 1 :from "two"
+                                                 :success t :match-index 1))
+             (is (= 1 (cl-raft::raft-node-commit-index node) (cl-raft::raft-node-last-applied node)))
+             ;; The removal is stored, as a member holds an entry that never committed.
+             ;; (A leader proposing it would commit it alone: "one" is its quorum.)
+             (cl-raft::raft-log-append node (cl-raft::make-raft-entry
+                                             :term 1 :command '(:raft-config :members (("one" . :voter)))))
              (is (= 1 (cl-raft::raft-node-commit-index node)))
              (cl-raft::close-file-raft-storage storage)
              (cl-raft::recover-raft-node recovered path)
-             (is (= 2 (cl-raft::raft-majority recovered)))
+             ;; Quorums count the newest membership in the log, so the stored removal
+             ;; already decides them; the committed membership decides everything else.
+             (is (= 1 (cl-raft::raft-majority recovered)))
              (is (= 1 (cl-raft::raft-node-commit-index recovered) (cl-raft::raft-node-last-applied recovered)))
              (is (= 2 (cl-raft::raft-last-log-index recovered)))
              (is (eq :voter (gethash "two" (cl-raft::raft-node-roles recovered))))
