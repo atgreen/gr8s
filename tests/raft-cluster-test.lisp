@@ -205,3 +205,23 @@
       (is (= (cl-raft::raft-node-current-term node)
              (cl-raft::raft-log-term node (cl-raft::raft-node-commit-index node))))
       (is (not (member "b" (cl-raft::raft-node-peers node) :test #'equal))))))
+
+(test a-member-without-the-seal-key-is-held-to-a-witnesss-limits
+  "podster-cwf5: a witness certificate may join only as a witness, never as a learner,
+which is sent snapshots in full; a learner sending entries is checked as a witness's are;
+and a snapshot for a member not given the seal key is cut as a witness's, whatever its role."
+  (is (gr8s.raft.transport::raft-join-role-permitted-p :witness :witness))
+  (is (not (gr8s.raft.transport::raft-join-role-permitted-p :learner :witness)))
+  (is (not (gr8s.raft.transport::raft-join-role-permitted-p :voter :witness)))
+  (is (gr8s.raft.transport::raft-join-role-permitted-p :learner :voter))
+  (is (gr8s.raft.transport::raft-join-role-permitted-p :witness :voter))
+  (let ((node (cl-raft::make-raft-node :id "a")))
+    (cl-raft::raft-configure node '(("a" . :voter) ("w" . :witness) ("l" . :learner)))
+    (is (gr8s.raft.transport::raft-sender-checked-as-witness-p node "w"))
+    (is (gr8s.raft.transport::raft-sender-checked-as-witness-p node "l"))
+    (is (not (gr8s.raft.transport::raft-sender-checked-as-witness-p node "a")))
+    (is (not (gr8s.raft.transport::raft-sender-checked-as-witness-p node "unknown"))))
+  (is (eq :witness (gr8s.raft.transport::raft-peer-link-snapshot-role
+                    (gr8s.raft.transport::make-raft-peer-link :id "l" :role :learner :sealed t))))
+  (is (eq :learner (gr8s.raft.transport::raft-peer-link-snapshot-role
+                    (gr8s.raft.transport::make-raft-peer-link :id "l" :role :learner :sealed nil)))))

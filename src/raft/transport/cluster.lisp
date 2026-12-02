@@ -197,9 +197,14 @@
   (setf (raft-member-join-handler member)
         (lambda (request context) (raft-member-handle-join member request context :pki pki))))
 
-(defparameter +raft-join-role-order+ '(:learner :witness :voter)
+(defparameter +raft-join-role-order+ '(:witness :learner :voter)
   "Raft roles from the least trusted to the most. A joiner may take its enrolled role or
-one before it here (podster-g4nm.2).")
+one before it here (podster-g4nm.2). A learner comes after a witness: it is sent the
+store in full, unsealed, so a witness may not join as one (podster-cwf5).")
+
+(defun raft-join-role-permitted-p (role ceiling)
+  "True when a joiner whose most trusted role is CEILING may join as ROLE."
+  (<= (position role +raft-join-role-order+) (position ceiling +raft-join-role-order+)))
 
 (defun raft-configured-member-role (node id)
   "The role the current configuration gives member ID, a learner on its way to voter
@@ -266,8 +271,7 @@ enrolled as a voter. Caller holds the member lock."
                            :leader-host (if addr (first addr) "")
                            :leader-port (if addr (second addr) 0)))
           (multiple-value-bind (index accepted)
-              (if (<= (position role +raft-join-role-order+)
-                      (position (raft-join-role-ceiling node id enrolled) +raft-join-role-order+))
+              (if (raft-join-role-permitted-p role (raft-join-role-ceiling node id enrolled))
                   (raft-cluster-admit-member node id host port role (and (plusp (length api-url)) api-url))
                   (values nil :role-not-enrolled))
             (declare (ignore index))

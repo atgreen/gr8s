@@ -311,7 +311,7 @@ receiver installing the snapshot, and one before it is the transfer itself."
                                       (setf last-failure-report (get-internal-real-time))
                                       (format t "~A~%" report)
                                       (finish-output))))))
-                           (raft-link-send-snapshot member stub message :recipient-role (raft-peer-link-role link))))
+                           (raft-link-send-snapshot member stub message :recipient-role (raft-peer-link-snapshot-role link))))
                          (raft-link-deliver-message
                           stub (if (raft-peer-link-sealed link)
                                    (raft-seal-message (raft-member-seal-key member) message)
@@ -452,13 +452,22 @@ return can still reject a vote/log match; receipt is not quorum or apply health.
         (setf (raft-peer-link-last-receive-ticks link) (get-internal-real-time)
               (raft-peer-link-last-receive-term link) term)))))
 
+(defun raft-sender-checked-as-witness-p (node id)
+  "True when what member ID sends is checked as a witness's is: a witness, or a learner,
+which never leads, so entries it sends can only be its own (podster-cwf5)."
+  (member (gethash id (raft-node-roles node)) '(:witness :learner)))
+
+(defun raft-peer-link-snapshot-role (link)
+  "The role a snapshot for LINK's member is cut for: a witness's, with no application
+state, for any member not given the seal key, whatever role it joined as (podster-cwf5)."
+  (if (raft-peer-link-sealed link) :witness (raft-peer-link-role link)))
+
 (defun raft-member-dispatch-message-unlocked (member message)
   ;; A sealed entry is opened before it can reach this member's log, and one a
   ;; witness sends is checked; a refusal sends no reply, like any lost message.
   (setf message (raft-open-message
                  (raft-member-seal-key member) message
-                 (eq :witness (gethash (getf message :from)
-                                       (raft-node-roles (raft-member-node member))))))
+                 (raft-sender-checked-as-witness-p (raft-member-node member) (getf message :from))))
   (multiple-value-prog1
       (case (getf message :type)
         (:snapshot-chunk (raft-member-receive-snapshot-chunk member message))
