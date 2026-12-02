@@ -227,7 +227,7 @@
     (gr8s.resources::create-core-resource store "configmaps"
                                (core-fixture "ConfigMap" "settings" "data" (gr8s.resources::core-object "value" "lower")) "default")
     (let ((item "/api/v1/namespaces/default/configmaps/settings"))
-      (check-core-status 409 item :method :patch :content-type "application/json-patch+json"
+      (check-core-status 422 item :method :patch :content-type "application/json-patch+json"
                          :object (vector (gr8s.resources::core-object "op" "replace" "path" "/data/value" "value" "changed")
                                          (gr8s.resources::core-object "op" "test" "path" "/data/value" "value" "CHANGED")))
       (is (string= "lower" (gethash "value" (gethash "data" (check-core-status 200 item)))))

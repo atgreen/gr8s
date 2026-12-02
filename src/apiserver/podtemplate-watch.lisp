@@ -84,9 +84,12 @@ PAGE-READER and EVENT-READER replace the durable journal for separately stored r
          (fields (or (hunchentoot:parameter "fieldSelector") ""))
          (match (hunchentoot:parameter "resourceVersionMatch"))
          (timeout-text (hunchentoot:parameter "timeoutSeconds"))
-         (timeout (if timeout-text (ignore-errors (parse-integer timeout-text :junk-allowed nil)) 300))
+         ;; As upstream: no timeoutSeconds, or 0, means its minRequestTimeout of 1800s stretched
+         ;; by a random factor up to twice, spreading reconnections; any other is honoured.
+         (timeout (let ((asked (if timeout-text (ignore-errors (parse-integer timeout-text :junk-allowed nil)) 0)))
+                    (if (eql asked 0) (+ 1800 (random 1800)) asked)))
          (revision nil) (first-events nil) (expired nil))
-    (unless (and timeout (<= 1 timeout 3600)) (core-resource-error 400 "BadRequest" "timeoutSeconds must be 1..3600"))
+    (unless (and timeout (plusp timeout)) (core-resource-error 400 "BadRequest" "timeoutSeconds must be a non-negative integer"))
     (unless (or (equal rv-text "") (and (plusp (length rv-text)) (every #'digit-char-p rv-text)))
       (core-resource-error 400 "BadRequest" "Invalid resourceVersion"))
     (unless (member match '(nil "" "NotOlderThan") :test #'equal) (core-resource-error 400 "BadRequest" "Unsupported watch resourceVersionMatch"))

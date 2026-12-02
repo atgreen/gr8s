@@ -192,20 +192,53 @@ the rest of the history instead of deleting one a client is about to use."
             (remove-duplicates (cons (daemonset-revision-label current) (mapcar #'daemonset-revision-label matching))
                                :test #'equal))))
 
+(defparameter +daemon-pod-tolerations+
+  '(("node.kubernetes.io/not-ready" . "NoExecute") ("node.kubernetes.io/unreachable" . "NoExecute")
+    ("node.kubernetes.io/disk-pressure" . "NoSchedule") ("node.kubernetes.io/memory-pressure" . "NoSchedule")
+    ("node.kubernetes.io/pid-pressure" . "NoSchedule") ("node.kubernetes.io/unschedulable" . "NoSchedule"))
+  "The tolerations upstream's DaemonSet controller gives every daemon Pod: it stays on a node
+that is down or under pressure, and goes on a cordoned one.")
+
+(defun daemon-pod-spec (spec)
+  "Return a copy of Pod SPEC with the daemon tolerations added, each replacing one of the same
+key, operator and effect, as upstream's AddOrUpdateDaemonPodTolerations does. A host-network
+Pod also tolerates node.kubernetes.io/network-unavailable."
+  (let* ((spec (copy-core-object spec))
+         (wanted (append +daemon-pod-tolerations+
+                         (when (eq t (gethash "hostNetwork" spec))
+                           '(("node.kubernetes.io/network-unavailable" . "NoSchedule")))))
+         (tolerations (coerce (gr8s.resources::spec-tolerations spec) 'list)))
+    (loop for (key . effect) in wanted
+          for toleration = (core-object "key" key "operator" "Exists" "effect" effect)
+          do (setf tolerations
+                   (append (remove-if (lambda (existing)
+                                        (and (equal (gethash "key" existing "") key)
+                                             (equal (gethash "operator" existing "Equal") "Exists")
+                                             (equal (gethash "effect" existing "") effect)))
+                                      tolerations)
+                           (list toleration))))
+    (setf (gethash "tolerations" spec) (coerce tolerations 'vector))
+    spec))
+
 (defun daemonset-node-eligible-p (daemonset node)
-  "Return whether DAEMONSET's template selects NODE, whose taints it must tolerate.
-A daemon Pod ignores a node being cordoned, but needs an agent to run on, and a browser
-node only takes one that brings no Secrets, host paths or privileges: a node-exporter
-tolerating every taint would otherwise be made for each browser and refused each time."
-  (let* ((pod-spec (gethash "spec" (gethash "template" (gethash "spec" daemonset))))
+  "Return whether DAEMONSET should run a Pod on NODE, and as a second value whether a Pod
+already there should keep running, as upstream's NodeShouldRunDaemonPod decides: the template
+must select NODE and, with the daemon tolerations, tolerate its taints to start a Pod, but only
+its NoExecute taints to keep one. A daemon Pod ignores a node being cordoned, but needs an agent
+to run on, and a browser node only takes one that brings no Secrets, host paths or privileges:
+a node-exporter tolerating every taint would otherwise be made for each browser and refused each time."
+  (let* ((pod-spec (daemon-pod-spec (gethash "spec" (gethash "template" (gethash "spec" daemonset)))))
          (template-pod (make-pod :object (core-object "spec" pod-spec))))
-    (and (not (node-record-api-only node))
-         (spec-tolerates-node-scheduling-p pod-spec node)
-         (or (not (gr8s.resources::browser-node-p node))
-             (gr8s.resources::spec-suits-browser-node-p pod-spec))
-         (node-selector-matches-p (gethash "nodeSelector" pod-spec) node)
-         (pod-node-affinity-matches-p template-pod node)
-         (member (gethash "nodeName" pod-spec) (list nil "" 'null (node-record-name node)) :test #'equal))))
+    (if (and (not (node-record-api-only node))
+             (or (not (gr8s.resources::browser-node-p node))
+                 (gr8s.resources::spec-suits-browser-node-p pod-spec))
+             (node-selector-matches-p (gethash "nodeSelector" pod-spec) node)
+             (pod-node-affinity-matches-p template-pod node)
+             (member (gethash "nodeName" pod-spec) (list nil "" 'null (node-record-name node)) :test #'equal))
+        (if (spec-tolerates-node-scheduling-p pod-spec node)
+            (values t t)
+            (values nil (gr8s.resources::spec-tolerates-node-execution-p pod-spec node)))
+        (values nil nil))))
 
 (defun daemonset-pod-terminal-p (status)
   "Return whether a daemon Pod's observed STATUS has reached a terminal phase."
@@ -257,14 +290,16 @@ while the new one is coming up, and gives up the old one once it is unready or r
             (cons (car old) excess)
             excess))))
 
-(defun manage-daemon-pods (reconciler daemonset current observations eligible hashes)
-  "Keep the Pods each eligible node should run, replacing terminal ones and removing every other Pod."
-  (let ((store (reconciler-store reconciler)) (eligible-names (mapcar #'node-record-name eligible)))
+(defun manage-daemon-pods (reconciler daemonset current observations eligible hashes &optional (kept eligible))
+  "Keep the Pods each eligible node should run, replacing terminal ones and removing every other Pod.
+A node in KEPT but not ELIGIBLE keeps the Pod it has but gets no new one."
+  (let ((store (reconciler-store reconciler)) (eligible-names (mapcar #'node-record-name eligible))
+        (kept-names (mapcar #'node-record-name kept)))
     (dolist (pair observations)
       (let ((name (pod-node-name (car pair))))
-        (when (and name (not (member name eligible-names :test #'equal)) (not (deletion-requested-p (car pair))))
+        (when (and name (not (member name kept-names :test #'equal)) (not (deletion-requested-p (car pair))))
           (delete-daemon-pod reconciler (car pair) daemonset))))
-    (dolist (name eligible-names)
+    (dolist (name kept-names)
       (let* ((pods (daemonset-pods-on-node observations name))
              (running (remove-if (lambda (pair) (or (deletion-requested-p (car pair)) (daemonset-pod-terminal-p (cdr pair)))) pods)))
         (dolist (pair pods)
@@ -272,8 +307,8 @@ while the new one is coming up, and gives up the old one once it is unready or r
             (delete-daemon-pod reconciler (car pair) daemonset)))
         (dolist (pod (daemon-excess-pods daemonset running hashes))
           (delete-daemon-pod reconciler pod daemonset))
-        (when (null pods)
-          (create-replica-set-pod store daemonset :node-name name
+        (when (and (null pods) (member name eligible-names :test #'equal))
+          (create-replica-set-pod store daemonset :node-name name :daemon t
                                   :labels (list (cons +controller-revision-hash-label+
                                                       (daemonset-revision-label current)))))))))
 
@@ -302,7 +337,7 @@ A new Pod's arrival is what frees its node's old Pod, which DAEMON-EXCESS-PODS t
                           (let ((candidates (nreverse candidates))
                                 (room (max 0 (- (daemon-surge-count daemonset (length eligible)) surging))))
                             (subseq candidates 0 (min room (length candidates))))))
-      (create-replica-set-pod store daemonset :node-name name
+      (create-replica-set-pod store daemonset :node-name name :daemon t
                               :labels (list (cons +controller-revision-hash-label+
                                                   (daemonset-revision-label current)))))))
 
@@ -375,11 +410,16 @@ A new Pod's arrival is what frees its node's old Pod, which DAEMON-EXCESS-PODS t
 (defun reconcile-daemonset (reconciler daemonset)
   "Converge DAEMONSET: record its revision, place Pods on nodes, roll them and report status."
   (let* ((store (reconciler-store reconciler)) (nodes (list-nodes store))
-         (eligible (remove-if-not (lambda (node) (daemonset-node-eligible-p daemonset node)) nodes))
+         (eligible nil) (kept nil)
          (rolling (equal "RollingUpdate" (gethash "type" (gethash "updateStrategy" (gethash "spec" daemonset))))))
+    (dolist (node nodes)
+      (multiple-value-bind (run keep) (daemonset-node-eligible-p daemonset node)
+        (when run (push node eligible))
+        (when keep (push node kept))))
+    (setf eligible (nreverse eligible) kept (nreverse kept))
     (multiple-value-bind (current old hashes) (daemonset-construct-history store daemonset)
       (let ((observations (daemonset-observations reconciler daemonset :claim t)))
-        (manage-daemon-pods reconciler daemonset current observations eligible hashes)
+        (manage-daemon-pods reconciler daemonset current observations eligible hashes kept)
         (when rolling
           (if (plusp (daemon-surge-count daemonset (length eligible)))
               (surge-daemon-pods reconciler daemonset current observations eligible hashes)

@@ -223,10 +223,12 @@ Call without STORE's lock. A failure is logged rather than failing the controlle
                                (format nil "Deleted pod: ~A" (pod-name pod)))
                            :key (format nil "Deleted pod: ~A" (pod-uid pod))))
 
-(defun create-replica-set-pod (store owner &key node-name labels)
+(defun create-replica-set-pod (store owner &key node-name labels daemon)
   "Admit a real Pod and commit it only if its owner's UID and generation remain current.
-NODE-NAME pins a daemon Pod to its node; LABELS is an alist added to the template's labels."
+NODE-NAME pins a daemon Pod to its node; LABELS is an alist added to the template's labels.
+DAEMON gives the Pod the tolerations upstream's DaemonSet controller adds to its Pods."
   (let ((object (workload-template-pod-object owner)))
+    (when daemon (setf (gethash "spec" object) (daemon-pod-spec (gethash "spec" object))))
     (when node-name (setf (gethash "nodeName" (gethash "spec" object)) node-name))
     (when labels
       (let ((metadata (workload-metadata object)))
@@ -247,6 +249,50 @@ NODE-NAME pins a daemon Pod to its node; LABELS is an alist added to the templat
         for status = (workload-pod-status reconciler pod)
         when (workload-active-pod-p pod status) collect (cons pod status)))
 
+(defun pod-deletion-cost (pod)
+  "Return POD's controller.kubernetes.io/pod-deletion-cost annotation as an integer, 0 when unset or invalid."
+  (let* ((annotations (gethash "annotations" (workload-metadata (pod-to-object pod))))
+         (text (and (hash-table-p annotations) (gethash "controller.kubernetes.io/pod-deletion-cost" annotations)))
+         (cost (and (stringp text) (plusp (length text)) (every (lambda (c) (or (digit-char-p c) (char= c #\-))) text)
+                    (ignore-errors (parse-integer text)))))
+    (if (and cost (<= (- (expt 2 31)) cost (1- (expt 2 31)))) cost 0)))
+
+(defun replica-set-deletion-order (active)
+  "Order ACTIVE, (pod . status) pairs, with the Pods to delete first, as upstream's
+ActivePodsWithRanks does: unassigned before assigned; Pending, then Unknown, then Running;
+not ready before ready; a lower pod-deletion-cost first; a Pod sharing its node with more of
+its siblings first; then the one ready the shortest time, the one restarted most, and the
+newest. Sorting by name alone deleted a random Pod, even the only one on its node."
+  (let ((per-node (make-hash-table :test #'equal)))
+    (dolist (pair active)
+      (let ((node (pod-node-name (car pair))))
+        (when (and node (plusp (length node))) (incf (gethash node per-node 0)))))
+    (labels ((assigned (pair) (let ((node (pod-node-name (car pair)))) (and node (plusp (length node)))))
+             (phase-rank (pair) (let ((phase (gethash "phase" (cdr pair) "Pending")))
+                                  (cond ((equal phase "Pending") 0) ((equal phase "Unknown") 1) (t 2))))
+             (ready (pair) (and (pod-status-ready-p (cdr pair)) t))
+             (ready-since (pair) (let ((condition (find "Ready" (gethash "conditions" (cdr pair) #())
+                                                        :test #'equal :key (lambda (c) (gethash "type" c)))))
+                                   (or (and condition (gethash "lastTransitionTime" condition)) "")))
+             (restarts (pair) (reduce #'max (map 'list (lambda (c) (or (gethash "restartCount" c) 0))
+                                                 (gethash "containerStatuses" (cdr pair) #()))
+                                      :initial-value 0))
+             (created (pair) (or (gethash "creationTimestamp" (workload-metadata (pod-to-object (car pair)))) ""))
+             (siblings (pair) (if (assigned pair) (gethash (pod-node-name (car pair)) per-node 0) 0))
+             (first-p (a b)
+               (macrolet ((by (key test) `(let ((x (,key a)) (y (,key b))) (unless (equal x y) (return-from first-p (,test x y))))))
+                 (by assigned (lambda (x y) (declare (ignore y)) (not x)))
+                 (by phase-rank <)
+                 (by ready (lambda (x y) (declare (ignore y)) (not x)))
+                 (let ((x (pod-deletion-cost (car a))) (y (pod-deletion-cost (car b))))
+                   (unless (= x y) (return-from first-p (< x y))))
+                 (by siblings >)
+                 (when (and (ready a) (ready b)) (by ready-since string>))
+                 (by restarts >)
+                 (by created string>)
+                 (string> (pod-name (car a)) (pod-name (car b))))))
+      (stable-sort (copy-list active) #'first-p))))
+
 (defun reconcile-replica-set (reconciler owner)
   "Scale actual children, preserving healthy siblings and reporting observed counts."
   (let* ((store (reconciler-store reconciler)) (spec (gethash "spec" owner))
@@ -257,11 +303,7 @@ NODE-NAME pins a daemon Pod to its node; LABELS is an alist added to the templat
           (cond ((plusp delta) (loop repeat delta do (unless (create-replica-set-pod store owner) (return))))
                 ((minusp delta)
                  (setf failure-reason "FailedDelete")
-                 (setf active (stable-sort active
-                                (lambda (a b)
-                                  (let ((ra (pod-status-ready-p (cdr a))) (rb (pod-status-ready-p (cdr b))))
-                                    (if (not (eql (not (null ra)) (not (null rb)))) (not ra)
-                                        (string> (pod-name (car a)) (pod-name (car b))))))))
+                 (setf active (replica-set-deletion-order active))
                  (loop for pair in active repeat (- delta)
                        for pod = (car pair)
                        do (when (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod)
@@ -335,6 +377,24 @@ defaults, which a template stored by an older gr8s lacks."
                      (push copy result))))))))
     (sort result #'< :key #'deployment-revision)))
 
+(defparameter +deployment-annotations-not-copied+
+  '("kubectl.kubernetes.io/last-applied-configuration" "deployment.kubernetes.io/revision"
+    "deployment.kubernetes.io/revision-history" "deployment.kubernetes.io/desired-replicas"
+    "deployment.kubernetes.io/max-replicas" "deprecated.deployment.rollback.to")
+  "The Deployment annotations upstream's controller doesn't copy to its ReplicaSets.")
+
+(defun deployment-copied-annotations (deployment)
+  "Return DEPLOYMENT's annotations its current ReplicaSet carries too, as (key . value), as
+upstream's copyDeploymentAnnotationsToReplicaSet copies them: kubernetes.io/change-cause among
+them, which kubectl rollout history shows for each revision."
+  (let ((annotations (gethash "annotations" (workload-metadata deployment))) (copied nil))
+    (when (hash-table-p annotations)
+      (maphash (lambda (key value)
+                 (unless (member key +deployment-annotations-not-copied+ :test #'equal)
+                   (push (cons key value) copied)))
+               annotations))
+    (sort copied #'string< :key #'car)))
+
 (defun deployment-ensure-current-set (store deployment sets)
   "Reuse a matching revision or create a real ReplicaSet for the current template."
   (let* ((template (deployment-template deployment))
@@ -357,7 +417,10 @@ defaults, which a template stored by an older gr8s lacks."
                       (core-object "apiVersion" "apps/v1" "kind" "ReplicaSet"
                                    "metadata" (core-object "name" name "labels" (copy-core-object labels)
                                                            "ownerReferences" (vector (workload-owner-reference deployment))
-                                                           "annotations" (core-object "deployment.kubernetes.io/revision" (write-to-string revision)))
+                                                           "annotations" (let ((annotations (core-object "deployment.kubernetes.io/revision" (write-to-string revision))))
+                                                                           (loop for (key . value) in (deployment-copied-annotations deployment)
+                                                                                 do (setf (gethash key annotations) value))
+                                                                           annotations))
                                    "spec" (core-object "replicas" 0 "selector" selector "template" template
                                                        "minReadySeconds" (gethash "minReadySeconds" spec)))
                       (gethash "namespace" dmeta) "deployment-controller")))
@@ -388,9 +451,24 @@ defaults, which a template stored by an older gr8s lacks."
       (when (< (deployment-revision current) (max 1 (1- revision)))
         (setf current (update-owned-workload store "replicasets" current
                         (lambda (object)
-                          (let ((annotations (gethash "annotations" (workload-metadata object) (core-object))))
+                          (let* ((annotations (gethash "annotations" (workload-metadata object) (core-object)))
+                                 (old (gethash "deployment.kubernetes.io/revision" annotations))
+                                 (history (gethash "deployment.kubernetes.io/revision-history" annotations)))
+                            ;; As upstream, a reused revision remembers the numbers it had.
+                            (when (and (stringp old) (plusp (length old)))
+                              (setf (gethash "deployment.kubernetes.io/revision-history" annotations)
+                                    (if (and (stringp history) (plusp (length history))) (format nil "~A,~A" history old) old)))
                             (setf (gethash "deployment.kubernetes.io/revision" annotations) (write-to-string revision)
                                   (gethash "annotations" (workload-metadata object)) annotations)) object))))
+      (let ((copied (deployment-copied-annotations deployment))
+            (annotations (gethash "annotations" (workload-metadata current) (core-object))))
+        (unless (every (lambda (entry) (equal (cdr entry) (gethash (car entry) annotations))) copied)
+          (setf current (update-owned-workload store "replicasets" current
+                          (lambda (object)
+                            (let ((annotations (gethash "annotations" (workload-metadata object) (core-object))))
+                              (loop for (key . value) in copied do (setf (gethash key annotations) value))
+                              (setf (gethash "annotations" (workload-metadata object)) annotations))
+                            object)))))
       (unless (equal (write-to-string (deployment-revision current))
                      (gethash "deployment.kubernetes.io/revision" (gethash "annotations" dmeta (core-object))))
         (update-owned-workload store "deployments" deployment
@@ -526,7 +604,14 @@ defaults, which a template stored by an older gr8s lacks."
                    (when (plusp remove) (deployment-scale-set store set (- count remove) desired (+ desired surge)))
                    (decf maximum-down remove)
                    (decf budget ready-removed)))))))
-        (deployment-publish-status reconciler deployment current unavailable paused)
+        ;; A paused Deployment makes no new ReplicaSet, so until one matches its template
+        ;; it has none up to date, as upstream reports, rather than its newest.
+        (deployment-publish-status reconciler deployment
+                                   (if paused
+                                       (find (deployment-template deployment) sets :test #'workload-equal-p
+                                                                                   :key #'deployment-template)
+                                       current)
+                                   unavailable paused)
         (deployment-clean-history reconciler deployment current)))
     (when (and paused (null current))
       (deployment-publish-status reconciler deployment nil 0 t))))

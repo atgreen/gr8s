@@ -7,6 +7,76 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Changed
+
+These close places where gr8s behaved differently from upstream Kubernetes without
+meaning to.
+
+- Nodes carry upstream's lifecycle taints: `node.kubernetes.io/unreachable` when the
+  agent's lease runs out, `not-ready` when its runtime is down (each NoSchedule and
+  NoExecute), `unschedulable` when cordoned, and one for each pressure condition.
+  Before this, a Pod on a node that had gone stayed there forever, phase Unknown, and
+  its ReplicaSet never replaced it. Now it is evicted once its toleration (300s by
+  default) runs out. As upstream does, evictions stop while no node is ready, or
+  while more than two nodes and 55% of them are down, so a lone node whose agent
+  restarts keeps its Pods. The taints show in the Node's `spec.taints`; a write that
+  hands them back doesn't store them.
+- A Pod that tolerates `node.kubernetes.io/unschedulable` may be scheduled to a
+  cordoned node, and a pressured node takes only Pods that tolerate its pressure.
+- DaemonSet Pods get upstream's tolerations (not-ready and unreachable NoExecute;
+  the pressure, unschedulable and, with hostNetwork, network-unavailable NoSchedule
+  taints). A node that gains a NoSchedule taint keeps its running daemon Pod; only an
+  untolerated NoExecute taint removes it. Tainting a node NoSchedule deleted its log
+  and network agents.
+- The scheduler scores nodes as upstream's default profile does: each score is
+  normalized to 0–100 and weighted, then they are summed. The weights are
+  TaintToleration 3; NodeAffinity, InterPodAffinity and PodTopologySpread 2; and the
+  resource scores 1. PreferNoSchedule taints now count against a node; they were
+  ignored. Comparing the scores in a fixed order let a weight-1 preference outweigh a
+  node's being nearly full.
+- ReplicaSet scale-down deletes the Pods upstream would, ranked by:
+  1. unassigned before assigned
+  2. Pending, then Unknown, then Running
+  3. not ready before ready
+  4. lower `controller.kubernetes.io/pod-deletion-cost`
+  5. most siblings on the same node
+  6. most recently ready, then most restarts, then newest
+
+  It deleted the Pod whose name sorted last.
+- A Deployment copies its annotations (`kubernetes.io/change-cause` among them) to its
+  current ReplicaSet, so `kubectl rollout history` shows CHANGE-CAUSE. A reused
+  revision keeps `deployment.kubernetes.io/revision-history`. Changing a Deployment's
+  annotations bumps its generation. A paused Deployment whose template no ReplicaSet
+  matches reports no up-to-date replicas.
+- An HPA without `spec.behavior` scales up by at most twice its replicas or 4, as
+  upstream does, not by the defaulted behavior's 4 Pods or 100%.
+- Node-pressure eviction considers only running Pods and never a critical one
+  (priority 2000000000 or above). It "evicted" a finished Pod on every pass, freeing
+  nothing.
+- `activeDeadlineSeconds` counts from `status.startTime`, not creation, and no longer
+  turns a Succeeded Pod into Failed.
+- A stopping container gets at least 2 seconds between SIGTERM and SIGKILL, even
+  after its preStop hook used up the grace period, as the kubelet's minimum grace.
+- A denied request's 403 is worded as upstream's: `pods "web" is forbidden: User "u"
+  cannot get resource "pods" in API group "" in the namespace "ns"`. It also carries
+  details.
+- A strategic merge patch merges lists by their merge keys for every built-in kind:
+  Jobs, CronJobs, webhook configurations, ServiceAccounts, RBAC and the rest. Those
+  kinds took a JSON merge, so `kubectl set image cronjob/...` dropped the
+  container's other fields. `$retainKeys`, `$deleteFromPrimitiveList` and
+  `$setElementOrder` for scalar lists are understood, so `kubectl apply` can switch
+  a Deployment to Recreate.
+- Creating an object in a Namespace that doesn't exist answers 404 `namespaces "x"
+  not found`, as NamespaceLifecycle does. A terminating namespace's refusal carries
+  the NamespaceTerminating cause.
+- Deleting an object that finalizers hold bumps its generation and sets
+  `deletionGracePeriodSeconds: 0`, as upstream's markAsDeleting does. Operators
+  watching generation changes never saw the deletion.
+- A failed JSON Patch `test` answers 422 Invalid, not 409 Conflict, so clients don't
+  retry it as a conflict.
+- A watch without `timeoutSeconds` lasts 30 to 60 minutes, as upstream's does, not 5.
+  Any positive `timeoutSeconds` is accepted; values over 3600 were refused.
+
 ### Fixed
 
 - A control plane growing from two voters to three no longer stalls if its leader

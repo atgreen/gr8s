@@ -1239,24 +1239,67 @@ node many times, and a score walks every Pod.")
                   (gr8s.resources::node-resource-score-unlocked store pod node)))
         (gr8s.resources::node-resource-score-unlocked store pod node))))
 
-(defun node-placement-better-p (store pod left right)
-  "Prefer a node POD's affinity favors, then its least crowded spread domains, then the
-one with the most CPU and memory left, evenly used, counting requests, then the
-fewest Pods, then a stable name. Counting Pods alone ranked a node of three idle
-Pods below one of two saturating it."
-  (let ((left-score (+ (pod-node-preference-score pod left) (pod-affinity-preference-score-unlocked store pod left)))
-        (right-score (+ (pod-node-preference-score pod right) (pod-affinity-preference-score-unlocked store pod right)))
-        (left-spread (pod-topology-spread-penalty-unlocked store pod left))
-        (right-spread (pod-topology-spread-penalty-unlocked store pod right))
-        (left-resources (node-resource-score store pod left))
-        (right-resources (node-resource-score store pod right))
-        (left-count (assigned-nonterminal-pod-count store (node-record-name left)))
-        (right-count (assigned-nonterminal-pod-count store (node-record-name right))))
-    (cond ((/= left-score right-score) (> left-score right-score))
-          ((/= left-spread right-spread) (< left-spread right-spread))
-          ((/= left-resources right-resources) (> left-resources right-resources))
-          ((/= left-count right-count) (< left-count right-count))
-          (t (string< (node-record-name left) (node-record-name right))))))
+(defun normalize-node-scores (raw &key reverse)
+  "Scale RAW, a list of non-negative integer scores, to 0..100 as upstream's
+DefaultNormalizeScore does: proportionally to the highest, or with REVERSE the highest
+scoring 0 and a node of none 100. All zero stays 0, or 100 with REVERSE."
+  (let ((top (reduce #'max raw :initial-value 0)))
+    (mapcar (lambda (score)
+              (let ((scaled (if (zerop top) 0 (floor (* 100 score) top))))
+                (if reverse (- 100 scaled) scaled)))
+            raw)))
+
+(defun normalize-affinity-scores (raw)
+  "Scale RAW, signed inter-Pod affinity sums, to 0..100 between the lowest and the highest,
+as upstream's InterPodAffinity NormalizeScore does."
+  (let ((low (reduce #'min raw)) (high (reduce #'max raw)))
+    (mapcar (lambda (score) (if (> high low) (floor (* 100 (- score low)) (- high low)) 0)) raw)))
+
+(defun normalize-spread-scores (raw)
+  "Scale RAW, topology spread penalties (lower is better), as upstream's PodTopologySpread
+NormalizeScore does: 100 * (max + min - score) / max, a node lacking a key scoring 0."
+  (let* ((counted (remove most-positive-double-float raw))
+         (low (if counted (reduce #'min counted) 0)) (high (if counted (reduce #'max counted) 0)))
+    (mapcar (lambda (score)
+              (cond ((eql score most-positive-double-float) 0)
+                    ((zerop high) 100)
+                    (t (floor (* 100 (- (+ high low) score)) high))))
+            raw)))
+
+(defun rank-fitting-nodes (store pod nodes)
+  "Return NODES, all of which fit POD, best first, scored as upstream's default profile does:
+each plugin's score normalized to 0..100 and weighted, TaintToleration (PreferNoSchedule
+taints) 3, NodeAffinity, InterPodAffinity and PodTopologySpread 2, and the resource scores
+(least allocated plus balanced allocation) 1, then summed. Ties go to the node of fewest Pods,
+then a stable name, where upstream picks one at random. Comparing the scores in a fixed order
+let a weight-1 affinity preference outweigh a node's being nearly full."
+  (when nodes
+    (let* ((spec (gethash "spec" (pod-to-object pod)))
+           (taints (normalize-node-scores
+                    (mapcar (lambda (node) (gr8s.resources::spec-intolerable-prefer-no-schedule-count spec node)) nodes)
+                    :reverse t))
+           (node-affinity (normalize-node-scores (mapcar (lambda (node) (pod-node-preference-score pod node)) nodes)))
+           (pod-affinity (normalize-affinity-scores
+                          (mapcar (lambda (node) (pod-affinity-preference-score-unlocked store pod node)) nodes)))
+           (spread (multiple-value-bind (constraints system)
+                       (gr8s.resources::pod-scoring-spread-constraints-unlocked store pod)
+                     (normalize-spread-scores
+                      (mapcar (lambda (node)
+                                (let ((penalty (pod-topology-spread-penalty-unlocked store pod node constraints system)))
+                                  (if (eql penalty most-positive-double-float) penalty (round penalty))))
+                              nodes))))
+           (scored (loop for node in nodes
+                         for taint in taints for na in node-affinity for pa in pod-affinity for ts in spread
+                         collect (list node
+                                       (+ (* 3 taint) (* 2 na) (* 2 pa) (* 2 ts) (node-resource-score store pod node))
+                                       (assigned-nonterminal-pod-count store (node-record-name node))))))
+      (mapcar #'first
+              (sort scored (lambda (left right)
+                             (destructuring-bind (left-node left-score left-count) left
+                               (destructuring-bind (right-node right-score right-count) right
+                                 (cond ((/= left-score right-score) (> left-score right-score))
+                                       ((/= left-count right-count) (< left-count right-count))
+                                       (t (string< (node-record-name left-node) (node-record-name right-node))))))))))))
 
 (defparameter +failed-scheduling-event-interval+ 30
   "Seconds between repeats of one Pod's FailedScheduling Event while its reason is unchanged.")
@@ -1319,8 +1362,11 @@ Each call for an unbound Pod is a scheduling attempt, measured as kube-scheduler
       (let* ((placeable (loop for candidate being the hash-values of (pod-store-nodes store)
                               when (pod-node-placeable-p store pod candidate) collect candidate))
              (fitting (remove-if-not (lambda (candidate) (pod-fits-node-unlocked store pod candidate)) placeable)))
-        (setf node (let ((*node-resource-scores* (make-hash-table :test #'equal)))
-                     (first (sort fitting (lambda (left right) (node-placement-better-p store pod left right)))))
+        (setf node (let ((*node-resource-scores* (make-hash-table :test #'equal))
+                         (gr8s.resources::*topology-spread-counts-cache* (make-hash-table :test #'eq)))
+                     ;; Its defvar is in a file compiled after this one.
+                     (declare (special gr8s.resources::*topology-spread-counts-cache*))
+                     (first (rank-fitting-nodes store pod fitting)))
               algorithm (/ (- (get-internal-real-time) started) internal-time-units-per-second))
         (if node
             (progn

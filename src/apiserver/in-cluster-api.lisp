@@ -263,6 +263,30 @@ one then answers 404 rather than 403, as upstream's does."
                       path)
        t))
 
+(defun forbidden-request-error (username verb group resource name namespace path)
+  "Signal the 403 upstream's authorization filter answers a denied request with.
+Clients show its message and some match on it, so it has upstream's wording:
+pods \"web\" is forbidden: User \"u\" cannot get resource \"pods\" in API group \"\" in the namespace \"ns\"."
+  (if (null resource)
+      (error 'kubernetes-error :status-code 403 :reason "Forbidden"
+             :message (format nil "forbidden: User ~S cannot ~A path ~S" username verb path)
+             :details (core-object))
+      (let* ((base (subseq resource 0 (or (position #\/ resource) (length resource))))
+             (qualified (if (or (null group) (equal group "")) base (format nil "~A.~A" base group)))
+             (reason (if namespace
+                         (format nil "User ~S cannot ~A resource ~S in API group ~S in the namespace ~S"
+                                 username verb resource (or group "") namespace)
+                         (format nil "User ~S cannot ~A resource ~S in API group ~S at the cluster scope"
+                                 username verb resource (or group "")))))
+        (error 'kubernetes-error :status-code 403 :reason "Forbidden"
+               :message (if name
+                            (format nil "~A ~S is forbidden: ~A" qualified name reason)
+                            (format nil "~A is forbidden: ~A" qualified reason))
+               :details (let ((details (core-object "kind" base)))
+                          (when name (setf (gethash "name" details) name))
+                          (unless (or (null group) (equal group "")) (setf (gethash "group" details) group))
+                          details)))))
+
 (defun authorize-in-cluster-request (store request)
   "Authenticate a verified certificate or live bearer token, then enforce current RBAC."
   (let* ((header (hunchentoot:header-in :authorization request))
@@ -284,15 +308,13 @@ one then answers 404 rather than 403, as upstream's does."
           (kubernetes-authorization-target path method :watch (true-parameter-p (hunchentoot:parameter "watch"))
                                                        :field-selector (hunchentoot:parameter "fieldSelector"))
         (unless (service-account-authorized-p store identity verb group resource name namespace path)
-          (core-resource-error 403 "Forbidden" "User ~A is not allowed to ~A ~A"
-                               (api-identity-username identity) verb (or resource path)))
+          (forbidden-request-error (api-identity-username identity) verb group resource name namespace path))
         ;; Upstream authorizes the GET itself as get, then the connection as create
         ;; (AuthorizePodWebsocketUpgradeCreatePermission): a stream into a Pod needs both.
         (when (and (eq method :get) (equal group "")
                    (member resource '("pods/exec" "pods/attach" "pods/portforward") :test #'equal)
                    (not (service-account-authorized-p store identity "get" group resource name namespace path)))
-          (core-resource-error 403 "Forbidden" "User ~A is not allowed to get ~A"
-                               (api-identity-username identity) resource))))
+          (forbidden-request-error (api-identity-username identity) "get" group resource name namespace path))))
     identity))
 
 (defvar *api-audit-sink* nil

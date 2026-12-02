@@ -199,13 +199,21 @@
                          (plusp (- deadline (funcall *pod-deletion-clock*))))
               do (sleep 0.1))))))
 
+(defparameter +minimum-container-stop-grace-seconds+ 2
+  "The least time a container gets between SIGTERM and SIGKILL: the kubelet's
+minimumGracePeriodInSeconds, which holds even after a preStop hook used up the grace period.")
+
+(defun container-stop-grace-seconds (remaining)
+  "Return the whole seconds a container stopping with REMAINING seconds of grace left gets."
+  (max +minimum-container-stop-grace-seconds+ (ceiling remaining)))
+
 (defun stop-container-with-pre-stop (runtime pod info deadline address)
   "Run INFO's preStop hook, then signal the container with whatever grace remains."
   (record-container-lifecycle-event runtime (pod-uid pod) (cri-container-info-name info) (cri-container-info-id info)
                                     "Killing" (format nil "Stopping container ~A" (cri-container-info-name info)))
   (run-container-pre-stop-hook runtime pod info deadline address)
   (cri-stop-container (containerd-runtime-socket-path runtime) (cri-container-info-id info)
-                      :grace-period (max 0 (ceiling (- deadline (funcall *pod-deletion-clock*))))))
+                      :grace-period (container-stop-grace-seconds (- deadline (funcall *pod-deletion-clock*)))))
 
 (defun stop-containers-concurrently (runtime pod infos deadline address)
   "Stop INFOS together against one DEADLINE, propagating the first failure after all finish."

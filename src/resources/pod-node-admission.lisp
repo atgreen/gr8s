@@ -110,8 +110,15 @@ A Pod the node has reported on is past admission, however full the node is now."
     (dolist (node nodes)
       (dolist (failure (or (mapcar #'car (node-pod-fit-failures store pod node))
                            (unless (node-record-runtime-ready-p node) '("node(s) not ready"))
-                           (when (node-record-unschedulable node) '("node(s) were unschedulable"))
-                           (unless (pod-node-taints-allow-p pod node) '("node(s) had untolerated taints"))
+                           (unless (pod-node-taints-allow-p pod node)
+                             (if (and (node-record-unschedulable node)
+                                      (not (some (lambda (toleration)
+                                                   (toleration-matches-taint-p
+                                                    toleration (core-object "key" "node.kubernetes.io/unschedulable"
+                                                                            "effect" "NoSchedule")))
+                                                 (spec-tolerations (gethash "spec" (pod-to-object pod))))))
+                                 '("node(s) were unschedulable")
+                                 '("node(s) had untolerated taints")))
                            (unless (and (pod-node-selector-matches-p pod node) (pod-node-affinity-matches-p pod node))
                              '("node(s) didn't match Pod's node affinity/selector"))
                            (let ((failure (or (pod-affinity-failure-unlocked store pod node)

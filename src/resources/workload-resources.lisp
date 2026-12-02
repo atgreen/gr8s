@@ -305,8 +305,26 @@ to reject."
                                          (t (core-object "replicas" 0)))
           (gethash "generation" (gethash "metadata" object))
           (if existing (+ (gethash "generation" (gethash "metadata" existing) 1)
-                          (if (workload-equal-p (gethash "spec" existing) (gethash "spec" object)) 0 1)) 1)))
+                          (if (and (workload-equal-p (gethash "spec" existing) (gethash "spec" object))
+                                   (or (not (equal resource "deployments"))
+                                       (workload-equal-p (deployment-user-annotations existing)
+                                                         (deployment-user-annotations object))))
+                              0 1))
+              1)))
   object)
+
+(defun deployment-user-annotations (deployment)
+  "Return DEPLOYMENT's annotations but those its controller keeps, as a fresh table.
+Upstream bumps a Deployment's generation when its annotations change as well as its spec,
+since its controller copies them to the ReplicaSet; the controller's own revision
+annotations, which upstream writes through the status, don't count."
+  (let ((annotations (gethash "annotations" (gethash "metadata" deployment))) (result (core-object)))
+    (when (hash-table-p annotations)
+      (maphash (lambda (key value)
+                 (unless (uiop:string-prefix-p "deployment.kubernetes.io/" key)
+                   (setf (gethash key result) value)))
+               annotations))
+    result))
 
 (defun decode-workload-protobuf (bytes kind)
   "Decode typed workload or Scale wire input with pinned Go omission semantics."

@@ -349,6 +349,16 @@ FALLBACK gives what a missing Pod is assumed to use when scaling down."
           (cons (cons now proposed)
                 (remove-if (lambda (entry) (<= (car entry) (- now (max up-window down-window)))) history)))
     (cond
+      ((and (> stabilized current) (not (hash-table-p (gethash "behavior" spec))))
+       ;; With no behavior, upstream doesn't apply the default scale-up policies but its older
+       ;; limit: at most twice the replicas, or 4 (normalizeDesiredReplicas). The defaults'
+       ;; 4 Pods or 100% a period, the larger, let 1 replica jump to 5 and 3 to 7.
+       (let ((limit (max (* 2 current) 4)))
+         (cond ((<= stabilized (min limit maximum))
+                (values stabilized "DesiredWithinRange" "the desired count is within the acceptable range"))
+               ((< limit maximum)
+                (values limit "ScaleUpLimit" "the desired replica count is increasing faster than the maximum scale rate"))
+               (t (values maximum "TooManyReplicas" "the desired replica count is more than the maximum replica count")))))
       ((> stabilized current)
        (let* ((limit (max current (hpa-rate-limit up-rules :up current up-events down-events now)))
               (allowed (min maximum limit)))
