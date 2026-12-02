@@ -9,6 +9,16 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Gr8Runs are built again once one has a namespace token kept (podster-42oa). A
+  token still good for a day was applied as the stored Secret, resourceVersion and
+  all, which a create refuses; from then on every pass of the Gr8Run controller
+  failed there, and no Gr8Run after it in the store got a status, so gr8 runs and
+  multigr8 sessions made after it never got their stand-ins. The kept Secret is now
+  applied as wanted, and each Gr8Run is built on its own: one that fails is logged
+  and the rest are built.
+
+### Fixed
+
 - A node renewing a credential token while its desired state is published can no
   longer hang the node sessions (podster-vmt6). The token reply took the server
   lock and then the session's, the reverse of publication, so the two could wait on
