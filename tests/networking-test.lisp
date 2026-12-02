@@ -63,6 +63,23 @@
       (is (equal "Cluster" (gethash "externalTrafficPolicy" (gethash "spec" default))))
       (is (null (service-node-port none))))))
 
+(test a-load-balancer-without-node-port-allocation-still-checks-a-requested-one
+  "podster-yy0f: with allocateLoadBalancerNodePorts false, a requested nodePort was kept
+unchecked: outside the range (6443, which the node then took on 127.0.0.1 too) or
+another Service's. It is checked as any requested node port is."
+  (with-temporary-store (store directory)
+    (values directory)
+    (let ((taken (service-node-port
+                  (gr8s.resources::create-core-resource store "services" (network-service "np" "type" "NodePort") "alpha"))))
+      (flet ((bare (name port)
+               (let ((service (network-service name "type" "LoadBalancer" "allocateLoadBalancerNodePorts" nil)))
+                 (setf (gethash "nodePort" (aref (gethash "ports" (gethash "spec" service)) 0)) port)
+                 service)))
+        (signals kubernetes-error (gr8s.resources::create-core-resource store "services" (bare "api" 6443) "alpha"))
+        (signals kubernetes-error (gr8s.resources::create-core-resource store "services" (bare "clash" taken) "alpha"))
+        (is (= 30999 (service-node-port
+                      (gr8s.resources::create-core-resource store "services" (bare "chosen" 30999) "alpha"))))))))
+
 (test external-name-converts-to-node-port-and-back
   (with-temporary-store (store directory)
     (values directory)
