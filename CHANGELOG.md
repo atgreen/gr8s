@@ -29,6 +29,12 @@ the Kubernetes API version with a gr8s release suffix (see
   unchecked, so `6443` took the nodes' `127.0.0.1:6443` and another Service's port
   could be taken too. It is now checked against the node port range and the ports
   in use, as any other requested node port is.
+- An app in the dashboard can no longer send the reader's token elsewhere with a
+  redirect (podster-62a6). The dashboard followed a 307 or 308 from behind the
+  proxy, meant for an HA follower's redirect to its leader, wherever it pointed,
+  with the reader's bearer token: in cleartext to an `http://` URL, or to another
+  API path on a member, as a write the reader never asked for. It now follows only
+  a redirect to the same path, and never from https to http.
 - A witness can no longer join HA as a learner to read or write the store
   (podster-cwf5). A witness certificate was allowed to join as a learner, which is
   sent snapshots in full and whose entries a voter accepted unsealed. A witness
