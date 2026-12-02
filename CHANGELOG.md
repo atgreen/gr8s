@@ -161,6 +161,14 @@ meaning to.
   Expired once its revision is gone. It returned every Pod. Each page shows the Pods as
   they are when it is read, resuming after the last one returned.
 
+- A Service's ClusterIP and NodePort are allocated as upstream allocates them
+  (KEP-3070, KEP-3668): from above a static band at the start of the range, and only
+  then from the band. The band is size/16 addresses (16 to 256), or size/32 ports (16
+  to 128, so 30000-30085). Allocation started from the bottom, so a chart asking for
+  `nodePort: 30000` or a low fixed clusterIP often found it taken. gr8s takes the
+  lowest free value in a band where upstream picks at random, so allocation stays
+  reproducible.
+
 ## [v1.37.2-gr8s.24] — 2026-12-02
 
 ### Fixed

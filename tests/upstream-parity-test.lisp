@@ -761,3 +761,9 @@
       (is (= 400 (gr8s.model:kubernetes-error-status-code
                   (parity-error (lambda () (gr8s.apiserver::pod-list-continuation store nil "app=db" "" token)))))
           "a token is bound to its selectors"))))
+
+(test service-addresses-and-node-ports-come-from-above-the-static-band
+  (is (= 256 (gr8s.controllers::service-range-static-band (expt 2 20) 16 16 256)) "a /12 leaves its first 256 addresses")
+  (is (= 16 (gr8s.controllers::service-range-static-band 256 16 16 256)) "a /24 at least 16")
+  (is (= 0 (gr8s.controllers::service-range-static-band 16 16 16 256)) "a range too small has none")
+  (is (= 86 (gr8s.controllers::service-range-static-band 2768 32 16 128)) "30000-32767 leaves 30000-30085 to users"))

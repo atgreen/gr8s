@@ -61,20 +61,20 @@
       (let* ((v6 (gr8s.resources::create-core-resource
                   store "services" (svc "v6" "SingleStack" #("IPv6")) "alpha"))
              (spec (gethash "spec" v6)))
-        (is (equal "fd00:96::1" (gethash "clusterIP" spec)))
-        (is (equalp #("fd00:96::1") (gethash "clusterIPs" spec)))
+        (is (equal "fd00:96::100" (gethash "clusterIP" spec)))
+        (is (equalp #("fd00:96::100") (gethash "clusterIPs" spec)))
         (is (equalp #("IPv6") (gethash "ipFamilies" spec)))
         (is (equal "SingleStack" (gethash "ipFamilyPolicy" spec)))
         (is (equal '("alpha" "v6")
                    (gr8s.controllers::ip-address-parent-service
-                    (gr8s.resources::get-core-resource store "ipaddresses" nil "fd00:96::1")))))
+                    (gr8s.resources::get-core-resource store "ipaddresses" nil "fd00:96::100")))))
       (let* ((dual (gr8s.resources::create-core-resource
                     store "services" (svc "dual" "RequireDualStack" #("IPv4" "IPv6")) "alpha"))
              (spec (gethash "spec" dual))
              (addresses (gethash "clusterIPs" spec)))
         (is (= 2 (length addresses)))
-        (is (equal "10.96.0.10" (aref addresses 0)))
-        (is (equal "fd00:96::2" (aref addresses 1)))
+        (is (equal "10.96.1.0" (aref addresses 0)))
+        (is (equal "fd00:96::101" (aref addresses 1)))
         (is (equal (aref addresses 0) (gethash "clusterIP" spec)))
         (is (equalp #("IPv4" "IPv6") (gethash "ipFamilies" spec)))
         (is (equal "RequireDualStack" (gethash "ipFamilyPolicy" spec)))
@@ -114,7 +114,7 @@
            (dual-addresses (gethash "clusterIPs" (gethash "spec" dual))))
       (is (= 2 (length dual-addresses)))
       (is (equal primary (aref dual-addresses 0)))
-      (is (equal "fd00:96::1" (aref dual-addresses 1)))
+      (is (equal "fd00:96::100" (aref dual-addresses 1)))
       (let* ((downgraded (gr8s.resources::update-core-resource
                           store "services" "alpha" "mutable"
                           (lambda (object)
@@ -129,21 +129,21 @@
   (with-temporary-store (store directory)
     (let* ((one (gr8s.resources::create-core-resource store "services" (service-test-object "one") "alpha"))
            (two (gr8s.resources::create-core-resource store "services" (service-test-object "two") "beta")))
-      (is (equal "10.96.0.10" (gethash "clusterIP" (gethash "spec" one))))
-      (is (equal "10.96.0.11" (gethash "clusterIP" (gethash "spec" two))))
+      (is (equal "10.96.1.0" (gethash "clusterIP" (gethash "spec" one))))
+      (is (equal "10.96.1.1" (gethash "clusterIP" (gethash "spec" two))))
       (let ((reopened (open-store directory)))
         (let* ((preview (gr8s.resources::create-core-resource reopened "services" (service-test-object "preview") "alpha" :dry-run t))
                (three (gr8s.resources::create-core-resource reopened "services" (service-test-object "three") "alpha")))
-          (is (equal "10.96.0.12" (gethash "clusterIP" (gethash "spec" preview))))
-          (is (equal "10.96.0.12" (gethash "clusterIP" (gethash "spec" three))))
+          (is (equal "10.96.1.2" (gethash "clusterIP" (gethash "spec" preview))))
+          (is (equal "10.96.1.2" (gethash "clusterIP" (gethash "spec" three))))
           (is (= 3 (length (gr8s.resources::list-core-resources reopened "services"))))))
       (let ((duplicate (service-test-object "duplicate")))
-        (setf (gethash "clusterIP" (gethash "spec" duplicate)) "10.96.0.10")
+        (setf (gethash "clusterIP" (gethash "spec" duplicate)) "10.96.1.0")
         (signals kubernetes-error (gr8s.resources::create-core-resource store "services" duplicate "alpha")))
       (signals kubernetes-error
         (gr8s.resources::update-core-resource store "services" "alpha" "one"
           (lambda (object) (setf (gethash "clusterIP" (gethash "spec" object)) "10.96.0.20") object)))
-      (is (equal "10.96.0.10" (gethash "clusterIP" (gethash "spec" (gr8s.resources::get-core-resource store "services" "alpha" "one"))))))))
+      (is (equal "10.96.1.0" (gethash "clusterIP" (gethash "spec" (gr8s.resources::get-core-resource store "services" "alpha" "one"))))))))
 
 (test services-resolve-only-live-matching-pods-in-their-namespace
   (with-temporary-store (store directory)
