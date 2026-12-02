@@ -41,6 +41,10 @@ python3 -I scripts/kep-coverage/kep_metadata.py /tmp/enhancements keps.json
 python3 -I scripts/kep-coverage/feature_gates.py gates.json $(find /tmp/k8s -name kube_features.go)
 ```
 
+For an older release, clone that release's tag and pass `--release` (for example
+`--release 1.36`): upstream removes a gate a few releases after it goes GA, so a
+newer source no longer lists it.
+
 A KEP's milestones in `kep.yaml` say what its authors planned, not what shipped.
 So a KEP counts as GA in a release only when its feature gates went GA in that
 release. A KEP with no gate counts by its `stable` milestone.

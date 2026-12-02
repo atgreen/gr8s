@@ -11,8 +11,10 @@ Each session, document the next older release not yet reviewed: v1.36, then
 v1.35, and so on.
 
 1. Use the scripts in `scripts/kep-coverage/` (the commands are in the document's
-   Method section). Re-run `feature_gates.py` for the release being reviewed; its
-   cut-off version is the 37 in the script. File a KEP under the release its
+   Method section). Run `feature_gates.py --release 1.36` (and so on) on
+   that release's own source (sparse-clone tag `v1.36.0` and so on): upstream
+   removes a gate a few releases after it goes GA, so the v1.37 source no longer
+   knows gates that went GA before about v1.34. File a KEP under the release its
    feature gates went GA in, not by its `kep.yaml` milestones, which record plans.
    Only GA counts. A KEP with no gate counts by its `stable` milestone.
 2. For each KEP, read its README and record:
