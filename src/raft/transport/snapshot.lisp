@@ -447,6 +447,10 @@ the complete snapshot and suffix before acknowledging its applied boundary."
                  (stringp token) (<= 1 (length token) 128) (stringp digest) (= 64 (length digest)))
       (error "Invalid snapshot chunk"))
     (unless (member format '(nil :artifact-v1)) (error "Unknown snapshot transfer format"))
+    ;; A snapshot replaces the store and makes its sender leader; one from a member
+    ;; not given the seal key can't be a voter's, however consistent (podster-ffya).
+    (when (raft-sender-checked-as-witness-p node from)
+      (error "Refusing a snapshot from ~A: a witness or learner sends none of a voter's" from))
     (if (and (eq format :artifact-v1) (zerop offset))
         (setf header (raft-decode-artifact-header member message))
         (when (getf message :artifact-envelope) (error "Unexpected artifact header")))

@@ -748,3 +748,25 @@
           (cl-raft::close-file-raft-storage storage))))))
 
 (in-suite gr8s)
+
+(test snapshot-chunks-from-a-witness-or-learner-are-refused
+  "podster-ffya: a snapshot replaces the store and makes its sender leader, so only a
+member that holds the seal key may send one. A witness or learner's is refused at its
+first chunk, before it is stored or its sender followed."
+  (dolist (sender '("w" "l"))
+    (let* ((message (let ((m (copy-list (snapshot-test-message (snapshot-test-source)))))
+                      (setf (getf m :from) sender)
+                      m))
+           (bytes (snapshot-test-bytes message))
+           (node (make-standalone-node :snapshot/restore t))
+           (member (gr8s.raft.transport::make-raft-member :node node :running t)))
+      (cl-raft::raft-configure node '(("n1" . :voter) ("w" . :witness) ("l" . :learner)))
+      (unwind-protect
+           (progn
+             (signals error
+               (gr8s.raft.transport::raft-member-receive-snapshot-chunk
+                member (snapshot-test-chunk message bytes 0 (length bytes))))
+             (is (= 0 (cl-raft::raft-node-snapshot-index node)) "~A's snapshot installed" sender)
+             (is (not (equal sender (cl-raft::raft-node-leader-id node))) "~A followed as leader" sender)
+             (is (null (gr8s.raft.transport::raft-member-snapshot-receiver member))))
+        (snapshot-test-cleanup-member member)))))
