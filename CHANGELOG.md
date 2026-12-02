@@ -14,6 +14,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A witness can no longer join HA as a learner to read or write the store
+  (podster-cwf5). A witness certificate was allowed to join as a learner, which is
+  sent snapshots in full and whose entries a voter accepted unsealed. A witness
+  certificate now joins only as a witness; entries any learner sends are checked as
+  a witness's are; and a member not given the seal key is sent a witness's
+  snapshot, with no application state, whatever role it joined as.
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
   HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
   `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by
