@@ -57,6 +57,19 @@
                                 (expanded-b (* (abs b) (expt 10 (- (container-quantity-scale right) scale)))))
                            (cond ((< expanded-a expanded-b) -1) ((> expanded-a expanded-b) 1) (t 0)))))))))))
 
+(defun container-quantity-value (quantity)
+  "QUANTITY as an exact rational, at most 2^63-1 in magnitude, the most a quantity means
+in Kubernetes. Its exponent may be as large as 2^31, so a larger amount is never
+multiplied out (podster-cccw)."
+  (let ((most (make-container-quantity :coefficient #x7fffffffffffffff))
+        (coefficient (container-quantity-coefficient quantity)))
+    (if (plusp (container-quantity-compare
+                (make-container-quantity :coefficient (abs coefficient)
+                                         :scale (container-quantity-scale quantity))
+                most))
+        (* (signum coefficient) #x7fffffffffffffff)
+        (* coefficient (expt 10 (container-quantity-scale quantity))))))
+
 (defun parse-container-quantity (input &optional (context "container resource quantity"))
   "Decode genuine DecimalSI, BinarySI or decimal-exponent input, rounding nonzero sub-nano amounts up."
   (let ((text (cond ((stringp input) input) ((integerp input) (write-to-string input))
@@ -217,7 +230,7 @@
     (maphash (lambda (name value)
                (incf (gethash name totals 0)
                      (let ((quantity (parse-container-quantity value)))
-                       (* (container-quantity-coefficient quantity) (expt 10 (container-quantity-scale quantity))))))
+                       (container-quantity-value quantity))))
              values))
   totals)
 

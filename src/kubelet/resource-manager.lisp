@@ -18,7 +18,7 @@
 
 (defun resource-container-request (container resource)
   (let ((quantity (container-resource-quantity container "requests" resource)))
-    (if quantity (* (container-quantity-coefficient quantity) (expt 10 (container-quantity-scale quantity))) 0)))
+    (if quantity (container-quantity-value quantity) 0)))
 
 (defun resource-container-stages (spec)
   "Concurrent container sets, including restartable init containers in each later stage."
