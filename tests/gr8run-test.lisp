@@ -509,6 +509,51 @@
       (gr8s.server::reconcile-gr8runs store)
       (is (null (ignore-errors (gr8s.resources::get-core-resource store "secrets" "agents" "s-x-cluster")))))))
 
+(test gr8run-a-kept-namespace-token-doesnt-stop-the-next-pass
+  ;; podster-42oa: a token still good for a day was applied as the stored Secret, with
+  ;; its resourceVersion, which a create refuses; every later pass failed there, and the
+  ;; Gr8Runs after it in the store got no status.
+  (let ((gr8s.server::*gr8run-namespaces* '()))
+    (with-gr8run-namespace (store)
+      (gr8run-cluster-namespace store "mg8-p" :grants "agents")
+      (gr8s.resources::create-core-resource store "gr8runs" (gr8run-with-cluster "mg8-p") "agents")
+      (gr8s.server::reconcile-gr8runs store)
+      (let ((token (gr8run-secret-value store "s-x-cluster" "token")))
+        (finishes (gr8s.server::reconcile-gr8runs store))
+        ;; Kept, not minted again.
+        (is (equal token (gr8run-secret-value store "s-x-cluster" "token"))))
+      ;; A run after it in the store is built and told its stand-ins.
+      (gr8s.resources::create-core-resource
+       store "gr8runs"
+       (com.inuoe.jzon:parse "{\"apiVersion\":\"gr8.gr8s.io/v1alpha1\",\"kind\":\"Gr8Run\",\"metadata\":{\"name\":\"s-y\"},
+                              \"spec\":{\"pod\":\"s-y\",\"command\":\"claude\",\"policy\":{\"hosts\":[\"github.com\"]}}}")
+       "agents")
+      (finishes (gr8s.server::reconcile-gr8runs store))
+      (is (gethash "built" (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-y")))))))
+
+(test gr8run-one-run-failing-doesnt-stop-the-others
+  ;; podster-42oa: each run is built on its own; one that fails is said, and the rest go on.
+  (let ((gr8s.server::*gr8run-namespaces* '()))
+    (with-gr8run-namespace (store)
+      (dolist (name '("s-a" "s-b"))
+        (gr8s.resources::create-core-resource
+         store "gr8runs"
+         (com.inuoe.jzon:parse (format nil "{\"apiVersion\":\"gr8.gr8s.io/v1alpha1\",\"kind\":\"Gr8Run\",\"metadata\":{\"name\":~S},
+                                \"spec\":{\"pod\":~S,\"command\":\"claude\",\"policy\":{\"hosts\":[\"github.com\"]}}}" name name))
+         "agents"))
+      (let ((real (fdefinition 'gr8s.server::gr8run-objects)))
+        (unwind-protect
+             (progn
+               (setf (fdefinition 'gr8s.server::gr8run-objects)
+                     (lambda (gr8run &rest args)
+                       (if (equal "s-a" (gethash "name" (gethash "metadata" gr8run)))
+                           (error "s-a can't be built")
+                           (apply real gr8run args))))
+               (let ((*error-output* (make-broadcast-stream)))
+                 (finishes (gr8s.server::reconcile-gr8runs store))))
+          (setf (fdefinition 'gr8s.server::gr8run-objects) real)))
+      (is (gethash "built" (gethash "status" (gr8s.resources::get-core-resource store "gr8runs" "agents" "s-b")))))))
+
 (test gr8run-cant-borrow-an-account-not-granted
   (let ((gr8s.server::*gr8run-namespaces* '()))
     (with-gr8run-namespace (store)

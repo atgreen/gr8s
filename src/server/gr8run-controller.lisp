@@ -299,6 +299,16 @@ GR8RUN's and has the account; (values NIL NIL reason) when not; NIL without one.
                (values nil nil (format nil "cluster: ServiceAccount ~A/~A is not there" namespace account)))
               (t (values namespace account)))))))
 
+(defun gr8run-wanted-copy (object)
+  "OBJECT, a stored one, as a wanted one is: without what the store sets."
+  (let* ((copy (gr8s.resources::copy-core-object object))
+         (metadata (gethash "metadata" copy)))
+    (dolist (field '("resourceVersion" "uid" "creationTimestamp" "generation" "managedFields"
+                     "deletionTimestamp" "deletionGracePeriodSeconds" "selfLink"))
+      (remhash field metadata))
+    (remhash "status" copy)
+    copy))
+
 (defun gr8run-cluster-objects (store gr8run namespace account-name)
   "For GR8RUN acting as ACCOUNT-NAME in NAMESPACE: its token's Secret, where the node's
 proxy looks for it (POD-cluster, beside the Pod, with the API's CA), as a (resource
@@ -318,7 +328,9 @@ SecurityProfile rule putting the token on the run's requests to the API's name."
     (values
      (list "secrets" run-namespace
            (if keep
-               current
+               ;; As wanted, not as stored: applied with its resourceVersion, a
+               ;; create is refused, and the pass ended there (podster-42oa).
+               (gr8run-wanted-copy current)
                (multiple-value-bind (token expires)
                    (gr8s.resources::mint-service-account-token store account :seconds +gr8-run-token-seconds+)
                  (core-object "apiVersion" "v1" "kind" "Secret" "type" "Opaque"
@@ -378,33 +390,67 @@ that is gone or no longer asks for it."
     (dolist (gr8run (gr8s.resources::list-core-resources store "gr8runs"))
       (unless (gethash "deletionTimestamp" (gethash "metadata" gr8run))
         (pushnew (gethash "namespace" (gethash "metadata" gr8run)) namespaces :test #'equal)
-        (multiple-value-bind (cluster-namespace account cluster-refusal) (gr8run-cluster-grant store gr8run)
-          (multiple-value-bind (cluster-secret cluster-rule)
-              (and cluster-namespace (gr8run-cluster-objects store gr8run cluster-namespace account))
-            (multiple-value-bind (credential-objects credentials refused)
-                (gr8run-credential-objects store gr8run :extra-rules (and cluster-rule (list cluster-rule)))
-              (let ((built (append (loop for (resource object) in (gr8run-objects gr8run :cluster-namespace cluster-namespace)
-                                         collect (list resource nil object))
-                                   (and cluster-secret (list cluster-secret))
-                                   credential-objects)))
-                (loop for (resource namespace object) in built
-                      do (setf (gethash (list resource namespace (gethash "name" (gethash "metadata" object))) wanted) t)
-                         (gr8-apply-object store resource namespace object))
-                (gr8run-record-status store gr8run built credentials
-                                      (if cluster-refusal (cons cluster-refusal refused) refused)
-                                      :cluster (and cluster-namespace
-                                                    (core-object "namespace" cluster-namespace "serviceAccount" account)))))))))
-    (flet ((sweep (resource namespace)
-             (dolist (object (gr8s.resources::list-core-resources store resource namespace))
-               (let ((metadata (gethash "metadata" object)))
-                 (when (and (gethash +gr8run-annotation+ (gethash "annotations" metadata (core-object)))
-                            (not (gethash (list resource namespace (gethash "name" metadata)) wanted)))
-                   (ignore-errors
-                    (gr8s.resources::delete-core-resource store resource namespace (gethash "name" metadata))))))))
-      (sweep "clusternetworkpolicies" nil)
-      (sweep "sandboxprofiles" nil)
-      ;; What a Gr8Run owns goes with it; this takes what it no longer asks for.
-      (dolist (namespace (union namespaces *gr8run-namespaces* :test #'equal))
-        (sweep "secrets" namespace)
-        (sweep "securityprofiles" namespace)))
+        ;; Each run on its own: one that fails is said, and the rest are built
+        ;; (podster-42oa). What it built before stays wanted, so the sweep keeps it.
+        (handler-case
+            (reconcile-one-gr8run store gr8run wanted)
+          (error (condition)
+            (let ((metadata (gethash "metadata" gr8run)))
+              (format *error-output* "gr8s: Gr8Run ~A/~A could not be built: ~A~%"
+                      (gethash "namespace" metadata) (gethash "name" metadata) condition)
+              (keep-gr8run-built gr8run wanted))))))
+    (sweep-gr8run-leftovers namespaces wanted store)
     (setf *gr8run-namespaces* namespaces)))
+
+(defun keep-gr8run-built (gr8run wanted)
+  "Mark what GR8RUN's status says it built as WANTED, so a pass in which it failed
+doesn't take it away."
+  (let ((namespace (gethash "namespace" (gethash "metadata" gr8run))))
+    (loop for entry across (or (gethash "built" (gethash "status" gr8run (core-object))) #())
+          for kind = (gethash "kind" entry)
+          for resource = (cond ((equal kind "ClusterNetworkPolicy") "clusternetworkpolicies")
+                               ((equal kind "SandboxProfile") "sandboxprofiles")
+                               ((equal kind "Secret") "secrets")
+                               ((equal kind "SecurityProfile") "securityprofiles"))
+          when resource
+            do (setf (gethash (list resource (if (member resource '("clusternetworkpolicies" "sandboxprofiles") :test #'equal)
+                                                 nil namespace)
+                                    (gethash "name" entry))
+                              wanted)
+                     t))))
+
+(defun reconcile-one-gr8run (store gr8run wanted)
+  "Build what GR8RUN's policy asks for, marking it WANTED, and record its status."
+  (multiple-value-bind (cluster-namespace account cluster-refusal) (gr8run-cluster-grant store gr8run)
+    (multiple-value-bind (cluster-secret cluster-rule)
+        (and cluster-namespace (gr8run-cluster-objects store gr8run cluster-namespace account))
+      (multiple-value-bind (credential-objects credentials refused)
+          (gr8run-credential-objects store gr8run :extra-rules (and cluster-rule (list cluster-rule)))
+        (let ((built (append (loop for (resource object) in (gr8run-objects gr8run :cluster-namespace cluster-namespace)
+                                   collect (list resource nil object))
+                             (and cluster-secret (list cluster-secret))
+                             credential-objects)))
+          (loop for (resource namespace object) in built
+                do (setf (gethash (list resource namespace (gethash "name" (gethash "metadata" object))) wanted) t)
+                   (gr8-apply-object store resource namespace object))
+          (gr8run-record-status store gr8run built credentials
+                                (if cluster-refusal (cons cluster-refusal refused) refused)
+                                :cluster (and cluster-namespace
+                                              (core-object "namespace" cluster-namespace "serviceAccount" account))))))))
+
+(defun sweep-gr8run-leftovers (namespaces wanted store)
+  "Take away what was built for a Gr8Run that is gone or no longer asks for it: what
+carries the Gr8Run annotation and isn't WANTED, in NAMESPACES and those of last pass."
+  (flet ((sweep (resource namespace)
+           (dolist (object (gr8s.resources::list-core-resources store resource namespace))
+             (let ((metadata (gethash "metadata" object)))
+               (when (and (gethash +gr8run-annotation+ (gethash "annotations" metadata (core-object)))
+                          (not (gethash (list resource namespace (gethash "name" metadata)) wanted)))
+                 (ignore-errors
+                  (gr8s.resources::delete-core-resource store resource namespace (gethash "name" metadata))))))))
+    (sweep "clusternetworkpolicies" nil)
+    (sweep "sandboxprofiles" nil)
+    ;; What a Gr8Run owns goes with it; this takes what it no longer asks for.
+    (dolist (namespace (union namespaces *gr8run-namespaces* :test #'equal))
+      (sweep "secrets" namespace)
+      (sweep "securityprofiles" namespace))))
