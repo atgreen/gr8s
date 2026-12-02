@@ -7,6 +7,20 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A node renewing a credential token while its desired state is published can no
+  longer hang the node sessions (podster-vmt6). The token reply took the server
+  lock and then the session's, the reverse of publication, so the two could wait on
+  each other forever, stopping registration, operations and heartbeats with them.
+- A Pod asking for `memory: 1e2147483647` can no longer exhaust the API server
+  (podster-cccw). A quantity keeps its exponent, and summing a Pod's resources at
+  admission multiplied it out into a number of gigabytes. Sums now stop at 2^63-1,
+  the most any quantity means in Kubernetes.
+- A host under egress inspection is inspected however the client reached it
+  (podster-og5b). A client that looked its name up itself and dialled the address
+  went through the proxy's other path, which spliced the connection through unseen.
+
 ## [v1.37.2-gr8s.23] — 2026-12-02
 
 ### Changed
@@ -39,10 +53,6 @@ the Kubernetes API version with a gr8s release suffix (see
   (podster-ms06). Before sending a witness a snapshot, the leader may offer the
   entries it still has; that offer wasn't sealed as every other one to a witness
   is, so the witness could read application writes, Secrets among them.
-- A node renewing a credential token while its desired state is published can no
-  longer hang the node sessions (podster-vmt6). The token reply took the server
-  lock and then the session's, the reverse of publication, so the two could wait on
-  each other forever, stopping registration, operations and heartbeats with them.
 - A sandbox can no longer end the node agent with a bad DNS query over TCP
   (podster-4crv). The egress DNS gate's TCP query thread handled no error, so a
   truncated frame, or any TCP query while the upstream resolver was down, ended the
@@ -63,10 +73,6 @@ the Kubernetes API version with a gr8s release suffix (see
   request built gigabytes before validation. As in Kubernetes, a patch now has at
   most 10000 operations (413), and its copies may add no more than the request body
   limit (422).
-- A Pod asking for `memory: 1e2147483647` can no longer exhaust the API server
-  (podster-cccw). A quantity keeps its exponent, and summing a Pod's resources at
-  admission multiplied it out into a number of gigabytes. Sums now stop at 2^63-1,
-  the most any quantity means in Kubernetes.
 - A witness can no longer join HA as a learner to read or write the store
   (podster-cwf5). A witness certificate was allowed to join as a learner, which is
   sent snapshots in full and whose entries a voter accepted unsealed. A witness
@@ -95,9 +101,6 @@ the Kubernetes API version with a gr8s release suffix (see
   dial the proxy's address directly to do it. Private, link-local and loopback
   destinations reach a Pod without the proxy, under address policy; the proxy now
   never dials one, as for the names it hands out.
-- A host under egress inspection is inspected however the client reached it
-  (podster-og5b). A client that looked its name up itself and dialled the address
-  went through the proxy's other path, which spliced the connection through unseen.
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
   HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
   `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by
