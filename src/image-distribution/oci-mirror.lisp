@@ -248,16 +248,31 @@ Peer fetching is an optimization, not a requirement: a peer that is unreachable
 serving bad data must never fail a pull that the origin registry can serve. So
 PEER failures are swallowed and, once the tracker keeps advertising a peer this
 node cannot use, ORIGIN-FETCH runs without a lease -- serving the blob and
-announcing this node as a peer without claiming the authoritative origin seed."
+announcing this node as a peer without claiming the authoritative origin seed.
+The tracker is an optimization too: one that can't be reached, as in the seconds
+after gr8s starts, means the origin registry serves the blob and nothing is
+published. Every blob request failed then, and containerd, whose only host the
+mirror is, failed the node's first pull (podster-rl49)."
   (let ((held-token nil)
         (cached (oci-cache-blob-path cache digest)))
+   (flet ((tracker (action &optional (fallback nil))
+            ;; A tracker call, or FALLBACK, said in the log, when it can't be made.
+            (handler-case (call-tracker tracker-call action digest)
+              (error (condition)
+                (format *error-output* "~&[image-mirror] tracker ~(~A~) for ~A failed (~A); ~
+                                        going on without it~%" action digest condition)
+                fallback)))
+          (publish-quietly (path token)
+            (handler-case (funcall publish-seed path (make-oci-blob-torrent path digest piece-length) token)
+              (error (condition)
+                (format *error-output* "~&[image-mirror] publishing ~A failed (~A); serving it anyway~%"
+                        digest condition)))))
    (when (verified-oci-blob-p cached digest)
-     (funcall publish-seed cached
-              (make-oci-blob-torrent cached digest piece-length) nil)
+     (publish-quietly cached nil)
      (return-from ensure-strict-p2p-blob cached))
    (labels ((peer (temporary)
-             (let ((view (call-tracker tracker-call :lookup digest)))
-               (when (eq :available (tracker-status view))
+             (let ((view (tracker :lookup)))
+               (when (and view (eq :available (tracker-status view)))
                  (handler-case
                      (funcall peer-fetch temporary digest (getf view :metainfo)
                               (getf view :peers))
@@ -275,9 +290,12 @@ announcing this node as a peer without claiming the authoritative origin seed."
            (origin (temporary)
              (let ((peer-attempts 0))
                (loop
-                 for lease = (call-tracker tracker-call :acquire digest)
-                 for status = (tracker-status lease)
+                 for lease = (tracker :acquire :unreachable)
+                 for status = (if (eq lease :unreachable) :unreachable (tracker-status lease))
                  do (case status
+                      (:unreachable
+                       (funcall origin-fetch temporary)
+                       (return t))
                       (:granted
                        (let ((token (getf lease :token)))
                          (setf held-token token)
@@ -303,11 +321,9 @@ announcing this node as a peer without claiming the authoritative origin seed."
              ;; With a lease, publish as the authoritative origin seed; without
              ;; one (the peer-exhaustion fallback above), announce as an ordinary
              ;; peer instead -- PUBLISH-SEED treats a NIL token as an announce.
-             (funcall publish-seed path
-                      (make-oci-blob-torrent path digest piece-length)
-                      (and (eq source :origin) held-token))))
+             (publish-quietly path (and (eq source :origin) held-token))))
     (ensure-oci-blob cache digest :peer-fetch #'peer :origin-fetch #'origin
-                     :publish #'publish))))
+                     :publish #'publish)))))
 
 (defstruct (oci-mirror (:constructor %make-oci-mirror))
   cache tracker-call peer-fetch origin-fetch publish-seed proxy-request

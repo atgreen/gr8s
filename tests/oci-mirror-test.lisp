@@ -126,6 +126,52 @@
       (uiop:delete-directory-tree directory :validate t
                                             :if-does-not-exist :ignore))))
 
+(test strict-unreachable-tracker-falls-back-to-origin
+  ;; Just after gr8s starts, the control plane's tracker may not answer yet. The
+  ;; mirror answered every blob 503, and containerd, whose only host it is, failed
+  ;; the node's first pull (podster-rl49). Peers are an optimization: without the
+  ;; tracker the origin registry serves the blob, and a cached blob is served as is.
+  (let* ((directory (merge-pathnames
+                     (format nil "gr8s-strict-no-tracker-~36R/"
+                             (random most-positive-fixnum))
+                     (uiop:temporary-directory)))
+         (cache (gr8s.image-distribution::make-oci-blob-cache directory))
+         (bytes (bt-octets "no tracker body"))
+         (digest (format nil "sha256:~A"
+                         (ironclad:byte-array-to-hex-string
+                          (ironclad:digest-sequence :sha256 bytes))))
+         (origin-calls 0))
+    (flet ((fetch ()
+             (let ((*error-output* (make-broadcast-stream)))
+               (gr8s.image-distribution::ensure-strict-p2p-blob
+                cache digest
+                (lambda (action requested-digest &rest arguments)
+                  (declare (ignore action requested-digest arguments))
+                  (error "simulated tracker connection refused"))
+                (lambda (temporary requested-digest metainfo peers)
+                  (declare (ignore temporary requested-digest metainfo peers))
+                  (error "no peer fetch without a tracker"))
+                (lambda (temporary)
+                  (incf origin-calls)
+                  (with-open-file (stream temporary :direction :output
+                                                    :if-does-not-exist :create
+                                                    :element-type '(unsigned-byte 8))
+                    (write-sequence bytes stream))
+                  t)
+                ;; Publishing goes through the tracker too.
+                (lambda (verified-path torrent token)
+                  (declare (ignore verified-path torrent token))
+                  (error "simulated tracker connection refused"))
+                :piece-length 16384 :wait-interval 0.0))))
+      (unwind-protect
+           (let ((path (fetch)))
+             (is (gr8s.image-distribution::verified-oci-blob-p path digest))
+             (is (= 1 origin-calls))
+             (is (equal path (fetch)) "a cached blob is served without the tracker")
+             (is (= 1 origin-calls)))
+        (uiop:delete-directory-tree directory :validate t
+                                              :if-does-not-exist :ignore)))))
+
 (test loopback-oci-mirror-serves-only-a-verified-leased-blob
   (let* ((directory (merge-pathnames
                      (format nil "gr8s-http-mirror-~36R/"
