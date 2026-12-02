@@ -170,7 +170,8 @@ under which Always restarts a failed init container as OnFailure does."
   ;; The control plane turns this report into the Pod's own condition.
   (when (and observed (gethash "resizePending" state))
     (setf (gethash "conditions" (runtime-pod-status observed))
-          (vector (copy-core-object (gethash "resizePending" state)))))
+          (concatenate 'vector (gethash "conditions" (runtime-pod-status observed) #())
+                       (vector (copy-core-object (gethash "resizePending" state))))))
   (when (and observed (gethash "initDeclarations" state))
     (let* ((status (runtime-pod-status observed))
            (all (concatenate 'vector (gethash "containerStatuses" status #())

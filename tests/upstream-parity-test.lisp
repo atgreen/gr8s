@@ -6,7 +6,8 @@
 ;;;; to: node lifecycle taints, DaemonSet tolerations, the scheduler's weighted scores,
 ;;;; ReplicaSet scale-down victims, node-pressure eviction, activeDeadlineSeconds, the
 ;;;; minimum stop grace, HPA scale-up without behavior, Deployment annotations, the
-;;;; Forbidden message, strategic merge directives and finalizer deletion.
+;;;; Forbidden message, strategic merge directives, finalizer deletion, image pull back-off
+;;;; and pull policy Always, PodReadyToStartContainers, and the deadline and postStart kills.
 
 (in-package #:gr8s/tests)
 (def-suite upstream-parity :in gr8s)
@@ -312,3 +313,156 @@
             (gr8s.resources::core-object "phase" "Failed" "reason" "DeadlineExceeded")))
   (is-false (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.resources::core-object "phase" "Failed" "reason" "Evicted")))
   (is-false (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.resources::core-object "phase" "Succeeded"))))
+
+;;; Node runtime: image pulls, PodReadyToStartContainers, deadline and postStart kills
+
+(test image-pull-back-off-doubles-to-five-minutes-and-resets
+  (is (= 10 (gr8s.kubelet::next-image-pull-backoff nil)))
+  (is (= 20 (gr8s.kubelet::next-image-pull-backoff 10)))
+  (is (= 300 (gr8s.kubelet::next-image-pull-backoff 160)))
+  (is (= 300 (gr8s.kubelet::next-image-pull-backoff 300)))
+  (let ((failed (gr8s.kubelet::make-image-pull-job :state :failed :backoff 40 :finished-at 1000)))
+    (is (= 40 (gr8s.kubelet::retried-image-pull-backoff failed 1050)))
+    (is (null (gr8s.kubelet::retried-image-pull-backoff failed 1600)) "an old failure is forgotten")
+    (is (null (gr8s.kubelet::retried-image-pull-backoff
+               (gr8s.kubelet::make-image-pull-job :state :done :finished-at 1000) 1050))
+        "a success resets the back-off")
+    (is (null (gr8s.kubelet::retried-image-pull-backoff nil 1050))))
+  (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+         (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
+         (failing t))
+    (with-replaced-functions ((gr8s.runtime.containerd::cri-image-present-p (constantly nil))
+                              (gr8s.kubelet::pull-image-with-credentials
+                               (lambda (&rest arguments) (declare (ignore arguments))
+                                 (when failing (error "manifest unknown")))))
+      (flet ((attempt ()
+               (handler-case (progn (gr8s.kubelet::ensure-container-image runtime "app:1" "Always"
+                                                                          (constantly nil) '("uid" "main"))
+                                    :ready)
+                 (gr8s.runtime:container-image-pull-backoff () :backoff)
+                 (gr8s.runtime:container-image-pull-error () :error)
+                 (gr8s.runtime:container-image-pending () :pending)))
+             (pulled () (gap-wait-for-pull runtime "app:1")))
+        (is (eq :pending (attempt)))
+        (pulled)
+        (is (eq :error (attempt)))
+        (is (eq :backoff (attempt)))
+        (incf now 11)
+        (is (eq :pending (attempt)) "the first back-off is 10s")
+        (pulled)
+        (is (eq :error (attempt)))
+        (incf now 11)
+        (is (eq :backoff (attempt)) "the second is 20s")
+        (incf now 10)
+        (is (eq :pending (attempt)))
+        (setf failing nil)
+        (pulled)
+        (is (eq :ready (attempt)))
+        (setf failing t)
+        (is (eq :pending (attempt)) "under Always the next start pulls again")
+        (pulled)
+        (is (eq :error (attempt)))
+        (incf now 11)
+        (is (eq :pending (attempt)) "the success reset the back-off to 10s")))))
+
+(test pull-policy-always-pulls-for-every-start
+  (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+         (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
+         (pulls 0))
+    (with-replaced-functions ((gr8s.runtime.containerd::cri-image-present-p (constantly t))
+                              (gr8s.kubelet::pull-image-with-credentials
+                               (lambda (&rest arguments) (declare (ignore arguments)) (incf pulls))))
+      (flet ((attempt (container)
+               (handler-case (progn (gr8s.kubelet::ensure-container-image runtime "app:latest" "Always"
+                                                                          (constantly nil) (list "uid" container))
+                                    :ready)
+                 (gr8s.runtime:container-image-pending () :pending))))
+        (is (eq :pending (attempt "main")))
+        (is (eq :pending (attempt "side")) "a sibling waits for the same pull")
+        (gap-wait-for-pull runtime "app:latest")
+        (is (= 1 pulls))
+        (is (eq :ready (attempt "main")) "the pull serves the starts that waited for it")
+        (is (eq :ready (attempt "side")))
+        (is (eq :pending (attempt "main")) "a later start, even at once, re-resolves the tag")
+        (gap-wait-for-pull runtime "app:latest")
+        (is (= 2 pulls))))))
+
+(test pod-ready-to-start-containers-follows-the-sandbox
+  (flet ((sandbox (state) (gr8s.runtime.containerd::make-cri-pod-sandbox-info :id "s" :state state))
+         (status-of (condition) (gethash "status" condition)))
+    (is (equal "True" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition
+                                  (sandbox gr8s.cri.v1::+podsandboxstate-sandbox_ready+) #("10.0.0.5")))))
+    (is (equal "False" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition
+                                   (sandbox gr8s.cri.v1::+podsandboxstate-sandbox_ready+) #())))
+        "a sandbox is not ready until it is networked")
+    (is (equal "False" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition
+                                   (sandbox gr8s.cri.v1::+podsandboxstate-sandbox_notready+) #("10.0.0.5")))))
+    (is (equal "False" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition nil #("10.0.0.5"))))))
+  (with-temporary-store (store path)
+    (declare (ignorable path))
+    (let* ((now 4000000000) (gr8s.kubelet::*pod-condition-clock* (lambda () now))
+           (pod (create-pod store (grace-pod)))
+           (pending (gr8s.kubelet::add-pod-status-conditions store pod (gr8s.kubelet::pod-status "Pending")))
+           (condition (aref (gethash "conditions" pending) 1)))
+      (is (equal "PodScheduled" (gethash "type" (aref (gethash "conditions" pending) 0))))
+      (is (equal "PodReadyToStartContainers" (gethash "type" condition)) "listed right after PodScheduled")
+      (is (equal "False" (gethash "status" condition)))
+      (incf now 5)
+      (let* ((running (gr8s.kubelet::add-pod-status-conditions
+                       store pod (gr8s.resources::core-object
+                                  "phase" "Pending" "podIP" "10.0.0.5"
+                                  "conditions" (vector (gr8s.resources::core-object
+                                                        "type" "PodReadyToStartContainers" "status" "True")))))
+             (ready (condition-status-for-test running "PodReadyToStartContainers")))
+        (is (equal "True" (gethash "status" ready)))
+        (is (not (equal (gethash "lastTransitionTime" condition) (gethash "lastTransitionTime" ready)))))))
+  (is (equal "True" (gr8s.kubelet::pod-ready-to-start-containers-status
+                     (gr8s.resources::core-object "phase" "Running" "podIP" "10.0.0.5")))
+      "a report without the condition counts an unfinished Pod with an IP as networked")
+  (is (equal "False" (gr8s.kubelet::pod-ready-to-start-containers-status
+                      (gr8s.resources::core-object "phase" "Running" "podIP" "10.0.0.5"
+                                                   "conditions" (vector (gr8s.resources::core-object
+                                                                         "type" "PodReadyToStartContainers"
+                                                                         "status" "False")))))))
+
+(test a-pod-past-its-deadline-is-killed-with-its-grace-period
+  (let ((deadlines nil) (gr8s.kubelet::*pod-deletion-clock* (lambda () 1000)))
+    (with-replaced-functions ((gr8s.kubelet::stop-pod-past-deadline
+                               (lambda (runtime pod deadline) (declare (ignore runtime pod)) (push deadline deadlines))))
+      (let ((status (gr8s.kubelet::fail-pod-past-deadline nil (grace-pod 45))))
+        (is (equal "DeadlineExceeded" (gethash "reason" status)))
+        (is (gr8s.kubelet::pod-failed-past-deadline-p status)))
+      (gr8s.kubelet::fail-pod-past-deadline nil (parse-pod *valid-pod-json*))
+      (is (equal '(1030 1045) deadlines) "the Pod's terminationGracePeriodSeconds, 30 by default")))
+  (is (not (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.kubelet::pod-status "Failed" :reason "Evicted"))))
+  (let ((runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/")))
+    (with-replaced-functions ((gr8s.kubelet::containerd-owned-sandbox (constantly nil))
+                              (gr8s.kubelet::poll-runtime-pod-deletion
+                               (lambda (&rest arguments) (declare (ignore arguments)) (error "nothing left to stop"))))
+      (finishes (gr8s.kubelet::stop-pod-past-deadline runtime (grace-pod) 2000)))))
+
+(test a-failed-post-start-hook-kills-its-container-through-pre-stop
+  (let* ((pod (parse-pod "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"p\",\"uid\":\"u1\"},\"spec\":{\"terminationGracePeriodSeconds\":45,\"containers\":[{\"name\":\"c\",\"image\":\"a:1\",\"lifecycle\":{\"postStart\":{\"exec\":{\"command\":[\"false\"]}},\"preStop\":{\"exec\":{\"command\":[\"true\"]}}}}]}}"))
+         (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
+         (stops nil))
+    (with-replaced-functions ((gr8s.kubelet::containerd-sandbox-address (constantly "10.0.0.5"))
+                              (gr8s.kubelet::run-container-hook (lambda (&rest arguments) (declare (ignore arguments))
+                                                                  (values nil "exit 1")))
+                              (gr8s.kubelet::record-container-lifecycle-event (constantly nil))
+                              (gr8s.kubelet::cri-container-status
+                               (lambda (socket id &rest options) (declare (ignore socket options))
+                                 (gr8s.runtime.containerd::make-cri-container-info :id id :name "c")))
+                              (gr8s.kubelet::stop-container-with-pre-stop
+                               (lambda (runtime pod info deadline address)
+                                 (declare (ignore runtime pod))
+                                 (push (list (gr8s.runtime.containerd::cri-container-info-id info)
+                                             (- deadline (get-universal-time)) address)
+                                       stops))))
+      (gr8s.kubelet::start-container-post-start-hook runtime pod (aref (pod-containers pod) 0) "cid" "sid")
+      (loop repeat 200 while (gr8s.kubelet::container-post-start-pending-p runtime "cid") do (sleep 0.01))
+      (is (= 1 (length stops)))
+      (when stops
+        (destructuring-bind (id grace address) (first stops)
+          (is (equal "cid" id))
+          (is (<= 43 grace 45) "the Pod's grace period")
+          (is (equal "10.0.0.5" address)))))))

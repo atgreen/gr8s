@@ -76,6 +76,21 @@ meaning to.
   retry it as a conflict.
 - A watch without `timeoutSeconds` lasts 30 to 60 minutes, as upstream's does, not 5.
   Any positive `timeoutSeconds` is accepted; values over 3600 were refused.
+- A failing image pull backs off as the kubelet's does: 10 seconds, doubling with each
+  failure in a row to 5 minutes, and back to 10 seconds after a pull succeeds. It
+  retried every 10 seconds however long the registry kept refusing.
+- Under pull policy Always each container start pulls the image again, as the kubelet
+  re-resolves the tag on every start. Only the containers that waited for a pull start
+  on it; a pull finished within the last minute satisfied any start.
+- Pods carry the `PodReadyToStartContainers` condition, after `PodScheduled`: False
+  until the node has made the Pod's sandbox and given it a network, then True, as the
+  kubelet has reported since v1.29.
+- A Pod past its `activeDeadlineSeconds` is stopped as a deleted Pod is: preStop hooks
+  run and its containers get its `terminationGracePeriodSeconds`. They were killed at
+  once. It stays Failed with reason DeadlineExceeded and is not started again.
+- A container whose postStart hook fails is stopped as upstream's killContainer stops
+  it: its preStop hook runs and it gets the Pod's grace period, at least 2 seconds.
+  The hook was skipped.
 
 ### Fixed
 

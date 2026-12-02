@@ -136,9 +136,12 @@
                             (record-container-lifecycle-event
                              runtime (pod-uid pod) (container-spec-name spec) container-id "FailedPostStartHook"
                              (format nil "PostStartHook failed: ~A" message) "Warning")
+                            ;; As upstream's killContainer: the preStop hook runs, then the
+                            ;; signal, with the Pod's grace period and at least the 2s minimum.
                             (ignore-errors
-                             (cri-stop-container (containerd-runtime-socket-path runtime) container-id
-                                                 :grace-period grace))))
+                             (stop-container-with-pre-stop
+                              runtime pod (cri-container-status (containerd-runtime-socket-path runtime) container-id)
+                              (+ (funcall *pod-deletion-clock*) grace) address))))
                      (forget-container-hook-job manager container-id)))
                  :name (format nil "postStart ~A/~A" (pod-name pod) (container-spec-name spec)))))))))
 

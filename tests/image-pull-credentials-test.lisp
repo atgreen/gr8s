@@ -349,8 +349,11 @@
         (signals gr8s.runtime::container-image-pending (ensure bad))
         (wait-for-credentialed-pull runtime "a:1" (list bad))
         (signals gr8s.runtime::container-image-pull-error (ensure bad))
+        ;; Pull policy Always pulls again for a later start, as the kubelet re-resolves the tag.
+        (signals gr8s.runtime::container-image-pending (ensure good))
+        (wait-for-credentialed-pull runtime "a:1" (list good))
         (is (ensure good) "another Pod's failure doesn't hold up working credentials")
-        (is (equal (list bad nil good) attempts))))))
+        (is (equal (list good bad nil good) attempts))))))
 
 (test pull-requests-carry-the-credential-on-the-wire
   (let ((requests nil))

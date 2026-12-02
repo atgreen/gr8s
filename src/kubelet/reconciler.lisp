@@ -235,9 +235,38 @@ from creation charged a Pod for the time it waited to be scheduled."
   (and (hash-table-p status) (equal "Failed" (gethash "phase" status))
        (equal "DeadlineExceeded" (gethash "reason" status))))
 
+(defun pod-termination-grace-seconds (pod)
+  "Return POD's spec.terminationGracePeriodSeconds, 30 when unset as the API defaults it."
+  (let ((grace (gethash "terminationGracePeriodSeconds" (gethash "spec" (pod-to-object pod)))))
+    (if (and (integerp grace) (>= grace 0)) grace 30)))
+
+(defgeneric stop-pod-past-deadline (runtime pod deadline)
+  (:documentation "Stop POD, whose active deadline has passed, by DEADLINE without holding up
+reconciliation.")
+  (:method ((runtime t) pod deadline)
+    (declare (ignore deadline))
+    (runtime-delete runtime (pod-uid pod)))
+  (:method ((runtime containerd-runtime) pod deadline)
+    ;; As the kubelet's killPod with the Pod's grace period: preStop hooks run and each
+    ;; container gets SIGTERM, then SIGKILL at DEADLINE. The shutdown is the one a deleted
+    ;; Pod gets, run as a background job; each pass polls it until it is done, and a sandbox
+    ;; already gone with no job left needs nothing more.
+    (let ((controller (gr8s.runtime.containerd:containerd-runtime-deletions runtime)))
+      (when (or (containerd-owned-sandbox runtime (pod-uid pod))
+                (bt:with-lock-held ((deletion-controller-lock controller))
+                  (gethash (pod-uid pod) (deletion-controller-jobs controller))))
+        (begin-terminating-container-probes runtime (pod-uid pod))
+        (handler-case (poll-runtime-pod-deletion controller runtime pod deadline)
+          ;; The Pod has failed either way; the next pass stops what is left.
+          (runtime-error (condition)
+            (format *error-output* "gr8s Pod ~A/~A deadline shutdown failed: ~A~%"
+                    (pod-namespace pod) (pod-name pod) (runtime-error-message condition))))))))
+
 (defun fail-pod-past-deadline (runtime pod)
-  "Stop an expired Pod's containers and report the terminal status a kubelet reports."
-  (runtime-delete runtime (pod-uid pod))
+  "Stop an expired Pod's containers and report the terminal status a kubelet reports.
+As upstream's kubelet does, the containers are killed with the Pod's terminationGracePeriodSeconds
+and their preStop hooks run; they were killed at once, without preStop."
+  (stop-pod-past-deadline runtime pod (+ (funcall *pod-deletion-clock*) (pod-termination-grace-seconds pod)))
   (pod-status "Failed" :reason "DeadlineExceeded"
                        :message "Pod was active on the node longer than the specified deadline"))
 
@@ -485,7 +514,8 @@ killer."
    observedGeneration once the observation matches the Pod's resourceVersion."
   (when (runtime-runs-containers-p (reconciler-runtime reconciler))
     (let ((observed (pod-observed-status (reconciler-store reconciler) pod)))
-      ;; A Pod already failed for its deadline stays failed and is never started again.
+      ;; A Pod already failed for its deadline stays failed while its graceful stop finishes,
+      ;; and is never started again.
       (when (or (pod-active-deadline-exceeded-p pod observed) (pod-failed-past-deadline-p observed))
         (return-from converge-running-pod (fail-pod-past-deadline (reconciler-runtime reconciler) pod))))
     (let ((evicted (pod-recorded-eviction reconciler pod)))

@@ -545,7 +545,8 @@ The runtime mounts the image itself, and it fails the container if a subPath isn
     (ensure-container-image runtime reference
                             (gethash "pullPolicy" source (default-image-pull-policy reference))
                             (lambda ()
-                              (pod-image-pull-credentials runtime pod (container-spec-name container) reference)))
+                              (pod-image-pull-credentials runtime pod (container-spec-name container) reference))
+                            (list (pod-uid pod) (container-spec-name container) (gethash "name" mount)))
     (make-instance 'gr8s.cri.v1::mount
                    :container-path (gethash "mountPath" mount)
                    :image (make-instance

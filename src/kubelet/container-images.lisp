@@ -10,15 +10,36 @@
 (in-package #:gr8s.kubelet)
 
 (defparameter +image-pull-backoff-seconds+ 10
-  "How long a failed pull is reported before another is attempted.")
+  "How long the first failed pull of an image is reported before another is attempted: the
+kubelet's initial image pull back-off.")
 
-(defparameter +image-pull-always-freshness-seconds+ 60
-  "How long a finished pull satisfies pull policy Always, so a Pod's containers share one.")
+(defparameter +image-pull-max-backoff-seconds+ 300
+  "The longest image pull back-off: as the kubelet's, each failure in a row doubles it up to this.")
 
 (defstruct image-pull-job
   "Track the one background pull of an image: :pulling, :done or :failed.
-REPORTED holds the containers already told of its failure, which then see a back-off."
-  (state :pulling) message finished-at thread (reported (make-hash-table :test #'equal)))
+REPORTED holds the containers already told of its failure, which then see a back-off.
+WAITING holds the containers that waited for this pull: under pull policy Always each may
+start on it once, and a later start pulls again. PRIOR-BACKOFF is the back-off of the failed
+pull it retries, BACKOFF its own once it has failed."
+  (state :pulling) message finished-at thread (reported (make-hash-table :test #'equal))
+  (waiting (make-hash-table :test #'equal)) prior-backoff backoff)
+
+(defun next-image-pull-backoff (prior)
+  "Return the back-off after a failed pull that retried one backed off for PRIOR seconds
+(NIL for a first failure).
+As the kubelet's flowcontrol back-off: 10s, then doubling to 300s."
+  (if prior
+      (min +image-pull-max-backoff-seconds+ (* 2 prior))
+      +image-pull-backoff-seconds+))
+
+(defun retried-image-pull-backoff (previous now)
+  "Return the back-off a new pull replacing PREVIOUS at NOW continues from, or NIL to start afresh.
+Only a failed pull carries its back-off on. A success resets it, and so, as the kubelet's back-off
+forgets an entry idle for twice the maximum, does a failure older than 600s."
+  (when (and previous (eq :failed (image-pull-job-state previous)) (image-pull-job-backoff previous)
+             (< (- now (image-pull-job-finished-at previous)) (* 2 +image-pull-max-backoff-seconds+)))
+    (image-pull-job-backoff previous)))
 
 (defstruct image-pull-manager
   "Own one runtime's background image pulls by image name."
@@ -38,10 +59,15 @@ no managed mirror fields retains the previous external-containerd behavior."
         (gr8s.image-distribution::ensure-containerd-registry-host-config
          directory host port)))))
 
-(defun start-image-pull (runtime manager image credentials)
-  "Replace the pull record of IMAGE and CREDENTIALS with a running background pull."
-  (let ((job (make-image-pull-job)) (clock *container-lifecycle-clock*))
-    (setf (gethash (image-pull-job-key image credentials) (image-pull-manager-jobs manager)) job
+(defun start-image-pull (runtime manager image credentials &optional requester)
+  "Replace the pull record of IMAGE and CREDENTIALS with a running background pull, which
+REQUESTER, the container asking, waits for."
+  (let* ((key (image-pull-job-key image credentials)) (clock *container-lifecycle-clock*)
+         (job (make-image-pull-job
+               :prior-backoff (retried-image-pull-backoff
+                               (gethash key (image-pull-manager-jobs manager)) (funcall clock)))))
+    (setf (gethash requester (image-pull-job-waiting job)) t)
+    (setf (gethash key (image-pull-manager-jobs manager)) job
           (image-pull-job-thread job)
           (bt:make-thread
            (lambda ()
@@ -56,6 +82,7 @@ no managed mirror fields retains the previous external-containerd behavior."
                  (bt:with-lock-held ((image-pull-manager-lock manager))
                    (setf (image-pull-job-state job) :failed
                          (image-pull-job-message job) (princ-to-string condition)
+                         (image-pull-job-backoff job) (next-image-pull-backoff (image-pull-job-prior-backoff job))
                          (image-pull-job-finished-at job) (funcall clock))))))
            :name (format nil "image pull ~A" image)))
     job))
@@ -74,7 +101,9 @@ which an image naming neither a tag nor a digest has (parsers.ParseImageName), e
   "Return once IMAGE may be used under pull POLICY, or signal why its container must wait.
 CREDENTIALS is called for the registry credentials only if a pull is needed. A failed pull is
 reported to REQUESTER, its container, as ErrImagePull once and then as ImagePullBackOff until
-the next pull, as a kubelet reports it."
+the next pull, as a kubelet reports it. Under pull policy Always each start pulls, as the
+kubelet re-resolves the tag on every container start: a finished pull satisfies only the
+containers that waited for it, each once."
   (let ((socket (containerd-runtime-socket-path runtime)))
     (when (or (equal policy "Never")
               (and (equal policy "IfNotPresent") (cri-image-present-p socket image)))
@@ -88,13 +117,16 @@ the next pull, as a kubelet reports it."
         (let* ((job (gethash (image-pull-job-key image credentials) (image-pull-manager-jobs manager)))
                (age (and job (image-pull-job-finished-at job) (- now (image-pull-job-finished-at job)))))
           (cond
-            ((null job) (start-image-pull runtime manager image credentials))
-            ((eq :pulling (image-pull-job-state job)))
+            ((null job) (start-image-pull runtime manager image credentials requester))
+            ((eq :pulling (image-pull-job-state job))
+             (setf (gethash requester (image-pull-job-waiting job)) t))
             ((eq :done (image-pull-job-state job))
-             (when (or (equal policy "IfNotPresent") (< age +image-pull-always-freshness-seconds+))
+             ;; The pull runs in the background, so the container that asked for it starts on
+             ;; a later pass; that start, and its siblings' that waited too, use this pull.
+             (when (or (equal policy "IfNotPresent") (remhash requester (image-pull-job-waiting job)))
                (return-from ensure-container-image t))
-             (start-image-pull runtime manager image credentials))
-            ((< age +image-pull-backoff-seconds+)
+             (start-image-pull runtime manager image credentials requester))
+            ((< age (image-pull-job-backoff job))
              (let ((reported (and requester (gethash requester (image-pull-job-reported job)))))
                (when requester (setf (gethash requester (image-pull-job-reported job)) t))
                (if reported
@@ -103,5 +135,5 @@ the next pull, as a kubelet reports it."
                           :message (format nil "Back-off pulling image ~S: ErrImagePull: ~A"
                                            image (image-pull-job-message job)))
                    (error 'container-image-pull-error :image image :message (image-pull-job-message job)))))
-            (t (start-image-pull runtime manager image credentials)))))
+            (t (start-image-pull runtime manager image credentials requester)))))
       (error 'container-image-pending :message (format nil "Pulling image ~S" image)))))
