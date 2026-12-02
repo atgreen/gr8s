@@ -14,6 +14,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A control-plane member that stops just after publishing a Pod's status starts
+  again (podster-a6yw). A member resumes from its committed revision clock and
+  forgets the revisions it gave out above it, but the publication it saved at one
+  of those stayed, and every later start, of any release, refused it with "Pod
+  publication exceeds durable revision clock; recover Raft state". The member now
+  drops that publication, which is only a cache, and says so in its log.
+
 - A node can no longer have a Pod certificate made for a workload it doesn't run
   (podster-gcb6). The control plane took a node's certificate claim at its word, so
   a compromised node could have a request made, and with the built-in signer
