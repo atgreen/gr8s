@@ -78,8 +78,19 @@
             (error "Invalid Pod publication checkpoint"))
           (when (and pod (equal uid (pod-uid pod)) (equal desired (pod-resource-version pod)))
             (let ((number (parse-integer revision)))
-              (when (> number (pod-store-pod-revision store))
-                (error "Pod publication exceeds durable revision clock; recover Raft state"))
-              (setf (pod-status-revision pod) number
-                    (gethash uid (pod-store-pod-published-statuses store)) (gethash "status" record))))))))
+              ;; A member resumes from its committed clock and forgets the local
+              ;; revisions it allocated above it; stopping between a publication at
+              ;; one of those and the clock's save left a publication the clock had
+              ;; not reached. It is a cache: drop it, as a store without one would
+              ;; be (podster-a6yw). Past the reservation ceiling, no member issued it.
+              (cond ((> number (pod-store-pod-revision-ceiling store))
+                     (error "Pod publication exceeds durable revision clock; recover Raft state"))
+                    ((> number (pod-store-pod-revision store))
+                     (format *error-output*
+                             "~&gr8s: Pod publication for ~A/~A at revision ~D is past the committed clock ~D; dropped~%"
+                             (pod-namespace pod) (pod-name pod) number (pod-store-pod-revision store))
+                     (sb-posix:unlink (namestring path)))
+                    (t
+                     (setf (pod-status-revision pod) number
+                           (gethash uid (pod-store-pod-published-statuses store)) (gethash "status" record))))))))))
   store)

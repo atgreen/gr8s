@@ -539,3 +539,21 @@
   (is (not (gr8s.apiserver::store-lease-exempt-path-p "/api/v1/pods")))
   (is (not (gr8s.apiserver::store-lease-exempt-path-p "/apis/gr8s.io/v1/controlplanemembers")))
   (is (not (gr8s.apiserver::store-lease-exempt-path-p nil))))
+
+(test pod-publication-ahead-of-the-committed-clock-is-dropped-at-load
+  ;; A member stopping between a publication at a locally allocated revision and
+  ;; the save of its committed clock left a publication the clock had not reached,
+  ;; and every later start refused it (podster-a6yw).
+  (with-temporary-store (store root)
+    (let* ((pod (ha-make-pod store "ahead"))
+           (uid (gr8s.model::pod-uid pod)))
+      (gr8s.store::save-consensus-pod-revision-unlocked store)
+      (let ((clock (gr8s.store::pod-store-pod-revision store))
+            (path (gr8s.store::pod-publication-path store uid)))
+        (gr8s.store::persist-pod-publication store pod :status (gr8s.resources::core-object "phase" "Running")
+                                                       :revision (1+ clock))
+        (is (probe-file path))
+        (let ((reopened (gr8s.store::open-store root)))
+          (is (= clock (gr8s.store::pod-store-pod-revision reopened)))
+          (is (null (probe-file path)))
+          (is (null (gethash uid (gr8s.store::pod-store-pod-published-statuses reopened)))))))))
