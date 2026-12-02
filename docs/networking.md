@@ -654,7 +654,10 @@ secure.gravatar.com:443 TCP (policy)`) and OTel's attributes --
 `network.transport`, `k8s.namespace.name`, `k8s.pod.name`, `k8s.node.name` --
 plus `gr8s.flow.verdict`, `.reason`, `.direction`, `.policies` and
 `.peer.name`; a Gateway request adds its HTTP attributes and its trace id, so a
-logs backend links the record to its trace. The records share the spans'
+logs backend links the record to its trace. A gr8 sandbox's records also carry
+the program that made the connection (`process.executable.path`), the rule that
+decided it (`gr8s.flow.rule`), and whose run it was, from the Pod's labels
+(`gr8.user`, `gr8.command`, `gr8.run`). The records share the spans'
 queueing and limits, counted as `gr8s_otel_log_records_total`.
 
 
