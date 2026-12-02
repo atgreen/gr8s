@@ -1,0 +1,16 @@
+# gr8s's control-plane dashboard, for a Grafana whose dashboard sidecar loads
+# ConfigMaps labelled grafana_dashboard=1 (kube-prometheus-stack's default).
+# It reads job="apiserver": gr8s's :6443/metrics, scraped on the control-plane
+# nodes (see README.md).
+#   kubectl apply -k deploy/grafana
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+configMapGenerator:
+  - name: gr8s-dashboard
+    files:
+      - gr8s-dashboard.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"

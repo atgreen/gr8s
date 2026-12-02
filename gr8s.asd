@@ -774,6 +774,7 @@
                              (:file "policy-api-test")
                              (:file "pod-level-resources-test")
                              (:file "pod-topology-spread-test")
+                             (:file "scheduler-ranking-test")
                              (:file "env-files-test")
                              (:file "recursive-read-only-test")
                              (:file "user-namespaces-test")
