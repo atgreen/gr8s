@@ -528,6 +528,35 @@
                            :key (lambda (n) (gethash "id" n)) :test #'equal)))
         (is (equal "lucide-door-open" (gethash "icon" gateway)))))))
 
+(test a-gr8-sandboxs-refused-host-is-fixed-by-name-not-ipblock
+  ;; A gr8 sandbox reaches hosts by name through its node's egress proxy. For one
+  ;; refused an address, the fix is gr8 --allow or the policy's hosts, never an
+  ;; ipBlock for an address that changes with DNS (podster-udqy).
+  (flet ((objects (text) (coerce (com.inuoe.jzon:parse text) 'list)))
+    (let* ((topology (gr8s.server::build-network-topology
+                      (objects "[{\"metadata\":{\"namespace\":\"gr8\",\"name\":\"gr8-claude-x1\",
+                                   \"labels\":{\"gr8s.io/gr8-command\":\"claude\"}},
+                                  \"spec\":{\"containers\":[]},\"status\":{\"podIP\":\"10.80.0.7\"}},
+                                 {\"metadata\":{\"namespace\":\"gr8\",\"name\":\"web\",\"labels\":{\"app\":\"web\"}},
+                                  \"spec\":{\"containers\":[]},\"status\":{\"podIP\":\"10.80.0.8\"}}]")
+                      '() '() '() '()
+                      (objects "[{\"metadata\":{\"namespace\":\"gr8\",\"name\":\"no-egress\"},
+                                  \"spec\":{\"podSelector\":{},\"policyTypes\":[\"Egress\"]}}]")
+                      (objects "[{\"metadata\":{\"name\":\"gr8\",\"labels\":{\"kubernetes.io/metadata.name\":\"gr8\"}}}]"))))
+      (flet ((suggestion (pod)
+               (let ((entry (first (gr8s.server::network-explain-flows
+                                    topology
+                                    (list (network-test-flow "namespace" "gr8" "pod" pod "direction" "egress"
+                                                             "peerAddress" "203.0.113.8" "peerName" "api.example.com"
+                                                             "peerPort" 443 "verdict" "DROPPED"))))))
+                 (gethash "suggestion" (gethash "egress" (gethash "explanation" entry))))))
+        (let ((text (suggestion "gr8-claude-x1")))
+          (is (search "gr8 --allow api.example.com claude" text))
+          (is (search "hosts: [api.example.com]" text))
+          (is (null (search "ipBlock" text))))
+        ;; Any other Pod still gets the NetworkPolicy rule.
+        (is (search "ipBlock" (suggestion "web")))))))
+
 (test network-graph-explains-an-edges-connections-under-policy
   ;; podster-5hv.3: an edge's connections, explained by the policies the dataplane reads,
   ;; and a workload's card names the policies that isolate it.
