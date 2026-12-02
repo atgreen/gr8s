@@ -1704,11 +1704,13 @@ otherwise. Returns the updated Secret."
                    'gr8s.node.v1::credential-token-response
                    :request-id (slot-value request 'gr8s.node.v1::request-id)
                    :error-message (princ-to-string condition))))))
-       (bt:with-lock-held ((node-grpc-server-lock server))
-         (let ((session (gethash node-name (node-grpc-server-sessions server))))
-           (when session
-             (send-node-agent-envelope
-              session (make-server-envelope :credential-token-response response :sequence 0)))))))
+       ;; Session lock before server lock, as publication takes them: the session is
+       ;; found under the server's and sent to without it (podster-vmt6).
+       (let ((session (bt:with-lock-held ((node-grpc-server-lock server))
+                        (gethash node-name (node-grpc-server-sessions server)))))
+         (when session
+           (send-node-agent-envelope
+            session (make-server-envelope :credential-token-response response :sequence 0))))))
     (otherwise
      (error "Unexpected node-session payload ~S"
             (slot-value envelope 'gr8s.node.v1::payload-case)))))

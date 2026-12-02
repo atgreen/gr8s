@@ -39,6 +39,10 @@ the Kubernetes API version with a gr8s release suffix (see
   (podster-ms06). Before sending a witness a snapshot, the leader may offer the
   entries it still has; that offer wasn't sealed as every other one to a witness
   is, so the witness could read application writes, Secrets among them.
+- A node renewing a credential token while its desired state is published can no
+  longer hang the node sessions (podster-vmt6). The token reply took the server
+  lock and then the session's, the reverse of publication, so the two could wait on
+  each other forever, stopping registration, operations and heartbeats with them.
 - A sandbox can no longer end the node agent with a bad DNS query over TCP
   (podster-4crv). The egress DNS gate's TCP query thread handled no error, so a
   truncated frame, or any TCP query while the upstream resolver was down, ended the
