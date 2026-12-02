@@ -35,6 +35,11 @@ the Kubernetes API version with a gr8s release suffix (see
   with the reader's bearer token: in cleartext to an `http://` URL, or to another
   API path on a member, as a write the reader never asked for. It now follows only
   a redirect to the same path, and never from https to http.
+- One JSON Patch can no longer exhaust the API server's memory (podster-wdky).
+  Each `copy` could double the object, with no limit on operations, so a small
+  request built gigabytes before validation. As in Kubernetes, a patch now has at
+  most 10000 operations (413), and its copies may add no more than the request body
+  limit (422).
 - A witness can no longer join HA as a learner to read or write the store
   (podster-cwf5). A witness certificate was allowed to join as a learner, which is
   sent snapshots in full and whose entries a voter accepted unsealed. A witness

@@ -281,6 +281,9 @@
     ((and (numberp left) (numberp right)) (= left right))
     (t (eql left right))))
 
+(defparameter +json-patch-max-operations+ 10000
+  "The most operations a JSON Patch may have, as in Kubernetes (podster-wdky).")
+
 (defun apply-core-json-patch (object patch)
   "Apply an RFC 6902 JSON Patch (a JSON array) to OBJECT and return the result.
    Supports test, add, replace, remove, copy and move; \"test\" signals a 409 on
@@ -289,7 +292,13 @@
    unsupported."
   (unless (and (vectorp patch) (not (stringp patch)))
     (core-resource-error 400 "BadRequest" "JSON patch must be an array"))
-  (loop for operation across patch
+  ;; Each copy can double the object, so what copies add, like the operations, is
+  ;; bounded as Kubernetes bounds them: by the request body limit (podster-wdky).
+  (when (> (length patch) +json-patch-max-operations+)
+    (core-resource-error 413 "RequestEntityTooLarge" "The allowed maximum operations in a JSON patch is ~D, got ~D"
+                         +json-patch-max-operations+ (length patch)))
+  (loop with copied = 0
+        for operation across patch
         do (require-object operation "JSON patch operation")
            (let* ((op (gethash "op" operation))
                   (path (core-json-pointer (gethash "path" operation))))
@@ -314,6 +323,11 @@
                ((member op '("copy" "move") :test #'equal)
                 (let* ((from (core-json-pointer (gethash "from" operation)))
                        (value (copy-core-object (core-json-at object from))))
+                  (when (equal op "copy")
+                    (incf copied (length (gr8s.resources:stringify-to-utf-8-bytes value)))
+                    (when (> copied +max-request-body-bytes+)
+                      (core-resource-error 422 "Invalid" "JSON patch copies add more than ~D octets"
+                                           +max-request-body-bytes+)))
                   (when (and (equal op "move") (> (length path) (length from))
                              (equal from (subseq path 0 (length from))))
                     (core-resource-error 422 "Invalid" "Cannot move a value into its own descendant"))
