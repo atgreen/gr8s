@@ -20,6 +20,11 @@ the Kubernetes API version with a gr8s release suffix (see
   certificate now joins only as a witness; entries any learner sends are checked as
   a witness's are; and a member not given the seal key is sent a witness's
   snapshot, with no application state, whatever role it joined as.
+- A gr8 sandbox no longer gets real OAuth tokens from a refresh answered chunked
+  (podster-r0gv). The egress proxy read a chunked token response with its chunk
+  framing, couldn't parse it, and passed it to the sandbox whole. It now reads the
+  body without the framing, and a successful refresh it can't read is refused with
+  502 rather than passed on.
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
   HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
   `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by
