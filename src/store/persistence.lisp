@@ -743,10 +743,7 @@ other member gave it, and from then on it numbered Pods and Nodes by itself.")
 (defun get-pod-unlocked (store namespace name)
   "Return a Pod without locking, or signal a Kubernetes NotFound error."
   (or (gethash (pod-key namespace name) (pod-store-pods store))
-      (error 'kubernetes-error
-             :status-code 404
-             :reason "NotFound"
-             :message (format nil "Pod ~A/~A was not found" namespace name))))
+      (resource-not-found-error "pods" name)))
 
 (defun get-pod (store namespace name)
   "Return the Pod named NAME in NAMESPACE under STORE's lock."
@@ -811,10 +808,7 @@ while a foreign cluster carries status inside the watched Pod object."))
     (assign-generated-pod-name-unlocked store pod)
     (when (gethash (pod-key (pod-namespace pod) (pod-name pod))
                    (pod-store-pods store))
-      (error 'kubernetes-error
-             :status-code 409
-             :reason "AlreadyExists"
-             :message (format nil "Pod ~A already exists" (pod-name pod))))
+      (resource-already-exists-error "pods" (pod-name pod)))
     ;; The creating manager owns every field it set, the defaults included, as upstream records it.
     (when *apply-update-manager*
       (funcall (store-policy-track-create *store-policy*) pod))

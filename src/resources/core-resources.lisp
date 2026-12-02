@@ -168,6 +168,27 @@
   "Return the API version serialized for RESOURCE."
   (third (stored-resource-type resource)))
 
+(defun core-resource-group-resource (resource)
+  "Return (values PLURAL GROUP) naming collection RESOURCE as upstream's errors do:
+   (\"deployments\" \"apps\"), with GROUP \"\" for the core group. A custom resource's
+   internal key custom:GROUP/PLURAL names its CRD's group and plural."
+  (if (custom-resource-key-p resource)
+      (let* ((path (subseq resource (length "custom:"))) (slash (position #\/ path)))
+        (if slash (values (subseq path (1+ slash)) (subseq path 0 slash)) (values path "")))
+      (let* ((version (or (ignore-errors (core-resource-api-version resource)) "v1"))
+             (slash (position #\/ version)))
+        (values resource (if slash (subseq version 0 slash) "")))))
+
+(defun core-resource-not-found (resource name)
+  "Signal upstream's 404 for NAME in collection RESOURCE: `configmaps \"x\" not found`."
+  (multiple-value-bind (plural group) (core-resource-group-resource resource)
+    (gr8s.model:resource-not-found-error plural name group)))
+
+(defun core-resource-already-exists (resource name)
+  "Signal upstream's 409 for NAME in collection RESOURCE: `configmaps \"x\" already exists`."
+  (multiple-value-bind (plural group) (core-resource-group-resource resource)
+    (gr8s.model:resource-already-exists-error plural name group)))
+
 (defun core-resource-namespaced-p (resource)
   "Return whether RESOURCE is scoped to a namespace."
   (fourth (stored-resource-type resource)))
@@ -1506,7 +1527,7 @@ changes, only notes, and are applied here."
    Assumes the caller holds the store lock and returns the indexed object without
    copying, so the caller must not mutate it."
   (or (gethash (core-resource-key resource namespace name) (pod-store-resources store))
-      (core-resource-error 404 "NotFound" "~A ~A/~A was not found" (core-resource-kind resource) namespace name)))
+      (core-resource-not-found resource name)))
 
 (defgeneric get-core-resource (store resource namespace name)
   (:documentation "Return a private copy of the object for RESOURCE NAMESPACE NAME,
@@ -1615,7 +1636,9 @@ Operators filtering on generation changes see a deletion only by that bump."
                        (dns-subdomain-p (concatenate 'string prefix "x")))
             (core-resource-error 422 "Invalid" "metadata.generateName is invalid"))
           (loop repeat 8
-                for name = (concatenate 'string prefix (string-downcase (subseq (generate-uid) 0 5)))
+                ;; Upstream's SimpleNameGenerator: at most 58 prefix characters and five
+                ;; from "bcdfghjklmnpqrstvwxz2456789", so the name fits a DNS label.
+                for name = (funcall *pod-name-generator* prefix)
                 unless (gethash (core-resource-key resource namespace name) (pod-store-resources store))
                   do (setf (gethash "name" metadata) name) (return)
                 finally (core-resource-error 409 "AlreadyExists" "Could not allocate a unique generated name"))))
@@ -1630,7 +1653,7 @@ Operators filtering on generation changes see a deletion only by that bump."
              (revision (1+ (pod-store-resource-revision store)))
              (resources (copy-core-resource-index store)))
         (when (gethash key resources)
-          (core-resource-error 409 "AlreadyExists" "~A ~A/~A already exists" (core-resource-kind resource) namespace name))
+          (core-resource-already-exists resource name))
         (prepare-core-resource-metadata object nil revision)
         (apply-track-write nil object resource)
         (prepare-workload-write resource object nil)

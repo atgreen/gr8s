@@ -549,41 +549,93 @@ not be changed; add or replace entries instead."
     (kubernetes-error (condition)
       (unless (= 404 (kubernetes-error-status-code condition)) (error condition)))))
 
+(defun pod-list-continuation (store namespace labels fields continuation)
+  "Return (values REVISION LAST-KEY EXPIRED) for a Pod list: from CONTINUATION, a
+   token in template-list-page's format issued for this list, or the current Pod
+   revision and NIL. For a token whose revision the Pod journal no longer reaches,
+   EXPIRED is a token to go on from now, which the list answers with 410 Expired as
+   template-list-page does."
+  (let ((current (with-store-lock (store) (pod-store-pod-revision store))))
+    (if (zerop (length (or continuation "")))
+        (values current nil)
+        (let* ((token (gr8s.resources::decode-template-token store continuation namespace labels fields "pods"))
+               (revision (gethash "revision" token)) (last-key (gethash "lastKey" token)))
+          (when (or (> revision current)
+                    (< revision (with-store-lock (store) (pod-store-pod-watch-floor store)))
+                    (> (- (funcall gr8s.resources::*podtemplate-clock*) (gethash "issuedAt" token))
+                       gr8s.resources::*podtemplate-history-seconds*))
+            (return-from pod-list-continuation
+              (values current last-key
+                      (gr8s.resources::encode-template-token store namespace labels fields current last-key "pods"))))
+          (values revision last-key)))))
+
 (defun list-pods-response (store reconciler &optional (namespace "default"))
   "Answer a GET on the Pod collection in NAMESPACE. With ?watch, stream changes
    via pod-watch-response. Otherwise return a PodList: items in namespace/name
    order, each reconciled to its current status and kept only if it passes the
    request's label and field selectors, with the list's resourceVersion read
-   before the items so a following watch never misses a change."
+   before the items so a following watch never misses a change. ?limit and
+   ?continue page it as other kinds' lists are paged (template-list-page's
+   tokens), resuming after the last key returned; the items are the Pods as they
+   are when each page is read."
   (when (true-parameter-p (hunchentoot:parameter "watch"))
     (return-from list-pods-response (pod-watch-response store namespace)))
-  (let ((labels (core-selector-predicate (hunchentoot:parameter "labelSelector")))
-        (fields (core-selector-predicate (hunchentoot:parameter "fieldSelector") :fields t
-                                         :field-paths (pod-selector-field-paths)))
-        ;; Read before gathering items: a watch from here may repeat a change
-        ;; already in the list, which clients tolerate, but can never miss one.
-        (revision (with-store-lock (store) (pod-store-pod-revision store))))
-    (json-response
-     (json-object "apiVersion" "v1" "kind" "PodList"
-                  "metadata" (json-object "resourceVersion" (write-to-string revision))
-                  "items" (coerce
-                           ;; In key order, as etcd returns a list. Clients index into it.
-                           (let ((pods (sort (list-pods store namespace) #'string<
-                                             :key (lambda (pod) (format nil "~A/~A" (pod-namespace pod) (pod-name pod))))))
-                             ;; Each reconcile waits for the lock a reconciliation pass
-                             ;; holds while it starts or stops containers. Under churn a
-                             ;; list waited 30-99s for it with its lease held, and every
-                             ;; checkpoint drain timed out with the store closed
-                             ;; (podster-r8u8). So the list reconciles without its lease,
-                             ;; waiting out a checkpoint as a reconcile step does.
-                             (gr8s.store::call-with-store-request-suspended
-                              (lambda ()
-                                (loop for pod in pods
-                                      for object = (gr8s.store:call-waiting-out-store-checkpoints
-                                                    store (lambda () (pod-list-observed-object store reconciler pod)))
-                                      when (and object (funcall labels object) (funcall fields object))
-                                        collect object))))
-                           'vector)))))
+  (let* ((label-selector (or (hunchentoot:parameter "labelSelector") ""))
+         (field-selector (or (hunchentoot:parameter "fieldSelector") ""))
+         (labels (core-selector-predicate label-selector))
+         (fields (core-selector-predicate field-selector :fields t :field-paths (pod-selector-field-paths)))
+         (limit-text (hunchentoot:parameter "limit"))
+         (limit (when limit-text (ignore-errors (parse-integer limit-text))))
+         (continuation (hunchentoot:parameter "continue")))
+    (when (and limit-text (not (and limit (>= limit 0)))) (core-resource-error 400 "BadRequest" "Invalid limit"))
+    (when (and (plusp (length (or continuation "")))
+               (not (member (hunchentoot:parameter "resourceVersion") '(nil "") :test #'equal)))
+      (core-resource-error 400 "BadRequest" "specifying resource version is not allowed when using continue"))
+    ;; Read before gathering items: a watch from here may repeat a change
+    ;; already in the list, which clients tolerate, but can never miss one.
+    (multiple-value-bind (revision last-key expired)
+        (pod-list-continuation store namespace label-selector field-selector continuation)
+      (when expired
+        (return-from list-pods-response
+          (json-response (json-object "apiVersion" "v1" "kind" "Status" "status" "Failure" "code" 410 "reason" "Expired"
+                                      "message" "Resource list snapshot expired; continue at a newer revision or restart for a consistent full list"
+                                      "metadata" (json-object "continue" expired))
+                         410)))
+      (let* ((key (lambda (pod) (format nil "~A/~A" (pod-namespace pod) (pod-name pod))))
+             ;; In key order, as etcd returns a list. Clients index into it.
+             (pods (sort (remove-if (lambda (pod) (and last-key (string<= (funcall key pod) last-key)))
+                                    (list-pods store namespace))
+                         #'string< :key key))
+             ;; Tokens are signed with the key the first core write chooses; a store
+             ;; that has made none lists whole, as the old Pod list always did.
+             (wanted (and limit (plusp limit) (gr8s.store:pod-store-template-token-key store) limit))
+             (more nil) (last-returned nil)
+             (items
+               ;; Each reconcile waits for the lock a reconciliation pass
+               ;; holds while it starts or stops containers. Under churn a
+               ;; list waited 30-99s for it with its lease held, and every
+               ;; checkpoint drain timed out with the store closed
+               ;; (podster-r8u8). So the list reconciles without its lease,
+               ;; waiting out a checkpoint as a reconcile step does.
+               (gr8s.store::call-with-store-request-suspended
+                (lambda ()
+                  (loop with count = 0
+                        for (pod . rest) on pods
+                        for object = (gr8s.store:call-waiting-out-store-checkpoints
+                                      store (lambda () (pod-list-observed-object store reconciler pod)))
+                        when (and object (funcall labels object) (funcall fields object))
+                          collect object and do (incf count) (setf last-returned pod)
+                        ;; A page stops at its limit; Pods after it are the next page's.
+                        when (and wanted (= count wanted))
+                          do (setf more (and rest t)) (loop-finish)))))
+             (metadata (json-object "resourceVersion" (write-to-string revision))))
+        (when more
+          (setf (gethash "continue" metadata)
+                (gr8s.resources::encode-template-token store namespace label-selector field-selector
+                                                      revision (funcall key last-returned) "pods")))
+        (json-response
+         (json-object "apiVersion" "v1" "kind" "PodList" "metadata" metadata
+                      "items" (coerce items 'vector)))))))
 
 (defun get-pod-response (store reconciler name &optional (namespace "default"))
   "Answer a GET on one Pod: its object with the status a fresh reconcile reports.

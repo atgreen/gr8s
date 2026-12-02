@@ -133,6 +133,34 @@ meaning to.
   the node with the fewest budget violations before comparing the victims' priorities.
   Budgets were ignored.
 
+- NotFound and AlreadyExists are worded as upstream's: `configmaps "x" not found` and
+  `deployments.apps "web" already exists`, with details naming the object, its group
+  and its resource. They read `ConfigMap ns/x was not found`. Pods and Nodes say
+  `pods "x" not found` and `nodes "x" not found` too.
+- A 422 Invalid from creating, replacing or patching an object names it as upstream's
+  does, `Deployment.apps "bad" is invalid: <reason>`, and carries details with a
+  FieldValueInvalid cause, so clients that show causes have one to show.
+- A PUT to an object that doesn't exist creates it, answering 201, for the kinds whose
+  upstream strategy allows it: Roles, ClusterRoles and their bindings, ServiceAccounts,
+  Services, Endpoints, EndpointSlices, LimitRanges, Leases and Events. It needs create
+  permission as well as update. Other kinds still answer 404.
+- A generated name keeps at most 58 characters of `generateName` and adds five from
+  upstream's alphabet (`bcdfghjklmnpqrstvwxz2456789`), so it fits a DNS label. The
+  generic path added five hex characters to the whole prefix.
+- Probes in a Pod template, as in a Deployment, StatefulSet, DaemonSet, Job, CronJob,
+  ReplicationController or PodTemplate, get upstream's defaults: `timeoutSeconds` 1,
+  `periodSeconds` 10, `successThreshold` 1 and `failureThreshold` 3. Only Pods got them.
+  A template stored without them is compared defaulted, so gaining them rolls nothing.
+- Label selectors take upstream's grammar: `key>5` and `key<5` compare integer labels,
+  and `in`/`notin` need no space before the parenthesis (`env in(a,b)`).
+- Field selectors take upstream's selectable fields: for Pods `spec.schedulerName`,
+  `spec.hostNetwork` and `status.nominatedNodeName`; `status.phase` for Namespaces;
+  `status.successful` for Jobs; and `status.replicas` for ReplicaSets and
+  ReplicationControllers.
+- A Pod list honours `limit` and `continue`, with the tokens other lists use and 410
+  Expired once its revision is gone. It returned every Pod. Each page shows the Pods as
+  they are when it is read, resuming after the last one returned.
+
 ## [v1.37.2-gr8s.24] — 2026-12-02
 
 ### Fixed

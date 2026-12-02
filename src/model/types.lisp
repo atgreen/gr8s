@@ -26,6 +26,35 @@
                      (kubernetes-error-message condition))))
   (:documentation "Describe an HTTP-facing Kubernetes API failure."))
 
+(defun qualified-resource-name (resource group)
+  "Return RESOURCE qualified by GROUP as upstream's GroupResource.String() writes it:
+   \"configmaps\" for the core group, \"deployments.apps\" otherwise."
+  (if (or (null group) (string= group "")) resource (format nil "~A.~A" resource group)))
+
+(defun resource-status-details (resource group name)
+  "Return a Status details object as upstream's NewNotFound and NewAlreadyExists fill it:
+   name, group (omitted for the core group) and kind, which holds the resource."
+  (let ((details (make-hash-table :test #'equal)))
+    (when (and name (not (equal name ""))) (setf (gethash "name" details) name))
+    (unless (or (null group) (string= group "")) (setf (gethash "group" details) group))
+    (setf (gethash "kind" details) resource)
+    details))
+
+(defun resource-not-found-error (resource name &optional group)
+  "Signal upstream's 404 NotFound for RESOURCE (a plural, e.g. \"configmaps\") in GROUP:
+   `configmaps \"x\" not found`, with details naming the object."
+  (error 'kubernetes-error :status-code 404 :reason "NotFound"
+         :message (if (and name (not (equal name "")))
+                      (format nil "~A ~S not found" (qualified-resource-name resource group) name)
+                      (format nil "~A not found" (qualified-resource-name resource group)))
+         :details (resource-status-details resource group name)))
+
+(defun resource-already-exists-error (resource name &optional group)
+  "Signal upstream's 409 AlreadyExists for RESOURCE in GROUP: `configmaps \"x\" already exists`."
+  (error 'kubernetes-error :status-code 409 :reason "AlreadyExists"
+         :message (format nil "~A ~S already exists" (qualified-resource-name resource group) name)
+         :details (resource-status-details resource group name)))
+
 (defparameter *pod-resize-update* nil
   "True while the resize subresource writes, the only way to change container resources.")
 

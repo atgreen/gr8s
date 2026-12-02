@@ -9,6 +9,10 @@
 ;;;; Forbidden message, strategic merge directives, finalizer deletion, image pull back-off
 ;;;; and pull policy Always, PodReadyToStartContainers, and the deadline and postStart kills.
 
+;;;; Forbidden message, strategic merge directives and finalizer deletion; and in the API,
+;;;; NotFound/AlreadyExists/Invalid wording, create on update, generated names, template probe
+;;;; defaults, label and field selectors, and Pod list paging.
+
 (in-package #:gr8s/tests)
 (def-suite upstream-parity :in gr8s)
 (in-suite upstream-parity)
@@ -602,3 +606,158 @@
           (dear (list* 0 (parity-node :name "b") (list (parity-labelled-pod "high" :priority 100)))))
       (is (gr8s.resources::preemption-plan-better-p dear cheap))
       (is (not (gr8s.resources::preemption-plan-better-p cheap dear))))))
+
+(defun parity-error (function)
+  "Return the kubernetes-error FUNCTION signals, or NIL."
+  (handler-case (progn (funcall function) nil)
+    (gr8s.model:kubernetes-error (condition) condition)))
+
+(test not-found-and-already-exists-are-worded-as-upstream
+  (let ((missing (parity-error (lambda () (gr8s.resources::core-resource-not-found "configmaps" "x")))))
+    (is (= 404 (gr8s.model:kubernetes-error-status-code missing)))
+    (is (equal "configmaps \"x\" not found" (gr8s.model:kubernetes-error-message missing)))
+    (let ((details (gr8s.model:kubernetes-error-details missing)))
+      (is (equal "x" (gethash "name" details)))
+      (is (equal "configmaps" (gethash "kind" details)))
+      (is (null (nth-value 1 (gethash "group" details))) "the core group is omitted")))
+  (let ((taken (parity-error (lambda () (gr8s.resources::core-resource-already-exists "deployments" "web")))))
+    (is (= 409 (gr8s.model:kubernetes-error-status-code taken)))
+    (is (equal "deployments.apps \"web\" already exists" (gr8s.model:kubernetes-error-message taken)))
+    (is (equal "apps" (gethash "group" (gr8s.model:kubernetes-error-details taken)))))
+  (is (equal '("widgets" "example.com")
+             (multiple-value-list (gr8s.resources::core-resource-group-resource "custom:example.com/widgets"))))
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (is (equal "configmaps \"absent\" not found"
+               (gr8s.model:kubernetes-error-message
+                (parity-error (lambda () (gr8s.resources::get-core-resource store "configmaps" "default" "absent"))))))))
+
+(test an-invalid-error-names-the-object-and-carries-a-cause
+  (let* ((bare (make-condition 'gr8s.model:kubernetes-error :status-code 422 :reason "Invalid"
+                                                           :message "spec.replicas must be a nonnegative int32"))
+         (worded (gr8s.apiserver::invalid-error-with-details bare "Deployment" "apps" "bad"))
+         (details (gr8s.model:kubernetes-error-details worded))
+         (cause (aref (gethash "causes" details) 0)))
+    (is (equal "Deployment.apps \"bad\" is invalid: spec.replicas must be a nonnegative int32"
+               (gr8s.model:kubernetes-error-message worded)))
+    (is (equal '("bad" "apps" "Deployment")
+               (list (gethash "name" details) (gethash "group" details) (gethash "kind" details))))
+    (is (equal "FieldValueInvalid" (gethash "reason" cause)))
+    (is (equal "spec.replicas" (gethash "field" cause)))
+    (is (equal "spec.replicas must be a nonnegative int32" (gethash "message" cause))))
+  (is (null (gr8s.apiserver::invalid-message-field "data and binaryData overlap")))
+  (is (equal "metadata.generateName" (gr8s.apiserver::invalid-message-field "metadata.generateName is invalid")))
+  ;; A validator's bare 422 gets the details at the request boundary; a webhook's denial does not.
+  (flet ((through (message)
+           (parity-error (lambda ()
+                           (gr8s.apiserver::call-with-invalid-details
+                            "configmaps" (lambda () "cm")
+                            (lambda () (gr8s.resources::core-resource-error 422 "Invalid" message)))))))
+    (is (equal "ConfigMap \"cm\" is invalid: data is too big" (gr8s.model:kubernetes-error-message (through "data is too big"))))
+    (is (null (gr8s.model:kubernetes-error-details (through "admission webhook \"w\" denied the request: no"))))))
+
+(test generated-names-cut-the-prefix-and-use-upstreams-alphabet
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (let* ((prefix (make-string 70 :initial-element #\a))
+           (created (gr8s.resources::create-core-resource
+                     store "configmaps"
+                     (gr8s.resources::core-object "apiVersion" "v1" "kind" "ConfigMap"
+                                                  "metadata" (gr8s.resources::core-object "generateName" prefix))
+                     "default"))
+           (name (gethash "name" (gethash "metadata" created))))
+      (is (= 63 (length name)))
+      (is (equal (subseq prefix 0 58) (subseq name 0 58)))
+      (is (every (lambda (character) (find character "bcdfghjklmnpqrstvwxz2456789")) (subseq name 58))))))
+
+(test a-put-to-a-missing-object-creates-only-where-upstream-allows-it
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (dolist (resource '("roles" "rolebindings" "clusterroles" "clusterrolebindings" "serviceaccounts"
+                        "endpoints" "endpointslices" "limitranges" "leases" "events"))
+      (is-true (gr8s.apiserver::core-resource-put-creates-p store resource "default" "absent") "~A" resource))
+    (dolist (resource '("configmaps" "secrets" "deployments" "namespaces"))
+      (is (null (gr8s.apiserver::core-resource-put-creates-p store resource "default" "absent")) "~A" resource))
+    (setf (gethash (gr8s.resources::core-resource-key "roles" "default" "present") (gr8s.store::pod-store-resources store))
+          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "present" "namespace" "default")))
+    (is (null (gr8s.apiserver::core-resource-put-creates-p store "roles" "default" "present")))))
+
+(test pod-templates-get-the-probe-defaults-pods-get
+  (let* ((probe (lambda () (gr8s.resources::core-object "httpGet" (gr8s.resources::core-object "port" 80))))
+         (spec (gr8s.resources::core-object
+                "containers" (vector (gr8s.resources::core-object "name" "c" "image" "i:1"
+                                                                  "livenessProbe" (funcall probe)
+                                                                  "readinessProbe" (gr8s.resources::core-object
+                                                                                    "tcpSocket" (gr8s.resources::core-object "port" 80)
+                                                                                    "periodSeconds" 5)))
+                "initContainers" (vector (gr8s.resources::core-object "name" "i" "image" "i:1" "startupProbe" (funcall probe)))))
+         (template (gr8s.resources::core-object "metadata" (gr8s.resources::core-object) "spec" spec))
+         (defaulted (gr8s.resources::defaulted-pod-template template)))
+    (gr8s.resources::default-pod-template-spec-object spec)
+    (let* ((container (aref (gethash "containers" spec) 0))
+           (liveness (gethash "livenessProbe" container)))
+      (is (equal '(1 10 1 3) (mapcar (lambda (field) (gethash field liveness))
+                                     '("timeoutSeconds" "periodSeconds" "successThreshold" "failureThreshold"))))
+      (is (equal "HTTP" (gethash "scheme" (gethash "httpGet" liveness))))
+      (is (= 5 (gethash "periodSeconds" (gethash "readinessProbe" container))) "a set value stays")
+      (is (= 3 (gethash "failureThreshold" (gethash "startupProbe" (aref (gethash "initContainers" spec) 0))))))
+    ;; A template stored before these defaults compares equal to one stored since.
+    (is (equalp defaulted (gr8s.resources::defaulted-pod-template template)))))
+
+(test label-selectors-parse-as-upstreams-do
+  (flet ((matches (selector labels)
+           (funcall (gr8s.apiserver::core-selector-predicate selector)
+                    (gr8s.resources::core-object "metadata" (gr8s.resources::core-object
+                                                             "labels" (apply #'gr8s.resources::core-object labels))))))
+    (is-true (matches "env in(a,b)" '("env" "a")))
+    (is-true (matches "env notin (a, b)" '("env" "c")))
+    (is (not (matches "env notin(a,b)" '("env" "b"))))
+    (is-true (matches "tier,env in (a),!gone" '("env" "a" "tier" "x")))
+    (is-true (matches "n>5" '("n" "6")))
+    (is (not (matches "n > 5" '("n" "5"))))
+    (is-true (matches "n<5" '("n" "-1")))
+    (is (not (matches "n<5" '("n" "x"))) "a label that isn't an integer never matches")
+    (is (not (matches "n<5" '())))
+    (is-true (matches "a = b" '("a" "b")))
+    (is-true (matches "a==" '("a" ""))))
+  (is (= 400 (gr8s.model:kubernetes-error-status-code
+              (parity-error (lambda () (gr8s.apiserver::core-selector-predicate "n>five"))))))
+  (is (= 400 (gr8s.model:kubernetes-error-status-code
+              (parity-error (lambda () (gr8s.apiserver::core-selector-predicate "env in a")))))))
+
+(test field-selectors-read-upstreams-selectable-fields
+  (flet ((matches (selector object &optional paths)
+           (funcall (gr8s.apiserver::core-selector-predicate
+                     selector :fields t :field-paths (or paths (gr8s.apiserver::pod-selector-field-paths)))
+                    object)))
+    (let ((pod (gr8s.resources::core-object "kind" "Pod" "metadata" (gr8s.resources::core-object "name" "p")
+                                            "spec" (gr8s.resources::core-object "schedulerName" "custom")
+                                            "status" (gr8s.resources::core-object "nominatedNodeName" "n1"))))
+      (is-true (matches "spec.hostNetwork=false" pod))
+      (is-true (matches "spec.schedulerName=custom,status.nominatedNodeName=n1" pod)))
+    (let ((job (gr8s.resources::core-object "kind" "Job" "metadata" (gr8s.resources::core-object "name" "j")
+                                            "status" (gr8s.resources::core-object "succeeded" 2))))
+      (is-true (matches "status.successful=2" job (gr8s.resources::core-resource-field-paths "jobs")))
+      (is-true (matches "status.successful=0" (gr8s.resources::core-object "kind" "Job" "metadata" (gr8s.resources::core-object))
+                        (gr8s.resources::core-resource-field-paths "jobs"))))
+    (is-true (matches "status.phase=Active"
+                      (gr8s.resources::core-object "kind" "Namespace" "metadata" (gr8s.resources::core-object)
+                                                   "status" (gr8s.resources::core-object "phase" "Active"))
+                      (gr8s.resources::core-resource-field-paths "namespaces")))))
+
+(test a-pod-list-continues-from-its-token
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    ;; The first core write chooses the key tokens are signed with.
+    (gr8s.resources::create-core-resource
+     store "configmaps" (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "key")) "default")
+    (is (equal (list (gr8s.store::with-store-lock (store) (gr8s.store::pod-store-pod-revision store)) nil)
+               (multiple-value-list (gr8s.apiserver::pod-list-continuation store nil "" "" nil))))
+    (let ((token (gr8s.resources::encode-template-token store nil "app=web" "" 0 "default/a" "pods")))
+      (multiple-value-bind (revision last-key expired) (gr8s.apiserver::pod-list-continuation store nil "app=web" "" token)
+        (is (= 0 revision))
+        (is (equal "default/a" last-key))
+        (is (null expired)))
+      (is (= 400 (gr8s.model:kubernetes-error-status-code
+                  (parity-error (lambda () (gr8s.apiserver::pod-list-continuation store nil "app=db" "" token)))))
+          "a token is bound to its selectors"))))

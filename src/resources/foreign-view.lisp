@@ -216,7 +216,7 @@ The caller must start/synchronize its required informers before first capture."
   (let ((object (foreign-snapshot-object (foreign-resource-snapshot-index snapshot)
                                          (list resource namespace name))))
     (unless object
-      (core-resource-error 404 "NotFound" "~A ~A/~A was not found" resource namespace name))
+      (core-resource-not-found resource name))
     (copy-core-object object)))
 
 (defmethod list-core-resources ((snapshot foreign-resource-snapshot) resource &optional namespace)
@@ -348,15 +348,14 @@ take precedence by default; never alias objects from another group."
     (unless location
       (core-resource-error 404 "NotFound" "~A API is not installed" resource))
     (destructuring-bind (collection group version namespaced) location
-    (declare (ignore group version))
+    (declare (ignore version))
     (let* ((key (if (and namespaced namespace (plusp (length namespace)))
                     (concatenate 'string namespace "/" name)
                     name))
            (object (gr8s.kube-client:informer-object
                     (foreign-view-informer view resource) key)))
       (unless object
-        (core-resource-error 404 "NotFound" "~A ~A/~A was not found"
-                             (core-resource-kind collection) namespace name))
+        (gr8s.model:resource-not-found-error collection name group))
       (copy-core-object object)))))
 
 (defmethod list-core-resources ((view foreign-resource-view) resource &optional namespace)
