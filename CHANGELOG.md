@@ -7,6 +7,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A gr8 run's kubectl works from its first command (podster-u7g7). gr8s makes the
+  run's credential, a SecurityProfile and the Secret it injects, once the run's
+  namespace exists, and on a cluster the node could get them after the sandbox
+  started: a kubectl at once was refused, "no rule injects" the run's token. The node
+  now holds the Pod's `gr8s.io/NetworkReady` gate, which gr8 waits on, until it has
+  both (reason `ClusterCredentialPending`), for at most 30 seconds.
+
 ## [v1.37.2-gr8s.21] — 2026-12-01
 
 ### Fixed

@@ -636,3 +636,57 @@ Return (values result final-contents events)."
   ;; Without the API server's address, resolution is as before.
   (is (= 1 (length (coerce (gethash "egress" (npr-resolve "prod" "{\"podSelector\":{},\"policyTypes\":[\"Egress\"],
           \"egress\":[{\"to\":[{\"ipBlock\":{\"cidr\":\"10.77.77.20/32\"}}]}]}")) 'list)))))
+
+(test npr-a-gr8-run-is-network-ready-once-its-cluster-credential-is-here
+  ;; A run's kubectl reaches the API through the egress proxy, which injects the
+  ;; token the run's SecurityProfile names. gr8s makes the profile and its Secret
+  ;; once the run's namespace exists, which can be after the sandbox starts: a
+  ;; kubectl at once was refused for want of a rule (podster-u7g7). So the node
+  ;; holds NetworkReady until it has both, for a while.
+  (let ((directory (uiop:ensure-directory-pathname
+                    (sb-posix:mkdtemp (namestring (merge-pathnames "gr8s-test-XXXXXX" (uiop:temporary-directory))))))
+        (observed-runtime nil)
+        (labels (gr8s.network::np-labels "gr8s.io/gr8-command" "sh" "gr8s.io/gr8-run" "gr8-sh-k"
+                                         "gr8s.io/gr8-cluster" "true"))
+        (profiles nil))
+    (sb-int:encapsulate 'gr8s.agent::converge-node-network-policies-unlocked 'npr-credential
+                        (lambda (function runtime &rest arguments)
+                          (if (eq runtime observed-runtime)
+                              (let ((map (make-hash-table :test #'equal)))
+                                (setf (gethash "10.88.0.9" map)
+                                      (gr8s.network::make-np-pod :name "gr8-sh-k" :namespace "default" :labels labels)
+                                      (gr8s.agent::node-runtime-egress-view runtime) (list map nil nil profiles)))
+                              (apply function runtime arguments))))
+    (unwind-protect
+         (let* ((runtime (gr8s.agent::make-node-runtime directory (gr8s.runtime::make-fake-runtime) nil))
+                (store (gr8s.agent::node-runtime-store runtime))
+                (pod (create-pod store (parse-pod "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"gr8-sh-k\",\"namespace\":\"default\",\"labels\":{\"gr8s.io/gr8-command\":\"sh\",\"gr8s.io/gr8-run\":\"gr8-sh-k\",\"gr8s.io/gr8-cluster\":\"true\"}},\"spec\":{\"readinessGates\":[{\"conditionType\":\"gr8s.io/NetworkReady\"}],\"containers\":[{\"name\":\"web\",\"image\":\"busybox\"}]}}"))))
+           (setf observed-runtime runtime)
+           (flet ((network-ready (&optional (message "x"))
+                    (gr8s.agent::cache-node-observation
+                     runtime pod (gr8s.resources::core-object "phase" "Running" "podIP" "10.88.0.9" "message" message))
+                    (let ((condition (gr8s.kubelet::find-pod-condition
+                                      (gethash "conditions" (gr8s.controllers::pod-observed-status store pod))
+                                      "gr8s.io/NetworkReady")))
+                      (values (gethash "status" condition) (gethash "reason" condition)))))
+             ;; The first observation writes the Pod's policy.
+             (is (equal "False" (network-ready "a")))
+             (is (equal '("False" "ClusterCredentialPending") (multiple-value-list (network-ready "a2")))
+                 "nothing has arrived")
+             ;; The profile alone is not enough: the injector reads the token from the Secret.
+             (setf profiles (gr8s.network::security-profile-specs-from-objects
+                             (list (com.inuoe.jzon:parse "{\"metadata\":{\"name\":\"gr8-sh-k-cluster\",\"namespace\":\"default\"},\"spec\":{\"selector\":{},\"rules\":[]}}"))))
+             (gr8s.agent::converge-node-network-policies-unlocked runtime)
+             (is (equal "False" (network-ready "b")))
+             (gr8s.resources::create-core-resource
+              store "secrets" (com.inuoe.jzon:parse "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":\"gr8-sh-k-cluster\"},\"data\":{\"token\":\"dA==\"}}")
+              "default")
+             (is (equal "True" (network-ready "c")) "both are here")
+             ;; A run whose credential never comes is not held for ever: it runs, as before.
+             (setf profiles nil)
+             (gr8s.agent::converge-node-network-policies-unlocked runtime)
+             (is (equal "False" (network-ready "d")))
+             (let ((gr8s.agent::*gr8-run-credential-wait-seconds* 0))
+               (is (equal "True" (network-ready "e"))))))
+      (sb-int:unencapsulate 'gr8s.agent::converge-node-network-policies-unlocked 'npr-credential)
+      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))

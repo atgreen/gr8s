@@ -392,6 +392,18 @@ but this node can see the Pod first, and the profile can narrow what policy allo
         (unless (and profile (gethash "run" (gethash "spec" profile (core-object))))
           awaited)))))
 
+(defparameter +gr8-run-cluster-label+ "gr8s.io/gr8-cluster"
+  "The label gr8 sets on a run's Pod that asks gr8s for a namespace of its own (podster-1prn).")
+
+(defun gr8-run-cluster-credential (pod)
+  "The name of the Secret, and of the SecurityProfile injecting it, that carry gr8 run
+POD's token for its own namespace's API (podster-1prn), if POD asks for one; else NIL."
+  (let ((labels (np-pod-labels pod)))
+    (when (and (gr8-sandbox-pod-p pod)
+               (equal "true" (gethash +gr8-run-cluster-label+ labels))
+               (equal (np-pod-name pod) (gethash "gr8s.io/gr8-run" labels)))
+      (concatenate 'string (np-pod-name pod) "-cluster"))))
+
 (defun gr8-sandbox-enforcement (pod sandbox-profiles &optional (namespace-labels (make-hash-table :test #'equal)))
   "Whether a rule gr8 sandbox POD's egress breaks is refused (:enforce, the default) or
 only reported (:audit), as its SandboxProfile's spec.egress.enforcement says. A run
