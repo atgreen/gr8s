@@ -14,6 +14,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A node can no longer have a Pod certificate made for a workload it doesn't run
+  (podster-gcb6). The control plane took a node's certificate claim at its word, so
+  a compromised node could have a request made, and with the built-in signer
+  signed, for any namespace and service account, or delete another Pod's request.
+  A claim now stands only for a Pod bound to that node, with the claimed UID and
+  service account and a `podCertificate` source of that name and signer.
 - A sandbox can no longer end the node agent with a bad DNS query over TCP
   (podster-4crv). The egress DNS gate's TCP query thread handled no error, so a
   truncated frame, or any TCP query while the upstream resolver was down, ended the

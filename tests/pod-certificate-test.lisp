@@ -124,6 +124,12 @@
 
 ;;; --- control plane: claim -> request, built-in signer -----------------------
 
+(defun pod-certificate-pod-on (node)
+  "The projected-certificate test Pod, bound to NODE."
+  (let ((object (gr8s.model::pod-to-object (projection-pod *pod-certificate-volume*))))
+    (setf (gethash "nodeName" (gethash "spec" object)) node)
+    (parse-pod object)))
+
 (defun pod-certificate-claim-from (store)
   "Build the node-protocol claim message for the single pending claim in STORE."
   (gr8s.agent::pod-certificate-claim-message (first (gr8s.kubelet::node-pending-pod-certificate-claims store))))
@@ -137,6 +143,7 @@
                             (aref (gethash "sources" (gethash "projected" volume)) 0))))
       (setf (gethash "userAnnotations" source)
             (gr8s.resources::core-object "postgres.podcert.ate.dev/username" "owner"))
+      (setf (gethash "nodeName" (gethash "spec" object)) "n1")
       (let* ((pod (create-pod store (parse-pod object)))
              (stored-volume (aref (gethash "volumes" (gethash "spec" (gr8s.model::pod-to-object pod))) 0)))
         (signals gr8s.runtime::runtime-error
@@ -155,7 +162,7 @@
   (let ((gr8s.controllers::*pod-certificate-signers* '("podidentity.podcert.ate.dev/identity")))
    (with-projection (runtime store directory)
     (let* ((pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki/" directory)))
-           (pod (create-pod store (projection-pod *pod-certificate-volume*)))
+           (pod (create-pod store (pod-certificate-pod-on "n1")))
            (volume (aref (gethash "volumes" (gethash "spec" (gr8s.model::pod-to-object pod))) 0)))
       (signals gr8s.runtime::runtime-error (gr8s.kubelet::pod-volume-desired-files runtime pod volume))
       ;; The control plane turns the node's claim into a PodCertificateRequest,
@@ -225,3 +232,37 @@
         (is (not (null projected)))
         (is (string= "podidentity.podcert.ate.dev/identity" (gethash "signerName" (gethash "spec" projected))))
         (is (string= "PEM" (gethash "certificateChain" (gethash "status" projected))))))))
+
+(test pod-certificate-claims-only-for-a-pod-the-node-runs
+  "podster-gcb6: a node's claim was taken at its word, so a compromised node could have
+a request made, and signed, for any namespace and service account, and could delete
+another's request. A claim stands only for a Pod bound to that node, of that UID and
+service account, with a podCertificate source of that name and signer."
+  (with-projection (runtime store directory)
+    (values directory)
+    (let* ((pod (create-pod store (pod-certificate-pod-on "n1")))
+           (volume (aref (gethash "volumes" (gethash "spec" (gr8s.model::pod-to-object pod))) 0)))
+      (signals gr8s.runtime::runtime-error (gr8s.kubelet::pod-volume-desired-files runtime pod volume))
+      (let* ((claim (pod-certificate-claim-from store))
+             (name (gr8s.node.v1::name claim)))
+        (flet ((refused (node &rest changes)
+                 (let ((forged (pod-certificate-claim-from store)))
+                   (loop for (slot value) on changes by #'cddr
+                         do (setf (slot-value forged (find-symbol (symbol-name slot) :gr8s.node.v1)) value))
+                   (gr8s.controllers::ensure-pod-certificate-request-from-claim store node forged)
+                   (null (ignore-errors (gr8s.resources::get-core-resource
+                                         store "podcertificaterequests" "sonobuoy" (gr8s.node.v1::name forged)))))))
+          (is (refused "n2") "a node the Pod isn't bound to")
+          (is (refused "n1" :pod-uid "not-the-pod") "another incarnation")
+          (is (refused "n1" :service-account-name "admin") "another service account")
+          (is (refused "n1" :signer-name "example.com/other") "another signer")
+          (is (refused "n1" :name "made-up") "a request the Pod has no source for"))
+        ;; The real claim is made; a forged one doesn't replace or delete it.
+        (gr8s.controllers::ensure-pod-certificate-request-from-claim store "n1" claim)
+        (let ((made (gr8s.resources::get-core-resource store "podcertificaterequests" "sonobuoy" name))
+              (forged (pod-certificate-claim-from store)))
+          (setf (slot-value forged 'gr8s.node.v1::stub-pkcs10-request) "AAAA")
+          (gr8s.controllers::ensure-pod-certificate-request-from-claim store "n2" forged)
+          (is (equal (gethash "uid" (gethash "metadata" made))
+                     (gethash "uid" (gethash "metadata" (gr8s.resources::get-core-resource
+                                                         store "podcertificaterequests" "sonobuoy" name))))))))))
