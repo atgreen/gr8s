@@ -161,10 +161,37 @@
                          do (return-from pod-certificate-source-user-annotations
                               (gethash "userAnnotations" pc)))))))
 
+(defun pod-certificate-claim-verified-p (store node-name claim)
+  "True when CLAIM, from NODE-NAME's session, is for a Pod that node runs: one in the
+store of the claimed UID, bound to NODE-NAME, running as the claimed service account,
+with a podCertificate source that names this request and signer. A node otherwise
+could have a request made, and signed, for any workload's identity (podster-gcb6)."
+  (let* ((namespace (slot-value claim 'gr8s.node.v1::namespace))
+         (pod (ignore-errors (get-pod store namespace (slot-value claim 'gr8s.node.v1::pod-name))))
+         (spec (and pod (gethash "spec" (pod-to-object pod)))))
+    (and pod
+         (equal (slot-value claim 'gr8s.node.v1::pod-uid) (pod-uid pod))
+         (equal node-name (gethash "nodeName" spec))
+         (equal (slot-value claim 'gr8s.node.v1::service-account-name)
+                (or (gethash "serviceAccountName" spec) "default"))
+         (loop for volume across (gethash "volumes" spec #())
+               for projected = (gethash "projected" volume)
+               thereis (and projected
+                            (loop for source across (gethash "sources" projected #())
+                                  for pc = (gethash "podCertificate" source)
+                                  thereis (and pc
+                                               (equal (slot-value claim 'gr8s.node.v1::name)
+                                                      (pod-certificate-request-name pod pc))
+                                               (equal (slot-value claim 'gr8s.node.v1::signer-name)
+                                                      (gethash "signerName" pc)))))))))
+
 (defun ensure-pod-certificate-request-from-claim (store node-name claim)
   "Idempotently ensure the PodCertificateRequest a node's CLAIM asks for exists
    and belongs to the current pod incarnation, creating or replacing it. The node
-   name and UID come from the authenticated session, never from the claim."
+   name and UID come from the authenticated session, never from the claim, and a
+   claim for a Pod the node doesn't run changes nothing."
+  (unless (pod-certificate-claim-verified-p store node-name claim)
+    (return-from ensure-pod-certificate-request-from-claim nil))
   (let* ((namespace (slot-value claim 'gr8s.node.v1::namespace))
          (name (slot-value claim 'gr8s.node.v1::name))
          (pod-uid (slot-value claim 'gr8s.node.v1::pod-uid))
@@ -185,14 +212,12 @@
         :pkix-public-key pkix :stub-pkcs10-request stub
         :pod-name (slot-value claim 'gr8s.node.v1::pod-name) :pod-uid pod-uid
         :service-account-name (slot-value claim 'gr8s.node.v1::service-account-name)
-        ;; The node cannot resolve the SA UID (ServiceAccounts are not projected
-        ;; to it), so the control plane fills it from its own store by SA name.
-        :service-account-uid (let ((uid (slot-value claim 'gr8s.node.v1::service-account-uid))
-                                   (sa-name (slot-value claim 'gr8s.node.v1::service-account-name)))
-                               (if (plusp (length uid)) uid
-                                   (let ((sa (ignore-errors
-                                              (get-core-resource store "serviceaccounts" namespace sa-name))))
-                                     (and sa (gethash "uid" (gethash "metadata" sa))))))
+        ;; The control plane fills the SA UID from its own store by SA name, never
+        ;; from the claim.
+        :service-account-uid (let ((sa (ignore-errors
+                                        (get-core-resource store "serviceaccounts" namespace
+                                                           (slot-value claim 'gr8s.node.v1::service-account-name)))))
+                               (and sa (gethash "uid" (gethash "metadata" sa))))
         :node-name node-name :node-uid (node-metadata-uid store node-name)
         :max-expiration-seconds (when (plusp max) max)
         :unverified-user-annotations
