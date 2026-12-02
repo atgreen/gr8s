@@ -226,10 +226,10 @@
                (when headless (setf (gethash "clusterIP" spec) "None"))
                service)))
       (gr8s.resources::create-core-resource store "services" (dual-service "normal") "alpha")
-      (is (equalp #(10 96 0 10)
+      (is (equalp #(10 96 1 0)
                   (0conf:a-address (first (0conf:dns-message-answers
                                           (service-dns-test-message store "normal.alpha.svc.cluster.local"))))))
-      (is (equalp (0conf:parse-ipv6 "fd00:96::1")
+      (is (equalp (0conf:parse-ipv6 "fd00:96::100")
                   (0conf:aaaa-address (first (0conf:dns-message-answers
                                              (service-dns-test-message store "normal.alpha.svc.cluster.local"
                                                                        0conf:+type-aaaa+))))))
@@ -332,9 +332,9 @@
                                         :resolver (gr8s.kubelet::make-cluster-dns-resolver store))))
       (unwind-protect
            (progn
-             (is (equalp #(10 96 0 10) (dns-first-a-address
+             (is (equalp #(10 96 1 0) (dns-first-a-address
                                        (test-udp-dns-query (cl-dns-proxy::dns-server-port server) "web.alpha.svc.cluster.local"))))
-             (is (equalp #(10 96 0 10) (dns-first-a-address
+             (is (equalp #(10 96 1 0) (dns-first-a-address
                                        (test-tcp-dns-query (cl-dns-proxy::dns-server-port server) "web.alpha.svc.cluster.local"))))
              (gr8s.resources::delete-core-resource store "services" "alpha" "web")
              (is (= 3 (cl-dns-proxy::dns-response-code
@@ -356,11 +356,11 @@
       (is (null (slot-value decoded 'gr8s.node.v1::pods)))
       (with-temporary-store (agent agent-directory)
         (gr8s.kubelet::install-assigned-resource-objects agent nil projection)
-        (is (equalp #(10 96 0 10)
+        (is (equalp #(10 96 1 0)
                     (0conf:a-address (first (0conf:dns-message-answers
                                             (service-dns-test-message agent "web.alpha.svc.cluster.local"))))))
         (let ((reopened (open-store agent-directory)))
-          (is (equalp #(10 96 0 10)
+          (is (equalp #(10 96 1 0)
                       (0conf:a-address (first (0conf:dns-message-answers
                                               (service-dns-test-message reopened "web.alpha.svc.cluster.local"))))))
           (let ((revision (gr8s.store::pod-store-resource-revision reopened)))
@@ -460,7 +460,7 @@
 (test service-dns-reverse-records-use-real-service-and-ready-headless-targets
   (with-temporary-store (store directory)
     (gr8s.resources::create-core-resource store "services" (service-test-object "normal") "alpha")
-    (let ((message (service-dns-test-message store "10.0.96.10.in-addr.arpa" 0conf:+type-ptr+)))
+    (let ((message (service-dns-test-message store "0.1.96.10.in-addr.arpa" 0conf:+type-ptr+)))
       (is (equal "normal.alpha.svc.cluster.local"
                  (cl-dns-proxy::canonical-dns-name (0conf:ptr-target (first (0conf:dns-message-answers message)))))))
     (let ((object (service-test-object "web")))
@@ -526,10 +526,10 @@
                        (lambda (old)
                          (setf (gethash "type" (gethash "spec" old)) "ClusterIP"
                                (gethash "ports" (gethash "spec" old)) (vector (gr8s.resources::core-object "name" "http" "port" 80))) old))))
-        (is (equal "10.96.0.10" (gethash "clusterIP" (gethash "spec" cluster))))
+        (is (equal "10.96.1.0" (gethash "clusterIP" (gethash "spec" cluster))))
         (is (equal uid (gethash "uid" (gethash "metadata" cluster))))
         (is (null (gethash "externalName" (gethash "spec" cluster))))
-        (is (equalp #(10 96 0 10) (0conf:a-address (first (0conf:dns-message-answers
+        (is (equalp #(10 96 1 0) (0conf:a-address (first (0conf:dns-message-answers
                                                         (service-dns-test-message store "alias.alpha.svc.cluster.local")))))))
       (let ((external (gr8s.resources::update-core-resource store "services" "alpha" "alias"
                         (lambda (old) (setf (gethash "type" (gethash "spec" old)) "ExternalName"
