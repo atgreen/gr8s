@@ -9,6 +9,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A new node's first image pull no longer fails in the seconds after gr8s starts
+  (podster-rl49). The node's image mirror, containerd's only registry host, asked the
+  control plane's tracker about every blob, and while the tracker didn't answer it
+  answered 503, so the Pod sat in ImagePullBackOff. The tracker and peers are an
+  optimization: without them the mirror fetches the blob from its registry, and serves
+  a cached blob as it is.
+
+### Fixed
+
 - A gr8 run's kubectl works from its first command (podster-u7g7). gr8s makes the
   run's credential, a SecurityProfile and the Secret it injects, once the run's
   namespace exists, and on a cluster the node could get them after the sandbox
