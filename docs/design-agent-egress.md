@@ -193,7 +193,11 @@ by the Pod's `gr8s.io/gr8-command` label and its namespace's labels: among profi
 naming the command, one whose `namespaceSelector` matches wins over one without, then
 the first by name. `gr8` chooses the same profile for the home grants, so one profile
 governs both. HTTP/2 is not offered to the client (it falls back to HTTP/1.1); a
-client that only speaks h2, or pins certificates, needs a passthrough host.
+client that only speaks h2, or pins certificates, needs a passthrough host. So does a
+server that speaks only TLS 1.2: the proxy's upstream TLS is TLS 1.3 only, and it
+answers a request to such a host with a 502 that says so, and reports it to the flow
+stream (podster-2rmp). A passthrough host is relayed undecrypted, so no credential is
+injected and no request is reported for it.
 
 ## Enforcement in the node agent
 

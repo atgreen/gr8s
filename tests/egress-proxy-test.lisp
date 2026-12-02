@@ -681,6 +681,72 @@ are the proxy's (podster-wv1w.11)."
                      ("web.example.test" "GET" "/index.html" 200 nil nil))
                    requests))))))
 
+(defun egress-tls12-only-upstream ()
+  "An upstream that answers any ClientHello as a TLS 1.2-only server answers pure-tls's,
+which offers TLS 1.3 alone: a fatal handshake_failure alert. Returns (values stop port)."
+  (let* ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp))
+         (stop (list nil)) (port nil))
+    (setf (sb-bsd-sockets:sockopt-reuse-address socket) t)
+    (sb-bsd-sockets:socket-bind socket #(127 0 0 1) 0)
+    (setf port (nth-value 1 (sb-bsd-sockets:socket-name socket)))
+    (sb-bsd-sockets:socket-listen socket 8)
+    (let ((thread
+            (bt:make-thread
+             (lambda ()
+               (loop until (car stop)
+                     do (ignore-errors
+                         (let* ((client (sb-bsd-sockets:socket-accept socket))
+                                (stream (gr8s.controllers::egress-socket-stream client)))
+                           (unwind-protect
+                                (progn
+                                  (read-byte stream nil)
+                                  (write-sequence (coerce #(21 3 3 0 2 2 40) '(vector (unsigned-byte 8))) stream)
+                                  (force-output stream))
+                             (ignore-errors (close stream))
+                             (ignore-errors (sb-bsd-sockets:socket-close client)))))))
+             :name "egress TLS 1.2-only upstream")))
+      (values (lambda ()
+                (setf (car stop) t)
+                (ignore-errors
+                 (let ((waker (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
+                   (unwind-protect (sb-bsd-sockets:socket-connect waker #(127 0 0 1) port)
+                     (ignore-errors (sb-bsd-sockets:socket-close waker)))))
+                (ignore-errors (bt:join-thread thread))
+                (ignore-errors (sb-bsd-sockets:socket-close socket)))
+              port))))
+
+(test egress-proxy-says-why-it-cannot-inspect-a-tls12-only-host
+  ;; The proxy's upstream TLS is pure-tls, TLS 1.3 only. A host that speaks only TLS
+  ;; 1.2 refuses its handshake, and the sandbox's client got an empty reply with no
+  ;; reason (podster-2rmp). It now gets a 502 saying so, and how to reach the host
+  ;; uninspected, and the flow record says the same.
+  (multiple-value-bind (stop upstream) (egress-tls12-only-upstream)
+    (multiple-value-bind (table address) (egress-test-synthetic-address "old.example.test")
+      (let ((requests '()))
+        (unwind-protect
+             (with-injecting-proxy (port :mint (egress-test-ca-minter) :upstream-port upstream
+                                         :names table :dialed address
+                                         :inspect (lambda (peer host) (declare (ignore peer host))
+                                                    (list :enforcement :enforce))
+                                         :request-report (lambda (peer host address port method path code rule &optional audit)
+                                                           (declare (ignore peer address port))
+                                                           (push (list host method path code rule audit) requests)))
+               (multiple-value-bind (raw socket) (egress-test-client port)
+                 (unwind-protect
+                      (let ((tls (pure-tls:make-tls-client-stream raw :hostname "old.example.test"
+                                                                      :verify pure-tls:+verify-none+)))
+                        (multiple-value-bind (status body)
+                            (egress-test-request tls "old.example.test" "/index.html" :stand-in nil)
+                          (is (= 502 status))
+                          (is (search "old.example.test refused a TLS 1.3 handshake" body))
+                          (is (search "passthroughHosts" body))))
+                   (ignore-errors (sb-bsd-sockets:socket-close socket)))))
+          (funcall stop))
+        (is (= 1 (length requests)))
+        (destructuring-bind (host method path code rule reason) (first requests)
+          (is (equal '("old.example.test" "GET" "/index.html" 502 nil) (list host method path code rule)))
+          (is (search "passthroughHosts" reason)))))))
+
 (test egress-proxy-under-audit-reports-a-broken-rule-and-forwards
   (multiple-value-bind (stop upstream) (egress-echo-upstream)
     (multiple-value-bind (table address) (egress-test-synthetic-address "web.example.test")

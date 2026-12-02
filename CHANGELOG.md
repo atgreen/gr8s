@@ -15,9 +15,12 @@ the Kubernetes API version with a gr8s release suffix (see
   answered 503, so the Pod sat in ImagePullBackOff. The tracker and peers are an
   optimization: without them the mirror fetches the blob from its registry, and serves
   a cached blob as it is.
-
-### Fixed
-
+- A gr8 sandbox's request to an HTTPS server that speaks only TLS 1.2 says why it
+  fails (podster-2rmp). The node's egress proxy, which inspects a sandbox's HTTPS,
+  speaks TLS 1.3 only, and the client got an empty reply with no reason. It now gets
+  a 502 naming the host and saying to add it to the SandboxProfile's
+  `spec.egress.passthroughHosts` to reach it uninspected, and the flow record carries
+  the same reason.
 - A gr8 run's kubectl works from its first command (podster-u7g7). gr8s makes the
   run's credential, a SecurityProfile and the Secret it injects, once the run's
   namespace exists, and on a cluster the node could get them after the sandbox

@@ -1123,6 +1123,15 @@ BOUND-HOSTS its credentials are for (podster-wv1w.12): the stand-in would otherw
 reach the server and fail there unexplained. An upgraded connection (101) is spliced
 from then on."
   (let ((upstream nil))
+    (flet ((open-or-refuse (method target rule-name)
+             ;; A host the proxy can't speak TLS to is answered why, not with an
+             ;; empty reply (podster-2rmp). NIL then: the connection is done.
+             (handler-case (funcall open-upstream)
+               (egress-upstream-tls-refused (condition)
+                 (let ((reason (princ-to-string condition)))
+                   (egress-write-response client 502 "Bad Gateway" reason)
+                   (funcall report method target 502 rule-name reason)
+                   nil)))))
     (unwind-protect
          (loop
            (let ((head (egress-read-http-head client)) (audit nil))
@@ -1169,7 +1178,8 @@ from then on."
                      ;; An OAuth refresh (podster-kn03): its body, not its headers, carries
                      ;; the credential, and its response the tokens the client mustn't see.
                      (when refresh
-                       (unless upstream (setf upstream (funcall open-upstream)))
+                       (unless upstream
+                         (setf upstream (or (open-or-refuse method target rule-name) (return))))
                        (funcall report method target
                                 (egress-relay-refresh client upstream start-line headers method value refresh)
                                 rule-name audit)
@@ -1202,7 +1212,8 @@ from then on."
                                  (return))))))
                      ;; A client waiting for 100 Continue would wait on us: it sends anyway after a pause.
                      (setf headers (remove "Expect" headers :key #'car :test #'string-equal))
-                     (unless upstream (setf upstream (funcall open-upstream)))
+                     (unless upstream
+                       (setf upstream (or (open-or-refuse method target rule-name) (return))))
                      (write-sequence (egress-http-head-octets start-line headers) upstream)
                      (egress-copy-body client upstream (egress-body-framing headers :request t))
                      (force-output upstream)
@@ -1226,7 +1237,7 @@ from then on."
                                  (string-equal (or (egress-header headers "Connection") "") "close")
                                  (string-equal (or (egress-header response-headers "Connection") "") "close"))
                          (return)))))))))
-      (when upstream (ignore-errors (close upstream))))))
+      (when upstream (ignore-errors (close upstream)))))))
 
 (defun egress-socket-stream (socket)
   (sb-bsd-sockets:socket-make-stream socket :input t :output t :element-type '(unsigned-byte 8)
@@ -1265,12 +1276,33 @@ unreadable. The key may be PKCS #8, SEC 1 (EC) or PKCS #1 (RSA)."
                             (pure-tls::parse-rsa-private-key (pure-tls::pem-decode octets "RSA PRIVATE KEY"))))))))
      (and chain key (values chain key)))))
 
+(define-condition egress-upstream-tls-refused (error)
+  ((host :initarg :host :reader egress-upstream-tls-refused-host))
+  (:report (lambda (condition stream)
+             (format stream "~A refused a TLS 1.3 handshake: it may speak only TLS 1.2, and the egress ~
+                             proxy inspects HTTPS over TLS 1.3 only. To reach it uninspected, add it to ~
+                             the SandboxProfile's spec.egress.passthroughHosts"
+                     (egress-upstream-tls-refused-host condition))))
+  (:documentation "HOST's server refused the proxy's TLS 1.3-only ClientHello (podster-2rmp)."))
+
+(defun egress-tls13-refusal-p (condition)
+  "Whether CONDITION is a server's answer to a ClientHello offering TLS 1.3 alone that it
+can't agree to: a TLS 1.2-only server sends handshake_failure or protocol_version."
+  (and (typep condition 'pure-tls:tls-alert-error)
+       (member (pure-tls::tls-alert-error-description condition)
+               (list pure-tls::+alert-handshake-failure+ pure-tls::+alert-protocol-version+))))
+
 (defun egress-upstream-tls-stream (proxy peer host stream)
   "STREAM to HOST's upstream, over TLS verified against the system's roots, or, for a
 host the proxy's UPSTREAM-TRUST names (the cluster's own API, podster-1prn), as the
 name it gives against the certificates it gives alone. A client certificate the proxy's
 CLIENT-CERTIFICATE gives for the Pod at PEER and HOST is presented (podster-wv1w.32);
-one it can't read refuses the connection rather than go without."
+one it can't read refuses the connection rather than go without. A server that refuses
+TLS 1.3 signals EGRESS-UPSTREAM-TLS-REFUSED."
+  (handler-bind ((pure-tls:tls-alert-error
+                   (lambda (condition)
+                     (when (egress-tls13-refusal-p condition)
+                       (error 'egress-upstream-tls-refused :host host)))))
   (multiple-value-bind (chain key)
       (and (egress-proxy-client-certificate proxy) (funcall (egress-proxy-client-certificate proxy) peer host))
     (when (eq chain :unavailable)
@@ -1288,7 +1320,7 @@ one it can't read refuses the connection rather than go without."
                                                     :client-certificate chain :client-key key))
           (pure-tls:make-tls-client-stream stream :hostname host :verify (egress-proxy-upstream-verify proxy)
                                                   :alpn-protocols '("http/1.1")
-                                                  :client-certificate chain :client-key key)))))
+                                                  :client-certificate chain :client-key key))))))
 
 (defun egress-proxy-relay (proxy client peer host address port prefix tls matcher
                            &key upstream-socket (enforcement :enforce))
