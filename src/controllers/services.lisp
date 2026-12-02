@@ -302,16 +302,19 @@ An address someone else's IPAddress already names is left alone."
 (defun assign-service-node-ports (spec namespace name existing store)
   "Validate requested node ports and allocate the rest, keeping a port's current one across updates."
   (let* ((ports (gethash "ports" spec #()))
-         (old-ports (and existing (gethash "ports" (gethash "spec" existing) #()))))
+         (old-ports (and existing (gethash "ports" (gethash "spec" existing) #())))
+         (allocate (service-node-ports-needed-p spec)))
     (flet ((requested (port) (let ((value (gethash "nodePort" port))) (if (member value '(nil null 0)) nil value))))
-      (unless (service-node-ports-needed-p spec)
+      ;; A LoadBalancer that allocates none may still ask for its own, which is checked
+      ;; like any other: unchecked, 6443 took the node's 127.0.0.1:6443 (podster-yy0f).
+      (unless (or allocate
+                  (and (equal "LoadBalancer" (gethash "type" spec)) (some #'requested ports)))
         (let ((was-node-port (and existing (service-node-ports-needed-p (gethash "spec" existing)))))
           (loop for port across ports
                 do (when (and (requested port) (not was-node-port)
                               (not (equal "LoadBalancer" (gethash "type" spec))))
                      (invalid-pod "nodePort may not be used when type is ~A" (gethash "type" spec "ClusterIP")))
-                   (unless (and (requested port) (equal "LoadBalancer" (gethash "type" spec)))
-                     (remhash "nodePort" port))))
+                   (remhash "nodePort" port)))
         (return-from assign-service-node-ports spec))
       (unless store (invalid-pod "Service allocation requires the control-plane store"))
       (let ((used (service-node-ports-in-use-unlocked store namespace name)) (mine nil))
@@ -337,7 +340,7 @@ An address someone else's IPAddress already names is left alone."
                        (setf (gethash "nodePort" port) number))
                      (remhash "nodePort" port)))
         (loop for port across ports
-              unless (gethash "nodePort" port)
+              unless (or (not allocate) (gethash "nodePort" port))
                 do (let ((number (loop for candidate from +node-port-minimum+ to +node-port-maximum+
                                        unless (or (gethash candidate used) (find candidate mine :key #'car))
                                          return candidate

@@ -18,6 +18,11 @@ the Kubernetes API version with a gr8s release suffix (see
   (podster-4crv). The egress DNS gate's TCP query thread handled no error, so a
   truncated frame, or any TCP query while the upstream resolver was down, ended the
   process. That query now just fails; so does a failing L4 gateway connection.
+- A LoadBalancer Service with `allocateLoadBalancerNodePorts: false` can no longer
+  claim any port on every node (podster-yy0f). A node port it asked for was kept
+  unchecked, so `6443` took the nodes' `127.0.0.1:6443` and another Service's port
+  could be taken too. It is now checked against the node port range and the ports
+  in use, as any other requested node port is.
 - A witness can no longer join HA as a learner to read or write the store
   (podster-cwf5). A witness certificate was allowed to join as a learner, which is
   sent snapshots in full and whose entries a voter accepted unsealed. A witness
