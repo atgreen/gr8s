@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.24] — 2026-12-02
+
 ### Fixed
 
 - Gr8Runs are built again once one has a namespace token kept (podster-42oa). A
@@ -2026,7 +2028,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.23...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.24...HEAD
+[v1.37.2-gr8s.24]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.23...v1.37.2-gr8s.24
 [v1.37.2-gr8s.23]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.22...v1.37.2-gr8s.23
 [v1.37.2-gr8s.22]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.21...v1.37.2-gr8s.22
 [v1.37.2-gr8s.21]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.20...v1.37.2-gr8s.21
