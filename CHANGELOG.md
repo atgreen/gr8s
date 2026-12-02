@@ -91,6 +91,9 @@ the Kubernetes API version with a gr8s release suffix (see
   dial the proxy's address directly to do it. Private, link-local and loopback
   destinations reach a Pod without the proxy, under address policy; the proxy now
   never dials one, as for the names it hands out.
+- A host under egress inspection is inspected however the client reached it
+  (podster-og5b). A client that looked its name up itself and dialled the address
+  went through the proxy's other path, which spliced the connection through unseen.
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
   HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
   `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by
