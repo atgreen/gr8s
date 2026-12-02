@@ -425,7 +425,9 @@
                           (gethash "annotations" (gethash "metadata" (gr8s.resources::get-core-resource
                                                                       store "secrets" "gr8" "login-claude")))))))))
 
-(test ci-the-node-uses-refreshed-tokens-until-the-secret-changes
+(test ci-the-node-uses-refreshed-tokens-until-the-secret-holds-them
+  ;; podster-g67m: the provider retires a refresh token once used, so the node may not
+  ;; go back to the Secret's old one just because the Secret changed for some other reason.
   (let ((directory (uiop:ensure-directory-pathname
                     (sb-posix:mkdtemp (namestring (merge-pathnames "gr8s-test-XXXXXX" (uiop:temporary-directory)))))))
     (unwind-protect
@@ -433,17 +435,111 @@
                 (secret (com.inuoe.jzon:parse "{\"metadata\":{\"name\":\"login-claude\",\"namespace\":\"gr8\",\"resourceVersion\":\"5\"},
                                                 \"data\":{\"accessToken\":\"b2xk\"}}"))
                 (sent '()))
-           (let ((node (gr8s.agent::node-runtime-node-name runtime)))
+           (flet ((holds (value)
+                    (setf (gethash "accessToken" (gethash "data" secret))
+                          (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes value))))
+                  (used () (gr8s.agent::node-runtime-credential runtime secret "accessToken")))
+             (let ((node (gr8s.agent::node-runtime-node-name runtime)))
+               (setf (gethash node gr8s.agent::*credential-rotation-senders*) (lambda (rotation) (push rotation sent)))
+               (unwind-protect
+                    (gr8s.agent::note-refreshed-credentials runtime "gr8" "gone" secret '(("accessToken" . "new")))
+                 (remhash node gr8s.agent::*credential-rotation-senders*)))
+             (is (equal "new" (used)))
+             ;; The Pod isn't in this node's store, so nothing could be sent for it.
+             (is (null sent))
+             ;; Changed, but still the spent token: the node keeps its own.
+             (setf (gethash "resourceVersion" (gethash "metadata" secret)) "6")
+             (is (equal "new" (used)))
+             ;; A second refresh before the first was saved; then the Secret gets the
+             ;; first's, also spent by now.
+             (gr8s.agent::note-refreshed-credentials runtime "gr8" "gone" secret '(("accessToken" . "newer")))
+             (holds "new")
+             (is (equal "newer" (used)))
+             (holds "newer")
+             (is (equal "newer" (used)))
+             ;; Another node's later refresh: the Secret's now.
+             (holds "elsewhere")
+             (is (equal "elsewhere" (used)))))
+      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+(test ci-the-node-sends-a-refresh-again-until-its-secret-holds-it
+  (let ((directory (uiop:ensure-directory-pathname
+                    (sb-posix:mkdtemp (namestring (merge-pathnames "gr8s-test-XXXXXX" (uiop:temporary-directory)))))))
+    (unwind-protect
+         (let* ((runtime (gr8s.agent::make-node-runtime directory (gr8s.runtime::make-fake-runtime) nil))
+                (store (gr8s.agent::node-runtime-store runtime))
+                (node (setf (gr8s.agent::node-runtime-node-name runtime) "worker-a"))
+                (sent '())
+                (*error-output* (make-broadcast-stream)))
+           (gr8s.resources::create-core-resource store "namespaces"
+                                                 (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "gr8")) nil)
+           (gr8s.resources::create-core-resource
+            store "secrets" (com.inuoe.jzon:parse "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":\"login-claude\",\"namespace\":\"gr8\"},
+                                                    \"data\":{\"accessToken\":\"b2xk\",\"refreshToken\":\"b2xk\"}}")
+            "gr8")
+           (gr8s.agent::put-assigned-pod
+            store (parse-pod (format nil "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",
+                 \"metadata\":{\"name\":\"gr8-claude-x\",\"namespace\":\"gr8\",\"uid\":\"u1\"},
+                 \"spec\":{\"nodeName\":\"~A\",\"containers\":[{\"name\":\"c\",\"image\":\"busybox\"}]}}" node)))
+           (labels ((secret () (gr8s.resources::get-core-resource store "secrets" "gr8" "login-claude"))
+                    (pending () (hash-table-count (gr8s.agent::node-runtime-credential-rotations runtime)))
+                    (save (access refresh)
+                      (gr8s.resources::update-core-resource
+                       store "secrets" "gr8" "login-claude"
+                       (lambda (object)
+                         (setf (gethash "data" object)
+                               (gr8s.resources::core-object
+                                "accessToken" (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes access))
+                                "refreshToken" (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes refresh))))
+                         object)))
+                    (send (now) (gr8s.agent::send-credential-rotations runtime :now now)))
              (setf (gethash node gr8s.agent::*credential-rotation-senders*) (lambda (rotation) (push rotation sent)))
              (unwind-protect
-                  (gr8s.agent::note-refreshed-credentials runtime "gr8" "gone" secret '(("accessToken" . "new")))
-               (remhash node gr8s.agent::*credential-rotation-senders*)))
-           (is (equal "new" (gr8s.agent::node-runtime-credential runtime secret "accessToken")))
-           ;; The Pod isn't in this node's store, so nothing could be sent for it.
-           (is (null sent))
-           (setf (gethash "resourceVersion" (gethash "metadata" secret)) "6")
-           (is (equal "old" (gr8s.agent::node-runtime-credential runtime secret "accessToken"))))
+                  (progn
+                    (gr8s.agent::note-refreshed-credentials runtime "gr8" "gr8-claude-x" (secret)
+                                                            '(("accessToken" . "a2") ("refreshToken" . "r2")))
+                    (is (= 1 (length sent)))
+                    (is (equal "u1" (slot-value (first sent) 'gr8s.node.v1::pod-uid)))
+                    ;; Lost on the way: sent again, though not on every tick.
+                    (let ((now (get-universal-time)))
+                      (send (+ now 1))
+                      (is (= 1 (length sent)))
+                      (send (+ now 10))
+                      (is (= 2 (length sent))))
+                    (is (= 1 (pending)))
+                    ;; With no session, it waits for one.
+                    (remhash node gr8s.agent::*credential-rotation-senders*)
+                    (send (+ (get-universal-time) 60))
+                    (is (= 2 (length sent)))
+                    (setf (gethash node gr8s.agent::*credential-rotation-senders*) (lambda (rotation) (push rotation sent)))
+                    (send (+ (get-universal-time) 120))
+                    (is (= 3 (length sent)))
+                    ;; Saved: settled, never sent again.
+                    (save "a2" "r2")
+                    (send (+ (get-universal-time) 180))
+                    (is (= 0 (pending)))
+                    (is (= 3 (length sent)))
+                    ;; Another node's refresh got there first: this one's are dropped.
+                    (gr8s.agent::note-refreshed-credentials runtime "gr8" "gr8-claude-x" (secret)
+                                                            '(("accessToken" . "a3") ("refreshToken" . "r3")))
+                    (save "a4" "r4")
+                    (send (+ (get-universal-time) 240))
+                    (is (= 0 (pending)))
+                    (is (equal "a4" (gr8s.agent::node-runtime-credential runtime (secret) "accessToken"))))
+               (remhash node gr8s.agent::*credential-rotation-senders*))))
       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+(test ci-the-proxy-says-how-a-refresh-went-without-its-tokens
+  (flet ((logged (status body tokens)
+           (with-output-to-string (*error-output*)
+             (gr8s.controllers::egress-log-refresh
+              status (trivial-utf-8:string-to-utf-8-bytes body) tokens))))
+    (let ((ok (logged 200 "{\"access_token\":\"sk-ant-oat-secret\"}" '(("accessToken" . "sk-ant-oat-secret")))))
+      (is (search "answered 200 with new tokens" ok))
+      (is (null (search "secret" ok))))
+    (is (search "answered 400 (invalid_grant)" (logged 400 "{\"error\":\"invalid_grant\"}" nil)))
+    (is (search "(bad_code)" (logged 400 "{\"error\":\"bad\\n_code\"}" nil)))
+    (is (search "answered 502" (logged 502 "<html>" nil)))))
 
 ;;; podster-wv1w.14: what a gr8 policy creates for one run.
 

@@ -1076,6 +1076,21 @@ carries no token."
                 tokens))
         (values (gr8s.resources:stringify-to-utf-8-bytes object) (nreverse tokens))))))
 
+(defun egress-refresh-error-code (body)
+  "The OAuth error code BODY (a token endpoint's answer) names, as printable text, or NIL."
+  (let ((code (ignore-errors
+               (let ((object (com.inuoe.jzon:parse (trivial-utf-8:utf-8-bytes-to-string body))))
+                 (and (hash-table-p object) (gethash "error" object))))))
+    (and (stringp code)
+         (remove-if-not (lambda (c) (or (alphanumericp c) (find c "_-."))) (subseq code 0 (min 64 (length code)))))))
+
+(defun egress-log-refresh (status response tokens)
+  "Say how an OAuth refresh through the proxy went (podster-g67m): a refused one spends
+nothing, but one that rotated tokens left the only copy of the login on this node until
+its Secret holds them. Never the tokens themselves."
+  (format *error-output* "gr8s egress proxy: OAuth refresh answered ~D~:[~; with new tokens~]~@[ (~A)~]~%"
+          status tokens (and (not tokens) (egress-refresh-error-code response))))
+
 (defun egress-relay-refresh (client upstream start-line headers method refresh-token refresh)
   "Relay one OAuth token request from CLIENT to UPSTREAM (podster-kn03): its stand-in
 refresh token becomes REFRESH-TOKEN, and the real tokens the response carries go to
@@ -1112,6 +1127,7 @@ client. Returns the status the client got."
                       (and swapped (<= 200 status 299)
                            (egress-refresh-response-body response (getf refresh :access-token-key)
                                                          (getf refresh :refresh-token-key)))
+                    (egress-log-refresh status response tokens)
                     (when tokens (funcall (getf refresh :rotate) tokens))
                     ;; A success to the real refresh token carries real tokens: one the
                     ;; proxy can't read goes no further (podster-r0gv).

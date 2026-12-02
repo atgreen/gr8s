@@ -117,45 +117,135 @@
   ;; The agent a SigningKey's Pods sign through (podster-0ii.4).
   signing-agent
   ;; Tokens an OAuth refresh through the proxy returned (podster-kn03), by (namespace
-  ;; secret key) -> (value . the Secret's resourceVersion then): the node uses them
-  ;; until the Secret changes, which the server's write of them does.
+  ;; secret key) -> (value . the values it replaced): the node uses them while the
+  ;; Secret still holds one of those, so until it holds them or another node's
+  ;; refresh's (podster-g67m).
   (credential-overrides (make-hash-table :test #'equal))
+  ;; The refreshes not yet seen in their Secret, by (namespace secret), each a
+  ;; PENDING-ROTATION the agent sends again until it is (podster-g67m).
+  (credential-rotations (make-hash-table :test #'equal))
   (credential-overrides-lock (bt:make-lock "gr8s credential overrides")))
 
 (defun node-runtime-credential (node-runtime secret key)
   "The credential SECRET (a Secret object) holds under KEY, unless a refresh through the
-proxy replaced it since: then the node's newer copy, until the Secret itself changes."
+proxy replaced it since: then the node's newer copy, while the Secret still holds the
+value it replaced. The provider has spent that one, so using it again would revoke the
+login (podster-g67m)."
   (let* ((metadata (gethash "metadata" secret))
+         (stored (gr8s.network::secret-credential secret key))
          (entry (bt:with-lock-held ((node-runtime-credential-overrides-lock node-runtime))
                   (gethash (list (gethash "namespace" metadata) (gethash "name" metadata) key)
                            (node-runtime-credential-overrides node-runtime)))))
-    (if (and entry (equal (cdr entry) (gethash "resourceVersion" metadata)))
+    (if (and entry (member stored (cdr entry) :test #'equal))
         (car entry)
-        (gr8s.network::secret-credential secret key))))
+        stored)))
+
+(defstruct pending-rotation
+  pod-namespace pod-name
+  tokens          ; alist of Secret key -> the new value
+  replaced        ; alist of Secret key -> the values it replaced, all spent
+  since           ; universal time of the refresh
+  (sent-at 0)      ; when the agent last sent it
+  (reported-at 0)) ; when the agent last said it was still unsaved
+
+(defparameter *credential-rotation-resend-seconds* 5
+  "How long the agent waits for a sent refresh to show in its Secret before sending again.")
+
+(defparameter *credential-rotation-report-seconds* 60
+  "How often the agent says a refresh is still not in its Secret.")
 
 (defun note-refreshed-credentials (node-runtime pod-namespace pod-name secret tokens)
   "Keep TOKENS, an alist of Secret key -> value an OAuth refresh returned, for SECRET,
 and send them to the server to replace the Secret's, for the Pod POD-NAMESPACE/POD-NAME
-that refreshed. Best-effort: without a session the node's copy serves until the next
-refresh."
+that refreshed. The provider has already retired the tokens they replace, so until the
+Secret holds them they are the login's only copy: the agent sends them again each tick
+until it does (podster-g67m)."
   (let* ((metadata (gethash "metadata" secret))
          (namespace (gethash "namespace" metadata)) (name (gethash "name" metadata))
-         (version (gethash "resourceVersion" metadata)))
+         (overrides (node-runtime-credential-overrides node-runtime)))
     (bt:with-lock-held ((node-runtime-credential-overrides-lock node-runtime))
-      (loop for (key . value) in tokens
-            do (setf (gethash (list namespace name key) (node-runtime-credential-overrides node-runtime))
-                     (cons value version))))
-    (let ((sender (credential-rotation-sender (node-runtime-node-name node-runtime)))
-          (pod (ignore-errors (get-pod (node-runtime-store node-runtime) pod-namespace pod-name))))
-      (when (and sender pod)
-        ;; A protobuf map is an alist here, as TOKENS already is.
-        (handler-case
-            (funcall sender (make-instance 'gr8s.node.v1::credential-rotation
-                                           :namespace namespace :secret-name name
-                                           :pod-name pod-name :pod-uid (pod-uid pod) :tokens tokens))
-          (error (condition)
-            (format *error-output* "gr8s: sending the refreshed credentials of ~A/~A failed: ~A~%"
-                    namespace name condition)))))))
+      ;; A refresh before the last one was saved replaces that one's tokens too.
+      (let ((replaced (loop for (key) in tokens
+                            for entry = (gethash (list namespace name key) overrides)
+                            collect (list* key (gr8s.network::secret-credential secret key)
+                                           (and entry (cons (car entry) (cdr entry)))))))
+        (loop for (key . value) in tokens
+              do (setf (gethash (list namespace name key) overrides)
+                       (cons value (cdr (assoc key replaced :test #'equal)))))
+        (setf (gethash (list namespace name) (node-runtime-credential-rotations node-runtime))
+              (make-pending-rotation :pod-namespace pod-namespace :pod-name pod-name :tokens tokens
+                                     :replaced replaced :since (get-universal-time)))))
+    (format *error-output* "gr8s: Pod ~A/~A refreshed the credentials of ~A/~A; saving them~%"
+            pod-namespace pod-name namespace name)
+    (send-credential-rotations node-runtime :report nil)))
+
+(defun pending-rotation-state (rotation secret)
+  "Where ROTATION stands against SECRET as this node last saw it: :saved when it holds
+the new tokens, :superseded when another node's refresh's, :pending while ones they
+replaced."
+  (cond ((loop for (key . value) in (pending-rotation-tokens rotation)
+               always (equal value (gr8s.network::secret-credential secret key)))
+         :saved)
+        ((loop for (key . value) in (pending-rotation-tokens rotation)
+               thereis (let ((stored (gr8s.network::secret-credential secret key)))
+                         (not (or (equal stored value)
+                                  (member stored (cdr (assoc key (pending-rotation-replaced rotation)
+                                                             :test #'equal))
+                                          :test #'equal)))))
+         :superseded)
+        (t :pending)))
+
+(defun send-credential-rotations (node-runtime &key (report t) (now (get-universal-time)))
+  "Settle each refresh not yet seen in its Secret: forget it once the Secret holds it
+or a later refresh's tokens, else send it to the server again (podster-g67m). With
+REPORT, say every *CREDENTIAL-ROTATION-REPORT-SECONDS* why one is still unsaved."
+  (let ((store (node-runtime-store node-runtime))
+        (sender (credential-rotation-sender (node-runtime-node-name node-runtime)))
+        (rotations (bt:with-lock-held ((node-runtime-credential-overrides-lock node-runtime))
+                     (loop for key being the hash-keys of (node-runtime-credential-rotations node-runtime)
+                             using (hash-value rotation)
+                           collect (cons key rotation)))))
+    (loop for ((namespace name) . rotation) in rotations
+          for secret = (ignore-errors (gr8s.resources::get-core-resource store "secrets" namespace name))
+          for state = (if secret (pending-rotation-state rotation secret) :gone)
+          for pod = (ignore-errors (get-pod store (pending-rotation-pod-namespace rotation)
+                                            (pending-rotation-pod-name rotation)))
+          do (flet ((settle (message)
+                      (bt:with-lock-held ((node-runtime-credential-overrides-lock node-runtime))
+                        (when (eq rotation (gethash (list namespace name)
+                                                    (node-runtime-credential-rotations node-runtime)))
+                          (remhash (list namespace name) (node-runtime-credential-rotations node-runtime))))
+                      (format *error-output* "gr8s: the refreshed credentials of ~A/~A ~A~%" namespace name message))
+                    (unsaved (why)
+                      (when (and report (>= (- now (pending-rotation-reported-at rotation))
+                                            *credential-rotation-report-seconds*))
+                        (setf (pending-rotation-reported-at rotation) now)
+                        (format *error-output* "gr8s: the refreshed credentials of ~A/~A are still not saved after ~Ds (~A); this node holds the only copy~%"
+                                namespace name (- now (pending-rotation-since rotation)) why))))
+               (case state
+                 (:saved (settle "are saved"))
+                 (:superseded (settle "were replaced by a later refresh"))
+                 (:gone (settle "have no Secret any more"))
+                 (t
+                  (cond ((null pod) (unsaved (format nil "Pod ~A/~A, which refreshed them, is gone"
+                                                     (pending-rotation-pod-namespace rotation)
+                                                     (pending-rotation-pod-name rotation))))
+                        ((null sender) (unsaved "no session to the control plane"))
+                        ((< (- now (pending-rotation-sent-at rotation)) *credential-rotation-resend-seconds*)
+                         (unsaved "sent; the server has not written them"))
+                        (t
+                         (setf (pending-rotation-sent-at rotation) now)
+                         ;; A protobuf map is an alist here, as TOKENS already is.
+                         (handler-case
+                             (progn
+                               (funcall sender (make-instance 'gr8s.node.v1::credential-rotation
+                                                              :namespace namespace :secret-name name
+                                                              :pod-name (pending-rotation-pod-name rotation)
+                                                              :pod-uid (pod-uid pod)
+                                                              :tokens (pending-rotation-tokens rotation)))
+                               (unsaved "sent; the server has not written them"))
+                           (error (condition)
+                             (unsaved (format nil "sending failed: ~A" condition))))))))))))
 
 (defun node-runtime-pod-pids (node-runtime namespace name)
   "The processes of the Pod NAMESPACE/NAME on this node: those in its containers'
@@ -1537,6 +1627,9 @@ health-check servers and runtime deletions."
                                                                        (node-runtime-store node-runtime))
                                       (error (condition)
                                         (format *error-output* "gr8s: host port convergence failed: ~A~%" condition)))
+                                    (handler-case (send-credential-rotations node-runtime)
+                                      (error (condition)
+                                        (format *error-output* "gr8s: saving refreshed credentials failed: ~A~%" condition)))
                                     (rotate-node-container-logs node-runtime))
                 :observer (lambda (pod status) (cache-node-observation node-runtime pod status))))
          (bt:with-lock-held ((node-runtime-lock node-runtime))

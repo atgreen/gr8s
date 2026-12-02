@@ -1685,10 +1685,13 @@ otherwise. Returns the updated Secret."
      (note-node-operation-stream
       server node-name (slot-value envelope 'gr8s.node.v1::operation-stream)))
     (:credential-rotation
-     ;; Fire and forget: a refused rotation leaves the node's own copy in use, and the
-     ;; next refresh tries again.
-     (handler-case (apply-credential-rotation (node-grpc-server-store server) node-name
-                                              (slot-value envelope 'gr8s.node.v1::credential-rotation))
+     ;; No answer: the node sends it again until its snapshot shows the Secret holding
+     ;; it (podster-g67m), and keeps its own copy in use meanwhile.
+     (handler-case (let ((rotation (slot-value envelope 'gr8s.node.v1::credential-rotation)))
+                     (apply-credential-rotation (node-grpc-server-store server) node-name rotation)
+                     (format *error-output* "gr8s: saved the credentials node ~A refreshed for ~A/~A~%"
+                             node-name (slot-value rotation 'gr8s.node.v1::namespace)
+                             (slot-value rotation 'gr8s.node.v1::secret-name)))
        (error (condition)
          (format *error-output* "gr8s: credential rotation from node ~A refused: ~A~%" node-name condition))))
     (:credential-token-request
