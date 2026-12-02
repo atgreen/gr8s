@@ -559,13 +559,17 @@
       (is (gr8s.controllers::schedule-pod store first))
       (is-false (gr8s.controllers::schedule-pod store second))
       (flet ((message () (gr8s.store::with-store-lock (store) (gr8s.resources::pod-unschedulable-message store second))))
-        (is (equal "0/1 nodes are available: 1 Insufficient cpu. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod."
+        (is (equal "0/1 nodes are available: 1 Insufficient cpu. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.."
                    (message)))
         ;; NodeUnschedulable runs before NodeResourcesFit, so a cordon is the reason given.
         (setf (gr8s.model::node-record-unschedulable
                (gr8s.store::with-store-lock (store) (gethash "worker-a" (gr8s.store::pod-store-nodes store))))
               t)
-        (is (equal "0/1 nodes are available: 1 node(s) were unschedulable. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling."
+        (is (equal "0/1 nodes are available: 1 node(s) were unschedulable. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.."
+                   (message)))
+        ;; A Pod that may not preempt is told so instead.
+        (setf (gethash "preemptionPolicy" (gethash "spec" (gr8s.model::pod-to-object second))) "Never")
+        (is (equal "0/1 nodes are available: 1 node(s) were unschedulable. preemption: not eligible due to preemptionPolicy=Never."
                    (message)))))))
 
 (defun parity-labelled-pod (name &key (labels (gr8s.resources::core-object "app" "web")) (priority 0) (namespace "default"))

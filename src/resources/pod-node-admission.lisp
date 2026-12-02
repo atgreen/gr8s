@@ -163,6 +163,13 @@ second part: preemption: 0/N nodes are available: ..."
                    ;; A node preemption would make room on is a candidate, and the attempt says nothing.
                    unless verdict do (return nil)
                    append verdict))))
-    (format nil "0/~D nodes are available~@[: ~{~A~^, ~}~].~@[ preemption: 0/~D nodes are available~@[: ~{~A~^, ~}~].~]"
-            (length nodes) (reasons-histogram (apply #'append failures))
-            (and preemption (length nodes)) (reasons-histogram preemption))))
+    ;; Upstream's preemption reasons end in a period and its template adds another, so its
+    ;; messages read "... for incoming pod.." and gr8s's read the same.
+    (concatenate 'string
+                 (format nil "0/~D nodes are available~@[: ~{~A~^, ~}~].~@[ preemption: 0/~D nodes are available~@[: ~{~A~^, ~}~].~]"
+                         (length nodes) (reasons-histogram (apply #'append failures))
+                         (and preemption (length nodes)) (reasons-histogram preemption))
+                 ;; A Pod that may not preempt says so, as PodEligibleToPreemptOthers words it.
+                 (if (and nodes (not (pod-preemption-allowed-p pod)))
+                     " preemption: not eligible due to preemptionPolicy=Never."
+                     ""))))

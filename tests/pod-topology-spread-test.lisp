@@ -90,7 +90,7 @@
     (is (equal "alpha" (spread-placement store "host" :constraints (list (spread-constraint "kubernetes.io/hostname")))))
     (let ((pod (spread-pod store "zoned" :constraints (list (spread-constraint "topology.kubernetes.io/zone")))))
       (is (null (gr8s.controllers::schedule-pod store pod)))
-      (is (equal "0/1 nodes are available: 1 node(s) didn't match pod topology spread constraints (missing required label). preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling."
+      (is (equal "0/1 nodes are available: 1 node(s) didn't match pod topology spread constraints (missing required label). preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.."
                  (gr8s.store::with-store-lock (store) (gr8s.resources::pod-unschedulable-message store pod)))))
     ;; ScheduleAnyway only prefers; the Pod still runs.
     (is (equal "alpha" (spread-placement store "anyway" :constraints (list (spread-constraint "topology.kubernetes.io/zone"
