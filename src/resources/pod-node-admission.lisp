@@ -103,31 +103,66 @@ A Pod the node has reported on is past admission, however full the node is now."
                     "observedGeneration" (gethash "generation" (gethash "metadata" (pod-to-object pod)) 1))))
     (null failure)))
 
+(defun node-unschedulable-reasons (store pod node)
+  "Return why NODE refuses POD, the reasons of the first refusing filter in upstream's order:
+NodeUnschedulable, TaintToleration, NodeAffinity, NodePorts, NodeResourcesFit, then the volume
+filters, PodTopologySpread and InterPodAffinity. As upstream's framework, a node one filter
+refuses is not asked of the later ones. Call with STORE's lock held."
+  (let* ((fit (mapcar #'car (node-pod-fit-failures store pod node)))
+         (ports (remove-if-not (lambda (failure) (equal failure +host-port-failure+)) fit))
+         (resources (remove +host-port-failure+ fit :test #'equal)))
+    (or (when (and (node-record-unschedulable node)
+                   (notany (lambda (toleration)
+                             (toleration-matches-taint-p
+                              toleration (core-object "key" "node.kubernetes.io/unschedulable" "effect" "NoSchedule")))
+                           (spec-tolerations (gethash "spec" (pod-to-object pod)))))
+          '("node(s) were unschedulable"))
+        (unless (node-record-runtime-ready-p node) '("node(s) not ready"))
+        (unless (pod-node-taints-allow-p pod node) '("node(s) had untolerated taints"))
+        (unless (and (pod-node-selector-matches-p pod node) (pod-node-affinity-matches-p pod node))
+          '("node(s) didn't match Pod's node affinity/selector"))
+        ports
+        resources
+        (let ((failure (or (pod-node-storage-failure store pod node)
+                           (pod-topology-spread-failure-unlocked store pod node)
+                           (pod-affinity-failure-unlocked store pod node))))
+          (when failure (list failure))))))
+
+(defun reasons-histogram (reasons)
+  "Return REASONS counted, as \"N reason\" strings in upstream's sorted order."
+  (let ((counts nil))
+    (dolist (reason reasons)
+      (let ((entry (assoc reason counts :test #'equal)))
+        (if entry (incf (cdr entry)) (push (cons reason 1) counts))))
+    (mapcar (lambda (entry) (format nil "~D ~A" (cdr entry) (car entry)))
+            (sort counts #'string< :key #'car))))
+
+(defun node-preemption-reasons (store pod node reasons)
+  "Return why preempting on NODE cannot help POD, or NIL when it can, as upstream's dry run reports:
+a node refusing POD for a reason no eviction resolves is not helpful; one where removing every
+lower-priority Pod still leaves it short reports REASONS, why it refuses POD now; one with no such Pod
+has no victims. Call with STORE's lock held."
+  (cond ((not (pod-node-placeable-p store pod node)) '("Preemption is not helpful for scheduling."))
+        ((nth-value 1 (node-preemption-victims-unlocked store pod node)) nil)
+        ((notany (lambda (other) (< (pod-spec-priority other) (pod-spec-priority pod)))
+                 (node-charged-pods-unlocked store (node-record-name node)))
+         '("No preemption victims found for incoming pod."))
+        (t (or reasons '("No preemption victims found for incoming pod.")))))
+
 (defun pod-unschedulable-message (store pod)
-  "Explain why no node accepts POD, in the Kubernetes scheduler's form. Call with STORE's lock held."
-  (let ((nodes (loop for node being the hash-values of (pod-store-nodes store) collect node))
-        (counts nil))
-    (dolist (node nodes)
-      (dolist (failure (or (mapcar #'car (node-pod-fit-failures store pod node))
-                           (unless (node-record-runtime-ready-p node) '("node(s) not ready"))
-                           (unless (pod-node-taints-allow-p pod node)
-                             (if (and (node-record-unschedulable node)
-                                      (not (some (lambda (toleration)
-                                                   (toleration-matches-taint-p
-                                                    toleration (core-object "key" "node.kubernetes.io/unschedulable"
-                                                                            "effect" "NoSchedule")))
-                                                 (spec-tolerations (gethash "spec" (pod-to-object pod))))))
-                                 '("node(s) were unschedulable")
-                                 '("node(s) had untolerated taints")))
-                           (unless (and (pod-node-selector-matches-p pod node) (pod-node-affinity-matches-p pod node))
-                             '("node(s) didn't match Pod's node affinity/selector"))
-                           (let ((failure (or (pod-affinity-failure-unlocked store pod node)
-                                              (pod-topology-spread-failure-unlocked store pod node)
-                                              (pod-node-storage-failure store pod node))))
-                             (when failure (list failure)))))
-        (let ((entry (assoc failure counts :test #'equal)))
-          (if entry (incf (cdr entry)) (push (cons failure 1) counts)))))
-    (format nil "0/~D nodes are available~@[: ~{~A~^, ~}~]."
-            (length nodes)
-            (mapcar (lambda (entry) (format nil "~D ~A" (cdr entry) (car entry)))
-                    (sort counts #'string< :key #'car)))))
+  "Explain why no node accepts POD, in the Kubernetes scheduler's form. Call with STORE's lock held.
+As upstream's FitError, a Pod that may preempt and found no node to preempt on is told why in a
+second part: preemption: 0/N nodes are available: ..."
+  (let* ((nodes (loop for node being the hash-values of (pod-store-nodes store) collect node))
+         (failures (mapcar (lambda (node) (node-unschedulable-reasons store pod node)) nodes))
+         (preemption
+           (when (and nodes (pod-preemption-allowed-p pod) (not (pod-awaiting-preemption-p store pod)))
+             (loop for node in nodes
+                   for reasons in failures
+                   for verdict = (node-preemption-reasons store pod node reasons)
+                   ;; A node preemption would make room on is a candidate, and the attempt says nothing.
+                   unless verdict do (return nil)
+                   append verdict))))
+    (format nil "0/~D nodes are available~@[: ~{~A~^, ~}~].~@[ preemption: 0/~D nodes are available~@[: ~{~A~^, ~}~].~]"
+            (length nodes) (reasons-histogram (apply #'append failures))
+            (and preemption (length nodes)) (reasons-histogram preemption))))

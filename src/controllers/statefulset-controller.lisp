@@ -306,26 +306,87 @@ STATUS holds, from PRIOR, the conditions it had."
                                           (gethash "lastTransitionTime" old now)
                                           now))))
 
+;; As upstream: under whenScaled Delete the controller hands a condemned Pod's claims to that
+;; Pod (an owner reference from the Pod, none from the set) and the claims go with it. A claim
+;; is deleted only for a Pod of this set that was scaled away, so a claim made beforehand for
+;; an ordinal the set never ran, or one whose Pod gr8s never saw condemned, is left alone.
+
+(defun statefulset-claim-ordinal (set name)
+  "Return the ordinal in claim NAME if one of SET's volumeClaimTemplates names it, or NIL."
+  (loop for template across (gethash "volumeClaimTemplates" (gethash "spec" set) #())
+        for prefix = (format nil "~A-~A-" (gethash "name" (gethash "metadata" template))
+                             (gethash "name" (workload-metadata set)))
+        when (uiop:string-prefix-p prefix name)
+          do (let ((suffix (subseq name (length prefix))))
+               (when (and (plusp (length suffix)) (every #'digit-char-p suffix))
+                 (return (parse-integer suffix))))))
+
+(defun statefulset-claim-pod-reference-p (reference pod-name)
+  "Whether owner REFERENCE names the Pod called POD-NAME, whatever its UID."
+  (and (equal "Pod" (gethash "kind" reference)) (equal pod-name (gethash "name" reference))))
+
+(defun statefulset-scaled-claim-references (references set pod-name pod-uid condemned)
+  "Return the owner references a claim of SET's Pod POD-NAME should have under whenScaled Delete,
+or NIL when REFERENCES already are them. As upstream's updateClaimOwnerRefForSetAndPod does,
+a CONDEMNED Pod (outside the ordinal range) owns the claim and the set does not; a Pod in range
+does not own it, and the set does when whenDeleted is Delete."
+  (let* ((set-uid (gethash "uid" (workload-metadata set)))
+         (policy (gethash "persistentVolumeClaimRetentionPolicy" (gethash "spec" set)))
+         (list (coerce (if (vectorp references) references #()) 'list))
+         (kept (remove-if (lambda (reference)
+                            (or (equal set-uid (gethash "uid" reference))
+                                (statefulset-claim-pod-reference-p reference pod-name)))
+                          list))
+         (wanted (append kept
+                         (cond (condemned
+                                (list (core-object "apiVersion" "v1" "kind" "Pod" "name" pod-name "uid" pod-uid)))
+                               ((and set-uid (equal "Delete" (gethash "whenDeleted" policy)))
+                                (list (or (find set-uid list :test #'equal :key (lambda (reference) (gethash "uid" reference)))
+                                          (let ((reference (workload-owner-reference set)))
+                                            (setf (gethash "controller" reference) nil)
+                                            reference))))))))
+    (flet ((identity-of (reference) (list (gethash "kind" reference) (gethash "name" reference) (gethash "uid" reference))))
+      (unless (and (= (length wanted) (length list))
+                   (every (lambda (reference) (member (identity-of reference) list :test #'equal :key #'identity-of))
+                          wanted))
+        (coerce wanted 'vector)))))
+
 (defun statefulset-delete-scaled-claims (store set members)
-  "Delete the claims of ordinals scaled away once their Pods are gone, when retention asks for it."
-  (let* ((spec (gethash "spec" set)) (start (statefulset-start-ordinal spec)) (end (+ start (gethash "replicas" spec))))
+  "Hand the claims of Pods scaled away to those Pods, and delete them once the Pods are gone,
+when retention asks for it."
+  (let* ((spec (gethash "spec" set)) (start (statefulset-start-ordinal spec)) (end (+ start (gethash "replicas" spec)))
+         (set-name (gethash "name" (workload-metadata set))))
     (when (and (equal "Delete" (gethash "whenScaled" (gethash "persistentVolumeClaimRetentionPolicy" spec)))
                (plusp (length (gethash "volumeClaimTemplates" spec #()))))
       (let ((namespace (gethash "namespace" (workload-metadata set))))
         (dolist (claim (list-core-resources store "persistentvolumeclaims" namespace))
-          (let* ((name (gethash "name" (gethash "metadata" claim)))
-                 (ordinal (loop for template across (gethash "volumeClaimTemplates" spec)
-                                for prefix = (format nil "~A-~A-" (gethash "name" (gethash "metadata" template))
-                                                     (gethash "name" (workload-metadata set)))
-                                when (uiop:string-prefix-p prefix name)
-                                  do (let ((suffix (subseq name (length prefix))))
-                                       (when (and (plusp (length suffix)) (every #'digit-char-p suffix))
-                                         (return (parse-integer suffix)))))))
-            (when (and ordinal (or (< ordinal start) (>= ordinal end)) (not (assoc ordinal members)))
-              (handler-case (delete-core-resource store "persistentvolumeclaims" namespace name
-                                                  :uid (gethash "uid" (gethash "metadata" claim)))
-                (kubernetes-error (condition)
-                  (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition)))))))))))
+          (let* ((metadata (gethash "metadata" claim)) (name (gethash "name" metadata))
+                 (ordinal (statefulset-claim-ordinal set name))
+                 (held (and ordinal (assoc ordinal members)))
+                 (pod-name (and ordinal (format nil "~A-~D" set-name ordinal))))
+            (handler-case
+                (cond
+                  ((null ordinal))
+                  (held
+                   (let* ((pod (statefulset-member-pod held))
+                          (references (statefulset-scaled-claim-references
+                                       (gethash "ownerReferences" metadata) set pod-name (pod-uid pod)
+                                       (or (< ordinal start) (>= ordinal end)))))
+                     (when references
+                       (update-core-resource store "persistentvolumeclaims" namespace name
+                         (lambda (current)
+                           (unless (equal (gethash "uid" metadata) (gethash "uid" (gethash "metadata" current)))
+                             (core-resource-error 409 "Conflict" "PersistentVolumeClaim identity has changed"))
+                           (setf (gethash "ownerReferences" (gethash "metadata" current)) references)
+                           current)))))
+                  ;; Its Pod is gone: delete the claim if that Pod had been handed it.
+                  ((and (or (< ordinal start) (>= ordinal end))
+                        (find-if (lambda (reference) (statefulset-claim-pod-reference-p reference pod-name))
+                                 (let ((references (gethash "ownerReferences" metadata #())))
+                                   (if (vectorp references) references #()))))
+                   (delete-core-resource store "persistentvolumeclaims" namespace name :uid (gethash "uid" metadata))))
+              (kubernetes-error (condition)
+                (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition))))))))))
 
 (defun statefulset-truncate-history (store set revisions current update members)
   "Delete the oldest revisions beyond revisionHistoryLimit that nothing still uses."

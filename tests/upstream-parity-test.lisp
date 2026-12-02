@@ -466,3 +466,135 @@
           (is (equal "cid" id))
           (is (<= 43 grace 45) "the Pod's grace period")
           (is (equal "10.0.0.5" address)))))))
+
+(test a-rolling-update-never-scales-its-new-replicaset-down-to-make-room
+  ;; NewRSNewReplicas: at or over desired + maxSurge the new set keeps its replicas.
+  (is (= 3 (gr8s.controllers::deployment-new-set-replicas 3 6 4 1)) "the old sets shrink first")
+  (is (= 1 (gr8s.controllers::deployment-new-set-replicas 0 4 4 1)))
+  (is (= 4 (gr8s.controllers::deployment-new-set-replicas 1 3 4 2)) "grows by the room, at most to desired")
+  (is (= 4 (gr8s.controllers::deployment-new-set-replicas 6 6 4 1)) "above desired it is scaled to desired"))
+
+(test deployment-progress-is-tested-as-upstream-tests-it
+  (flet ((status (replicas updated ready available)
+           (gr8s.resources::core-object "replicas" replicas "updatedReplicas" updated
+                                        "readyReplicas" ready "availableReplicas" available)))
+    (let ((prior (status 4 2 3 3)))
+      (is (not (gr8s.controllers::deployment-progress-p prior (status 4 2 3 3))) "a generation alone is no progress")
+      (is (gr8s.controllers::deployment-progress-p prior (status 4 3 3 3)) "more updated")
+      (is (gr8s.controllers::deployment-progress-p prior (status 3 2 3 3)) "fewer old")
+      (is (gr8s.controllers::deployment-progress-p prior (status 4 2 4 3)) "more ready")
+      (is (gr8s.controllers::deployment-progress-p prior (status 4 2 3 4)) "more available")
+      (is (not (gr8s.controllers::deployment-progress-p prior (status 5 2 2 2))) "more old, fewer ready"))))
+
+(test deployment-progressing-reasons-are-upstreams
+  (let* ((now 3900000000)
+         (gr8s.controllers::*workload-clock* (lambda () now))
+         (zero (gr8s.resources::core-object "replicas" 0 "updatedReplicas" 0)))
+    (flet ((progressing (previous &rest keys)
+             ;; The caller's keys come first: of repeated keywords the first wins.
+             (apply #'gr8s.controllers::deployment-progressing-condition
+                    (coerce previous 'vector) zero zero (append keys (list :name "web" :deadline 600 :now now))))
+           (old (reason status &optional (time now))
+             (gr8s.resources::core-object "type" "Progressing" "status" status "reason" reason "message" "m"
+                                          "lastUpdateTime" (gr8s.store::current-timestamp time)
+                                          "lastTransitionTime" (gr8s.store::current-timestamp time))))
+      (let ((created (progressing nil :created t :set-name "web-abc")))
+        (is (equal "NewReplicaSetCreated" (gethash "reason" created)))
+        (is (equal "Created new replica set \"web-abc\"" (gethash "message" created))))
+      (let ((found (progressing nil :set-name "web-abc")))
+        (is (equal "FoundNewReplicaSet" (gethash "reason" found)))
+        (is (equal "Found new replica set \"web-abc\"" (gethash "message" found))))
+      (is (equal "ReplicaSetUpdated" (gethash "reason" (progressing (list (old "ReplicaSetUpdated" "True")) :set-name "web-abc")))
+          "without progress the condition is kept")
+      (let ((paused (progressing (list (old "ReplicaSetUpdated" "True")) :paused t :set-name "web-abc")))
+        (is (equal '("Unknown" "DeploymentPaused") (list (gethash "status" paused) (gethash "reason" paused)))))
+      (let ((resumed (progressing (list (old "DeploymentPaused" "Unknown")) :set-name "web-abc")))
+        (is (equal '("Unknown" "DeploymentResumed" "Deployment is resumed")
+                   (list (gethash "status" resumed) (gethash "reason" resumed) (gethash "message" resumed)))))
+      (let ((late (progressing (list (old "ReplicaSetUpdated" "True" (- now 601))) :set-name "web-abc")))
+        (is (equal '("False" "ProgressDeadlineExceeded") (list (gethash "status" late) (gethash "reason" late)))))
+      (is (equal "ProgressDeadlineExceeded"
+                 (gethash "reason" (progressing (list (old "ProgressDeadlineExceeded" "False")) :paused t)))
+          "a timed-out rollout is not marked paused")
+      (is (null (progressing nil :set-name "web-abc" :deadline 2147483647)) "no deadline, no condition"))))
+
+(test statefulset-scale-down-hands-claims-to-condemned-pods-only
+  (flet ((stateful-set (when-deleted)
+           (gr8s.resources::core-object
+            "apiVersion" "apps/v1" "kind" "StatefulSet"
+            "metadata" (gr8s.resources::core-object "name" "web" "uid" "set-uid")
+            "spec" (gr8s.resources::core-object
+                    "volumeClaimTemplates" (vector (gr8s.resources::core-object
+                                                    "metadata" (gr8s.resources::core-object "name" "data")))
+                    "persistentVolumeClaimRetentionPolicy"
+                    (gr8s.resources::core-object "whenScaled" "Delete" "whenDeleted" when-deleted))))
+         (owners (references)
+           (map 'list (lambda (reference) (list (gethash "kind" reference) (gethash "name" reference))) references)))
+    (is (= 3 (gr8s.controllers::statefulset-claim-ordinal (stateful-set "Retain") "data-web-3")))
+    (is (null (gr8s.controllers::statefulset-claim-ordinal (stateful-set "Retain") "other-web-3")))
+    (let* ((retain (stateful-set "Retain"))
+           (handed (gr8s.controllers::statefulset-scaled-claim-references #() retain "web-2" "pod-uid" t)))
+      (is (equal '(("Pod" "web-2")) (owners handed)))
+      (is (null (gr8s.controllers::statefulset-scaled-claim-references handed retain "web-2" "pod-uid" t)) "already handed")
+      (is (equalp #() (gr8s.controllers::statefulset-scaled-claim-references handed retain "web-2" "pod-uid" nil))
+          "a Pod back in range gives its claim up"))
+    (let* ((delete (stateful-set "Delete"))
+           (owned (vector (gr8s.resources::core-object "apiVersion" "apps/v1" "kind" "StatefulSet" "name" "web" "uid" "set-uid"))))
+      (is (equal '(("Pod" "web-2")) (owners (gr8s.controllers::statefulset-scaled-claim-references owned delete "web-2" "pod-uid" t)))
+          "the set lets go of a condemned Pod's claim")
+      (is (null (gr8s.controllers::statefulset-scaled-claim-references owned delete "web-1" "pod-uid" nil))))))
+
+(test cronjob-missed-start-times-are-counted-as-upstream-counts-them
+  (let ((schedule (gr8s.controllers::parse-cron "* * * * *")) (earliest 3900000000))
+    (is (= 0 (gr8s.controllers::cronjob-missed-count schedule earliest (+ earliest 30) nil)))
+    (is (= 1 (gr8s.controllers::cronjob-missed-count schedule earliest (+ earliest 90) nil)))
+    (is (= 150 (gr8s.controllers::cronjob-missed-count schedule earliest (+ earliest (* 150 60)) nil)))))
+
+(test unschedulable-messages-carry-upstreams-preemption-part-and-filter-order
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (register-capacity-node store "worker-a" "node-a" "10.64.0.0/20" "2" "1Gi")
+    (let ((first (create-pod store (capacity-test-pod "first" :cpu "1500m")))
+          (second (create-pod store (capacity-test-pod "second" :cpu "1"))))
+      (is (gr8s.controllers::schedule-pod store first))
+      (is-false (gr8s.controllers::schedule-pod store second))
+      (flet ((message () (gr8s.store::with-store-lock (store) (gr8s.resources::pod-unschedulable-message store second))))
+        (is (equal "0/1 nodes are available: 1 Insufficient cpu. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod."
+                   (message)))
+        ;; NodeUnschedulable runs before NodeResourcesFit, so a cordon is the reason given.
+        (setf (gr8s.model::node-record-unschedulable
+               (gr8s.store::with-store-lock (store) (gethash "worker-a" (gr8s.store::pod-store-nodes store))))
+              t)
+        (is (equal "0/1 nodes are available: 1 node(s) were unschedulable. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling."
+                   (message)))))))
+
+(defun parity-labelled-pod (name &key (labels (gr8s.resources::core-object "app" "web")) (priority 0) (namespace "default"))
+  "Return a Pod record called NAME with LABELS and PRIORITY."
+  (gr8s.model::make-pod :name name :namespace namespace :uid name
+                        :object (gr8s.resources::core-object
+                                 "metadata" (gr8s.resources::core-object "name" name "namespace" namespace "labels" labels)
+                                 "spec" (gr8s.resources::core-object "priority" priority))))
+
+(test preemption-counts-disruption-budget-violations-as-upstream
+  (flet ((budget (allowed &key (selector (gr8s.resources::core-object "matchLabels" (gr8s.resources::core-object "app" "web")))
+                                (namespace "default") disrupted)
+           (gr8s.resources::core-object
+            "metadata" (gr8s.resources::core-object "name" "b" "namespace" namespace)
+            "spec" (gr8s.resources::core-object "selector" selector)
+            "status" (gr8s.resources::core-object "disruptionsAllowed" allowed
+                                                  "disruptedPods" (or disrupted (gr8s.resources::core-object)))))
+         (names (pods) (mapcar #'pod-name pods)))
+    (let ((pods (list (parity-labelled-pod "a") (parity-labelled-pod "b") (parity-labelled-pod "c")
+                      (parity-labelled-pod "d" :labels (gr8s.resources::core-object)))))
+      (is (equal '("b" "c") (names (gr8s.resources::pdb-violating-pods pods (list (budget 1))))))
+      (is (equal '("c") (names (gr8s.resources::pdb-violating-pods
+                                 pods (list (budget 1 :disrupted (gr8s.resources::core-object "a" "2026-12-02T00:00:00Z"))))))
+          "a Pod the budget already counts as disrupted spends nothing")
+      (is (null (gr8s.resources::pdb-violating-pods pods (list (budget 0 :selector (gr8s.resources::core-object)))))
+          "an empty selector matches nothing")
+      (is (null (gr8s.resources::pdb-violating-pods pods (list (budget 0 :namespace "other"))))))
+    ;; The fewest violations wins before the victims' priorities are compared.
+    (let ((cheap (list* 1 (parity-node :name "a") (list (parity-labelled-pod "low" :priority 0))))
+          (dear (list* 0 (parity-node :name "b") (list (parity-labelled-pod "high" :priority 100)))))
+      (is (gr8s.resources::preemption-plan-better-p dear cheap))
+      (is (not (gr8s.resources::preemption-plan-better-p cheap dear))))))

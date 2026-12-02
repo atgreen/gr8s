@@ -102,6 +102,37 @@ meaning to.
   it was a learner, so no leader was elected until the old one came back. Quorums
   now count the newest membership in each member's log.
 
+- A rolling update never scales its new ReplicaSet down to make room under `maxSurge`;
+  as upstream's NewRSNewReplicas does, it waits for the old ReplicaSets to shrink. When
+  the old ones held more than the surge allowed, the new ReplicaSet lost ready Pods.
+- A Deployment's Progressing condition takes upstream's reasons: NewReplicaSetCreated
+  (`Created new replica set "x"`) when the controller makes the ReplicaSet,
+  FoundNewReplicaSet when it adopts one and has no condition yet, DeploymentPaused and
+  DeploymentResumed (status Unknown), ReplicaSetUpdated, NewReplicaSetAvailable and
+  ProgressDeadlineExceeded. Progress means more updated, ready or available replicas, or
+  fewer old ones, as upstream tests it. A changed generation, or fewer replicas of any
+  kind, no longer restarts the progress deadline. A Deployment without a progress deadline
+  has no Progressing condition.
+- A StatefulSet with `whenScaled: Delete` deletes only the claims of Pods it scaled away.
+  As upstream does, it hands a condemned Pod's claims to that Pod with an owner
+  reference, dropping its own, and they go when the Pod has gone. A Pod back in range
+  takes its claim back. Before this, every claim named for an ordinal out of range was
+  deleted, including ones made beforehand for ordinals the set never ran.
+- A CronJob that missed more than 100 start times records a Warning
+  TooManyMissedTimes event, as upstream does, and still starts the latest.
+- An unschedulable Pod that may preempt is told why preemption didn't help, as
+  upstream's scheduler tells it: `0/3 nodes are available: 3 Insufficient cpu.
+  preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.`
+  A node refused for a reason no eviction resolves is reported as `Preemption is not
+  helpful for scheduling.` Each node reports only the first filter refusing it, in
+  upstream's order (NodeUnschedulable, TaintToleration, NodeAffinity, NodePorts,
+  NodeResourcesFit, then volumes, topology spread and inter-Pod affinity). A cordoned,
+  full node was reported as full.
+- Preemption honours PodDisruptionBudgets as upstream's does. On each node it tries
+  hardest to keep the Pods whose eviction would take a budget below zero, and it picks
+  the node with the fewest budget violations before comparing the victims' priorities.
+  Budgets were ignored.
+
 ## [v1.37.2-gr8s.24] — 2026-12-02
 
 ### Fixed

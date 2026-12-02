@@ -126,8 +126,19 @@
                (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition)))))
   (remhash "active" status))
 
+(defun cronjob-missed-count (schedule earliest now zone)
+  "Count the start times SCHEDULE names in (EARLIEST, NOW] as upstream's mostRecentScheduleTime does:
+from the first two, taking the gap between them as the period."
+  (let ((first (next-cron-time schedule earliest zone)))
+    (cond ((or (null first) (> first now)) 0)
+          (t (let ((second (next-cron-time schedule first zone)))
+               (if (or (null second) (> second now))
+                   1
+                   (1+ (floor (- now first) (- second first)))))))))
+
 (defun cronjob-due-time (cronjob status schedule zone now)
-  "Return the schedule time this CronJob should start now, or NIL when none is due or it is too late."
+  "Return the schedule time this CronJob should start now, or NIL when none is due or it is too late.
+The second value counts the start times missed since the last, as upstream counts them."
   (let* ((spec (gethash "spec" cronjob))
          (deadline (gethash "startingDeadlineSeconds" spec))
          (earliest (or (cronjob-time (gethash "lastScheduleTime" status))
@@ -135,7 +146,8 @@
                        now))
          (earliest (if deadline (max earliest (- now deadline)) earliest))
          (scheduled (most-recent-cron-time schedule earliest now zone)))
-    (and scheduled (or (null deadline) (<= now (+ scheduled deadline))) scheduled)))
+    (values (and scheduled (or (null deadline) (<= now (+ scheduled deadline))) scheduled)
+            (if scheduled (cronjob-missed-count schedule earliest now zone) 0))))
 
 (defun clean-cronjob-history (store cronjob jobs)
   "Delete the oldest finished Jobs past each history limit."
@@ -177,7 +189,15 @@
         (unless (eq t (gethash "suspend" spec))
           (let* ((schedule (parse-cron (gethash "schedule" spec)))
                  (zone (and (gethash "timeZone" spec) (load-cron-zone (gethash "timeZone" spec))))
-                 (scheduled (cronjob-due-time cronjob status schedule zone now)))
+                 (scheduled nil))
+            (multiple-value-bind (due missed) (cronjob-due-time cronjob status schedule zone now)
+              (setf scheduled due)
+              ;; As upstream's nextScheduleTime warns, and still starts the latest.
+              (when (> missed 100)
+                (record-cronjob-event store cronjob "Warning" "TooManyMissedTimes"
+                                      "too many missed start times. Set or decrease .spec.startingDeadlineSeconds or check clock skew"
+                                      ;; Once until the next start, not on every pass.
+                                      (format nil "~A" (gethash "lastScheduleTime" status "")))))
             (when scheduled
               (let ((policy (gethash "concurrencyPolicy" spec))
                     (active (plusp (length (gethash "active" status #())))))

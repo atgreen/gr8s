@@ -396,8 +396,9 @@ them, which kubectl rollout history shows for each revision."
     (sort copied #'string< :key #'car)))
 
 (defun deployment-ensure-current-set (store deployment sets)
-  "Reuse a matching revision or create a real ReplicaSet for the current template."
-  (let* ((template (deployment-template deployment))
+  "Reuse a matching revision or create a real ReplicaSet for the current template.
+Return the ReplicaSet and, as a second value, whether this call created it."
+  (let* ((template (deployment-template deployment)) (created nil)
          (current (find template sets :test #'workload-equal-p :key #'deployment-template))
          (revision (1+ (reduce #'max sets :key #'deployment-revision :initial-value 0)))
          (dmeta (workload-metadata deployment)) (spec (gethash "spec" deployment)))
@@ -442,7 +443,7 @@ them, which kubectl rollout history shows for each revision."
                 (prepare-workload-write "replicasets" object nil)
                 (setf (gethash key resources) object)
                 (commit-core-resources store resources version)
-                (setf current object)))))))
+                (setf current object created t)))))))
     (when current
       (unless (= (gethash "minReadySeconds" spec) (gethash "minReadySeconds" (gethash "spec" current)))
         (setf current (update-owned-workload store "replicasets" current
@@ -476,7 +477,7 @@ them, which kubectl rollout history shows for each revision."
             (let ((annotations (gethash "annotations" (workload-metadata object) (core-object))))
               (setf (gethash "deployment.kubernetes.io/revision" annotations) (write-to-string (deployment-revision current)))
               (setf (gethash "annotations" (workload-metadata object)) annotations)) object))))
-    current))
+    (values current created)))
 
 (defun deployment-scale-set (store set count desired maximum)
   "Change desired replicas and scaling annotations without rewriting stable status."
@@ -566,12 +567,27 @@ them, which kubectl rollout history shows for each revision."
          (dolist (set active)
            (deployment-scale-set store set (max 0 (gethash (gethash "uid" (workload-metadata set)) sizes)) desired maximum)))))))
 
+(defun deployment-new-set-replicas (new total desired surge)
+  "Return the new ReplicaSet's replicas for a rolling update, as upstream's NewRSNewReplicas computes them.
+NEW is its current spec.replicas and TOTAL the spec.replicas of every ReplicaSet, the new one included.
+Above DESIRED it is scaled down to DESIRED. At or over DESIRED plus SURGE it keeps NEW: the old sets
+must shrink first, and a new set is never scaled down to make room for them. Otherwise it grows by
+the room under the surge, at most to DESIRED."
+  (cond ((>= new desired) desired)
+        ((>= total (+ desired surge)) new)
+        (t (+ new (min (- (+ desired surge) total) (- desired new))))))
+
 (defun reconcile-deployment (reconciler deployment)
   "Drive bounded rolling/recreate rollout and publish observed aggregate status."
   (let* ((store (reconciler-store reconciler)) (spec (gethash "spec" deployment))
          (desired (gethash "replicas" spec)) (sets (deployment-replica-sets store deployment :claim t))
          (paused (eq t (gethash "paused" spec)))
-         (current (if paused (car (last sets)) (deployment-ensure-current-set store deployment sets))))
+         (created nil)
+         (current (if paused
+                      (car (last sets))
+                      (multiple-value-bind (set new-p) (deployment-ensure-current-set store deployment sets)
+                        (setf created new-p)
+                        set))))
     (when current
       (setf sets (deployment-replica-sets store deployment))
       (let* ((uid (gethash "uid" (workload-metadata current)))
@@ -590,7 +606,9 @@ them, which kubectl rollout history shows for each revision."
            (unless (deployment-old-pods-exist-p reconciler old) (deployment-scale-set store current desired desired desired)))
           (t
            (let* ((old-total (reduce #'+ old :key (lambda (set) (gethash "replicas" (gethash "spec" set))) :initial-value 0))
-                  (target (min desired (max 0 (- (+ desired surge) old-total)))))
+                  (target (deployment-new-set-replicas (gethash "replicas" (gethash "spec" current))
+                                                       (+ old-total (gethash "replicas" (gethash "spec" current)))
+                                                       desired surge)))
              (setf current (deployment-scale-set store current target desired (+ desired surge)))
              (let* ((available (reduce #'+ sets :key (lambda (set) (gethash "availableReplicas" (gethash "status" set) 0)) :initial-value 0))
                     (budget (max 0 (- available (- desired unavailable))))
@@ -611,12 +629,69 @@ them, which kubectl rollout history shows for each revision."
                                        (find (deployment-template deployment) sets :test #'workload-equal-p
                                                                                    :key #'deployment-template)
                                        current)
-                                   unavailable paused)
+                                   unavailable paused :created created)
         (deployment-clean-history reconciler deployment current)))
     (when (and paused (null current))
       (deployment-publish-status reconciler deployment nil 0 t))))
 
-(defun deployment-publish-status (reconciler deployment current unavailable paused)
+(defun deployment-progress-p (prior status)
+  "Whether STATUS shows progress over the PRIOR Deployment status, as upstream's DeploymentProgressing tests:
+more updated, ready or available replicas, or fewer old ones (replicas not updated)."
+  (flet ((count-of (object key) (gethash key object 0)))
+    (or (> (count-of status "updatedReplicas") (count-of prior "updatedReplicas"))
+        (< (- (count-of status "replicas") (count-of status "updatedReplicas"))
+           (- (count-of prior "replicas") (count-of prior "updatedReplicas")))
+        (> (count-of status "readyReplicas") (count-of prior "readyReplicas"))
+        (> (count-of status "availableReplicas") (count-of prior "availableReplicas")))))
+
+(defun deployment-progressing-condition (previous prior status &key paused complete created name set-name deadline now)
+  "Return the Deployment's Progressing condition, or NIL, set as upstream's deployment controller sets it.
+PREVIOUS are its stored conditions and PRIOR its stored status; STATUS is the one being published.
+COMPLETE says the rollout is done, CREATED that this pass created the new ReplicaSet SET-NAME (NIL when
+there is none); NAME is the Deployment's, named in messages when there is no new ReplicaSet. DEADLINE is progressDeadlineSeconds and NOW the clock in seconds.
+As upstream: checkPausedConditions moves to DeploymentPaused or DeploymentResumed (Unknown) unless the
+rollout has timed out; getNewReplicaSet reports NewReplicaSetCreated, or FoundNewReplicaSet when there
+is no condition yet; then, unpaused, syncRolloutStatus reports NewReplicaSetAvailable on completion,
+ReplicaSetUpdated on progress (refreshing lastUpdateTime) and ProgressDeadlineExceeded once
+lastUpdateTime is older than the deadline. Without progress or a change the condition is kept."
+  (let* ((condition (let ((old (find "Progressing" previous :test #'equal
+                                                            :key (lambda (item) (gethash "type" item)))))
+                      (and old (copy-core-object old))))
+         (has-deadline (and (integerp deadline) (< deadline 2147483647))))
+    (flet ((reason () (and condition (gethash "reason" condition)))
+           (subject (predicate)
+             (format nil "~:[Deployment~;ReplicaSet~] \"~A\" ~A" set-name (or set-name name) predicate))
+           (set-condition (value reason message &key progress)
+             (setf condition (workload-condition previous "Progressing" value reason message :progress progress))))
+      (unless (equal "ProgressDeadlineExceeded" (reason))
+        (cond ((and paused (not (equal "DeploymentPaused" (reason))))
+               (set-condition "Unknown" "DeploymentPaused" "Deployment is paused"))
+              ((and (not paused) (equal "DeploymentPaused" (reason)))
+               (set-condition "Unknown" "DeploymentResumed" "Deployment is resumed"))))
+      (when (and has-deadline (not paused))
+        (cond (created
+               (set-condition "True" "NewReplicaSetCreated" (format nil "Created new replica set \"~A\"" set-name)))
+              ((and set-name (null condition))
+               (set-condition "True" "FoundNewReplicaSet" (format nil "Found new replica set \"~A\"" set-name))))
+        (unless (and (= (gethash "replicas" status 0) (gethash "updatedReplicas" status 0))
+                     (equal "NewReplicaSetAvailable" (reason)))
+          (cond
+            (complete
+             (set-condition "True" "NewReplicaSetAvailable"
+                            (subject "has successfully progressed.")))
+            ((deployment-progress-p prior status)
+             (set-condition "True" "ReplicaSetUpdated"
+                            (subject "is progressing.")
+                            :progress t))
+            ((and condition (not (equal "NewReplicaSetAvailable" (reason)))
+                  (or (equal "ProgressDeadlineExceeded" (reason))
+                      (let ((time (ignore-errors (pod-deletion-time (gethash "lastUpdateTime" condition)))))
+                        (and time (< (+ time deadline) now)))))
+             (set-condition "False" "ProgressDeadlineExceeded"
+                            (subject "has timed out progressing."))))))
+      condition)))
+
+(defun deployment-publish-status (reconciler deployment current unavailable paused &key created)
   "Derive deployment status from the actual child ReplicaSet observations."
   (let* ((store (reconciler-store reconciler)) (sets (deployment-replica-sets store deployment))
          (spec (gethash "spec" deployment)) (desired (gethash "replicas" spec))
@@ -627,39 +702,26 @@ them, which kubectl rollout history shows for each revision."
          (ready (reduce #'+ sets :key (lambda (set) (gethash "readyReplicas" (gethash "status" set) 0)) :initial-value 0))
          (available (reduce #'+ sets :key (lambda (set) (gethash "availableReplicas" (gethash "status" set) 0)) :initial-value 0))
          (updated (if new (gethash "replicas" (gethash "status" new) 0) 0))
-         (set-name (gethash "name" (workload-metadata (or new current (core-object "metadata" (core-object))))))
+         (set-name (let ((set (or new current))) (and set (gethash "name" (workload-metadata set)))))
          (complete (and (= updated desired) (= replicas desired) (>= available desired)))
-         (progress (or (/= updated (gethash "updatedReplicas" prior -1))
-                       (> available (gethash "availableReplicas" prior -1))
-                       (< replicas (gethash "replicas" prior 2147483647))
-                       (not (eql (gethash "generation" (workload-metadata deployment)) (gethash "observedGeneration" prior)))))
-         (old-progressing (find "Progressing" previous :test #'equal :key (lambda (condition) (gethash "type" condition))))
-         (progressing (if (and old-progressing (not progress) (not complete) (not paused)
-                               (equal "ProgressDeadlineExceeded" (gethash "reason" old-progressing)))
-                          (copy-core-object old-progressing)
-                          (workload-condition previous "Progressing" (if paused "Unknown" "True")
-                        (cond (paused "DeploymentPaused") (complete "NewReplicaSetAvailable") (t "ReplicaSetUpdated"))
-                        ;; Worded as upstream's deployment controller words them.
-                        (cond (paused "Deployment is paused")
-                              (complete (format nil "ReplicaSet \"~A\" has successfully progressed." set-name))
-                              (t (format nil "ReplicaSet \"~A\" is progressing." set-name)))
-                        :progress progress)))
          (status (core-object "observedGeneration" (gethash "generation" (workload-metadata deployment))
                               "replicas" replicas "updatedReplicas" updated "readyReplicas" ready "availableReplicas" available
-                              "unavailableReplicas" (max 0 (- desired available)))))
+                              "unavailableReplicas" (max 0 (- desired available))))
+         (progressing (deployment-progressing-condition
+                       previous prior status :paused paused :complete complete :created created
+                                             :name (gethash "name" (workload-metadata deployment)) :set-name set-name
+                                             :deadline (gethash "progressDeadlineSeconds" spec)
+                                             :now (funcall *workload-clock*))))
     (when (nth-value 1 (gethash "collisionCount" prior))
       (setf (gethash "collisionCount" status) (gethash "collisionCount" prior)))
-    (let ((time (ignore-errors (pod-deletion-time (gethash "lastUpdateTime" progressing)))))
-      (when (and (not paused) (not complete) time
-                 (> (funcall *workload-clock*) (+ time (gethash "progressDeadlineSeconds" spec))))
-        (setf progressing (workload-condition previous "Progressing" "False" "ProgressDeadlineExceeded"
-                                              (format nil "ReplicaSet \"~A\" has timed out progressing." set-name)))))
     (let ((conditions (list (if (>= available (- desired unavailable))
                                 (workload-condition previous "Available" "True" "MinimumReplicasAvailable"
                                                     "Deployment has minimum availability.")
                                 (workload-condition previous "Available" "False" "MinimumReplicasUnavailable"
                                                     "Deployment does not have minimum availability."))
                             progressing)))
+      ;; A Deployment without a progress deadline has no Progressing condition, as upstream.
+      (setf conditions (remove nil conditions))
       (dolist (set sets)
         (let ((failure (find "ReplicaFailure" (gethash "conditions" (gethash "status" set) #())
                              :test #'equal :key (lambda (condition) (gethash "type" condition)))))
