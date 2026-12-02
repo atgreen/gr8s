@@ -14,6 +14,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A login a node refreshed through its egress proxy is no longer lost when its
+  Secret isn't written (podster-g67m). The provider retires a refresh token once
+  used, so the node's copy was the login's only one; it was sent to the server once,
+  dropped between node sessions, and given up as soon as the Secret changed for any
+  reason. The node now sends it again until the Secret holds it or a later refresh's
+  tokens, keeps using it meanwhile, and logs both each refresh's answer (never the
+  tokens) and whether it was saved.
 - A control-plane member that stops just after publishing a Pod's status starts
   again (podster-a6yw). A member resumes from its committed revision clock and
   forgets the revisions it gave out above it, but the publication it saved at one
