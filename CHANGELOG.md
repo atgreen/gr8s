@@ -7,6 +7,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
+  HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
+  `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by
+  name through its node's egress proxy, and the address changes with DNS.
+
 ## [v1.37.2-gr8s.22] — 2026-12-01
 
 ### Changed

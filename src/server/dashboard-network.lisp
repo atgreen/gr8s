@@ -306,6 +306,26 @@ too, when it has one."
            (format nil "~A (~A)" name (second end)))
           (t (second end)))))
 
+(defun network-gr8-sandbox-explanation (explanation source destination flow)
+  "EXPLANATION, with the fix it suggests for a gr8 sandbox SOURCE refused an address
+DESTINATION made gr8's: the sandbox reaches hosts by name through its node's egress
+proxy, so it is gr8 --allow, or the policy's hosts, for the name FLOW reached it by;
+an ipBlock would pin an address that changes with DNS (podster-udqy)."
+  (let ((pod (gr8s.network::np-end-pod source))
+        (egress (gethash "egress" explanation)))
+    (when (and pod (gr8s.network::gr8-sandbox-pod-p pod)
+               (eq :address (first destination))
+               (hash-table-p egress) (gethash "suggestion" egress))
+      (let ((host (let ((name (gethash "peerName" flow)))
+                    (if (and (stringp name) (plusp (length name))) name (second destination))))
+            (command (gethash gr8s.network::+gr8-sandbox-label+ (gr8s.network::np-pod-labels pod))))
+        (setf (gethash "suggestion" egress)
+              (format nil "# Allow it for one run:~%gr8 --allow ~A ~A~%~
+                           # or for every run, in a gr8 Policy (~~/.config/gr8/policies/NAME.yaml):~%~
+                           spec:~%  hosts: [~A]~%"
+                      host (or command "COMMAND") host))))
+    explanation))
+
 (defun network-explain-flows (topology flows)
   "Explain each distinct connection among FLOWS under TOPOLOGY's policies, at most
 +NETWORK-EXPLAINED-CONNECTIONS+: one per source workload, destination, port and protocol,
@@ -355,9 +375,11 @@ its own entry, with that \"dropReason\" and no policy verdict: policy played no 
                                "dropReason" (or reason 'null)
                                "explanation" (if reason
                                                  'null
-                                                 (gr8s.network::explain-network-connection
-                                                  (network-topology-policies topology) source destination port protocol
-                                                  (network-topology-namespace-labels topology))))))
+                                                 (network-gr8-sandbox-explanation
+                                                  (gr8s.network::explain-network-connection
+                                                   (network-topology-policies topology) source destination port protocol
+                                                   (network-topology-namespace-labels topology))
+                                                  source destination flow)))))
                    (setf (gethash key seen) entry)
                    (push entry explained))))))))
       next)
