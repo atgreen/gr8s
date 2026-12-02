@@ -306,3 +306,9 @@
           (is (equal '("kubernetes.io/hostname" "topology.kubernetes.io/zone")
                      (mapcar (lambda (constraint) (gethash "topologyKey" constraint)) constraints)))
           (is (equal "web" (gethash "app" (gethash "matchLabels" (gethash "labelSelector" (first constraints)))))))))))
+
+(test a-pod-failed-for-its-deadline-stays-failed
+  (is-true (gr8s.kubelet::pod-failed-past-deadline-p
+            (gr8s.resources::core-object "phase" "Failed" "reason" "DeadlineExceeded")))
+  (is-false (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.resources::core-object "phase" "Failed" "reason" "Evicted")))
+  (is-false (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.resources::core-object "phase" "Succeeded"))))

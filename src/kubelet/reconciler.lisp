@@ -230,6 +230,11 @@ from creation charged a Pod for the time it waited to be scheduled."
          (not (and (hash-table-p status) (member (gethash "phase" status) '("Succeeded" "Failed") :test #'equal)))
          (>= (funcall *pod-deletion-clock*) (+ (pod-deletion-time started) deadline)))))
 
+(defun pod-failed-past-deadline-p (status)
+  "Return whether STATUS, a Pod's last observed status, is the failure an active deadline caused."
+  (and (hash-table-p status) (equal "Failed" (gethash "phase" status))
+       (equal "DeadlineExceeded" (gethash "reason" status))))
+
 (defun fail-pod-past-deadline (runtime pod)
   "Stop an expired Pod's containers and report the terminal status a kubelet reports."
   (runtime-delete runtime (pod-uid pod))
@@ -479,8 +484,10 @@ killer."
    its ephemeral-storage limit is evicted. The returned status carries
    observedGeneration once the observation matches the Pod's resourceVersion."
   (when (runtime-runs-containers-p (reconciler-runtime reconciler))
-    (when (pod-active-deadline-exceeded-p pod (pod-observed-status (reconciler-store reconciler) pod))
-      (return-from converge-running-pod (fail-pod-past-deadline (reconciler-runtime reconciler) pod)))
+    (let ((observed (pod-observed-status (reconciler-store reconciler) pod)))
+      ;; A Pod already failed for its deadline stays failed and is never started again.
+      (when (or (pod-active-deadline-exceeded-p pod observed) (pod-failed-past-deadline-p observed))
+        (return-from converge-running-pod (fail-pod-past-deadline (reconciler-runtime reconciler) pod))))
     (let ((evicted (pod-recorded-eviction reconciler pod)))
       (when evicted (return-from converge-running-pod evicted))))
   (let* ((runtime (reconciler-runtime reconciler))
