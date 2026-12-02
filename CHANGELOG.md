@@ -45,6 +45,11 @@ the Kubernetes API version with a gr8s release suffix (see
   configured witness could send a consistent snapshot with a fresh term, and its
   receiver installed it and followed it as leader. A snapshot from a member not
   given the seal key is now refused at its first chunk.
+- A gr8 user's Pod can no longer mount another user's files from the host
+  (podster-khxq). The node mounts a hostPath as root, past directories the user
+  couldn't search, so a Pod could mount a 0644 file in another user's 0700 home and
+  read it. The node now refuses a gr8 user's hostPath unless that user can search
+  every directory above it.
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
   HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
   `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by

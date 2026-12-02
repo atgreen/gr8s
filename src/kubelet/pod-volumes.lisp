@@ -434,6 +434,29 @@ that reached it some other way, as from a checkpoint (podster-g4nm.18)."
                 (gethash gr8s.resources::+gr8-owner-annotation+ annotations)
                 t)))))
 
+(defun gr8-pod-owner (runtime pod)
+  "The UID and groups POD's namespace, as this node holds it, gives its gr8 owner; NIL
+when it is no gr8 user's."
+  (let ((namespace (ignore-errors (get-core-resource (containerd-runtime-resource-store runtime)
+                                                     "namespaces" nil (pod-namespace pod)))))
+    (and (hash-table-p namespace) (gr8s.resources::gr8-namespace-owner namespace))))
+
+(defun host-path-searchable-p (path uid gids)
+  "True when UID, in groups GIDS, may search every directory above PATH, symbolic links
+resolved, as it would need to reach PATH itself. NIL when PATH can't be resolved."
+  (let ((real (ignore-errors (namestring (truename path)))))
+    (and real
+         (loop with parts = (remove "" (uiop:split-string (string-right-trim "/" real) :separator "/")
+                                    :test #'string=)
+               for depth from 0 below (length parts)
+               for directory = (format nil "/~{~A/~}" (subseq parts 0 depth))
+               for stat = (ignore-errors (sb-posix:stat directory))
+               always (and stat
+                           (let ((mode (sb-posix:stat-mode stat)))
+                             (cond ((eql uid (sb-posix:stat-uid stat)) (logtest #o100 mode))
+                                   ((member (sb-posix:stat-gid stat) gids) (logtest #o010 mode))
+                                   (t (logtest #o001 mode)))))))))
+
 (defun gr8-host-volume-p (runtime pod volume-name)
   "True when VOLUME-NAME is a hostPath volume of POD, a gr8 user's Pod (GR8-OWNED-POD-P)."
   (and (gr8-owned-pod-p runtime pod)
@@ -451,7 +474,15 @@ that reached it some other way, as from a checkpoint (podster-g4nm.18)."
                (gr8-owned-pod-p runtime pod))
       (error 'runtime-error :message (format nil "A gr8 user's Pod may mount a hostPath only of type ~{~A~^, ~}"
                                              gr8s.resources::+gr8-host-path-types+)))
-    (return-from materialize-pod-volume (materialize-host-storage-source (gethash "hostPath" volume))))
+    (let ((path (materialize-host-storage-source (gethash "hostPath" volume))))
+      ;; The node mounts it as root, past directories the owner couldn't search, as
+      ;; another user's 0700 home (podster-khxq).
+      (multiple-value-bind (uid gids) (gr8-pod-owner runtime pod)
+        (when (and uid (not (host-path-searchable-p path uid gids)))
+          (error 'runtime-error
+                 :message (format nil "A gr8 user's Pod may mount only a hostPath its user can reach: ~A"
+                                  (gethash "path" (gethash "hostPath" volume))))))
+      (return-from materialize-pod-volume path)))
   (when (or (gethash "persistentVolumeClaim" volume) (gethash "ephemeral" volume))
     (let* ((ephemeral (gethash "ephemeral" volume))
            (source (if ephemeral

@@ -611,3 +611,42 @@
       (gr8s.kubelet::cleanup-pod-volumes runtime (gr8s.model::pod-uid pod))
       (is-false (probe-file expected))
       (is-true (probe-file other)))))
+
+(test a-gr8-users-host-path-must-be-one-they-can-reach
+  "podster-khxq: the node mounts a hostPath as root, so a gr8 user's Pod mounting a file
+under another user's 0700 directory read it, though the user couldn't have. The node
+refuses a hostPath whose directories the namespace owner can't search."
+  (with-temporary-store (store directory)
+    (with-fake-pod-mounts (mounted options directory)
+      (declare (ignorable mounted options))
+      (let* ((runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root (merge-pathnames "logs/" directory)))
+             (private (merge-pathnames "bob/" directory))
+             (secret (merge-pathnames "secret" private)))
+        (setf (gr8s.runtime.containerd::containerd-runtime-resource-store runtime) store)
+        (ensure-directories-exist private)
+        (with-open-file (stream secret :direction :output) (write-string "s" stream))
+        (sb-posix:chmod (namestring private) #o700)
+        (sb-posix:chmod (namestring secret) #o644)
+        (gr8s.resources::create-core-resource
+         store "namespaces"
+         (gr8s.resources::core-object
+          "metadata" (gr8s.resources::core-object
+                      "name" "alice"
+                      "annotations" (gr8s.resources::core-object
+                                     gr8s.resources::+gr8-owner-annotation+ "alice"
+                                     gr8s.resources::+gr8-owner-uid-annotation+ "65534"
+                                     gr8s.resources::+gr8-owner-gids-annotation+ "65534")))
+         nil)
+        (flet ((mount (path type)
+                 (let ((object (com.inuoe.jzon:parse *valid-pod-json*)))
+                   (setf (gethash "name" (gethash "metadata" object)) "host"
+                         (gethash "namespace" (gethash "metadata" object)) "alice"
+                         (gethash "volumes" (gethash "spec" object))
+                         (vector (gr8s.resources::core-object
+                                  "name" "h" "hostPath" (gr8s.resources::core-object "path" path "type" type))))
+                   (let ((pod (parse-pod object)))
+                     (gr8s.kubelet::materialize-pod-volume
+                      runtime pod (aref (gethash "volumes" (gethash "spec" (pod-to-object pod))) 0))))))
+          (signals gr8s.runtime:runtime-error (mount (namestring secret) "File"))
+          (signals gr8s.runtime:runtime-error (mount (namestring private) "Directory"))
+          (is (mount "/usr/share" "Directory")))))))
