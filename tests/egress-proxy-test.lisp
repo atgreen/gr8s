@@ -1225,3 +1225,29 @@ hook and ended the node agent. Neither may leave an error unhandled."
            (is (null unhandled) "unhandled: ~{~A~^; ~}" unhandled))
       (setf sb-ext:*invoke-debugger-hook* previous)
       (gr8s.controllers::stop-egress-dns-gate gate))))
+
+(test egress-proxy-inspects-a-connection-dialled-by-address-too
+  "podster-og5b: a client that looked the name up itself and dialled the address
+reached the proxy's other path, which never applied inspection: a host under
+inspection was spliced through unseen."
+  (multiple-value-bind (stop upstream) (egress-test-tls-upstream "web.example.test")
+    ;; A ticket an earlier test left would resume a session, which shows no certificate.
+    (let ((requests '()) (pure-tls:*session-ticket-cache* (make-hash-table :test 'equal)))
+      (unwind-protect
+           (with-injecting-proxy (port :mint (egress-test-ca-minter) :upstream-port upstream
+                                       :inspect (lambda (peer host) (declare (ignore peer host))
+                                                  (list :enforcement :enforce))
+                                       :request-report (lambda (peer host address port method path code rule &optional audit)
+                                                         (declare (ignore peer address port rule audit))
+                                                         (push (list host method path code) requests)))
+             (multiple-value-bind (raw socket) (egress-test-client port)
+               (unwind-protect
+                    (let* ((tls (pure-tls:make-tls-client-stream raw :hostname "web.example.test"
+                                                                     :verify pure-tls:+verify-none+))
+                           (leaf (first (pure-tls:tls-peer-certificate-chain tls))))
+                      (is (member "gr8s egress" (pure-tls::certificate-issuer-common-names leaf) :test #'equal)
+                          "the connection wasn't terminated for inspection")
+                      (is (= 200 (egress-test-request tls "web.example.test" "/index.html" :stand-in nil))))
+                 (ignore-errors (sb-bsd-sockets:socket-close socket)))))
+        (funcall stop))
+      (is (equal '(("web.example.test" "GET" "/index.html" 200)) requests)))))

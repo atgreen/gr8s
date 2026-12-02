@@ -197,9 +197,14 @@ leaves as the client asked."
                      (when allowed
                        (let* ((tls (and prefix (plusp (length prefix)) (= (aref prefix 0) 22)))
                               (matcher (and (egress-proxy-inject proxy)
-                                            (funcall (egress-proxy-inject proxy) peer host (if tls "https" "http")))))
-                         (when matcher
-                           (egress-proxy-relay proxy client peer host address port prefix tls matcher)
+                                            (funcall (egress-proxy-inject proxy) peer host (if tls "https" "http"))))
+                              ;; Inspected as by name: a client that dialled the address
+                              ;; is seen all the same (podster-og5b).
+                              (inspection (and (egress-proxy-inspect proxy)
+                                               (funcall (egress-proxy-inspect proxy) peer host))))
+                         (when (or matcher (and inspection (or tls (egress-http-request-p prefix))))
+                           (egress-proxy-relay proxy client peer host address port prefix tls matcher
+                                               :enforcement (getf inspection :enforcement :enforce))
                            (return-from egress-proxy-handle))
                          (setf upstream (funcall (egress-proxy-connect proxy) address port))
                          (when upstream
