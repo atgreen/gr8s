@@ -91,17 +91,6 @@ meaning to.
 - A container whose postStart hook fails is stopped as upstream's killContainer stops
   it: its preStop hook runs and it gets the Pod's grace period, at least 2 seconds.
   The hook was skipped.
-
-### Fixed
-
-- A control plane growing from two voters to three no longer stalls if its leader
-  stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
-  A member adopted a membership change only when it applied it, and learned the
-  change was committed only from the leader's next heartbeat; if the leader stopped
-  first, the surviving voter needed its vote and the promoted member still thought
-  it was a learner, so no leader was elected until the old one came back. Quorums
-  now count the newest membership in each member's log.
-
 - A rolling update never scales its new ReplicaSet down to make room under `maxSurge`;
   as upstream's NewRSNewReplicas does, it waits for the old ReplicaSets to shrink. When
   the old ones held more than the surge allowed, the new ReplicaSet lost ready Pods.
@@ -132,7 +121,6 @@ meaning to.
   hardest to keep the Pods whose eviction would take a budget below zero, and it picks
   the node with the fewest budget violations before comparing the victims' priorities.
   Budgets were ignored.
-
 - NotFound and AlreadyExists are worded as upstream's: `configmaps "x" not found` and
   `deployments.apps "web" already exists`, with details naming the object, its group
   and its resource. They read `ConfigMap ns/x was not found`. Pods and Nodes say
@@ -160,7 +148,6 @@ meaning to.
 - A Pod list honours `limit` and `continue`, with the tokens other lists use and 410
   Expired once its revision is gone. It returned every Pod. Each page shows the Pods as
   they are when it is read, resuming after the last one returned.
-
 - A Service's ClusterIP and NodePort are allocated as upstream allocates them
   (KEP-3070, KEP-3668): from above a static band at the start of the range, and only
   then from the band. The band is size/16 addresses (16 to 256), or size/32 ports (16
@@ -168,6 +155,16 @@ meaning to.
   `nodePort: 30000` or a low fixed clusterIP often found it taken. gr8s takes the
   lowest free value in a band where upstream picks at random, so allocation stays
   reproducible.
+
+### Fixed
+
+- A control plane growing from two voters to three no longer stalls if its leader
+  stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
+  A member adopted a membership change only when it applied it, and learned the
+  change was committed only from the leader's next heartbeat; if the leader stopped
+  first, the surviving voter needed its vote and the promoted member still thought
+  it was a learner, so no leader was elected until the old one came back. Quorums
+  now count the newest membership in each member's log.
 
 ## [v1.37.2-gr8s.24] — 2026-12-02
 
