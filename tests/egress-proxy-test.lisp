@@ -818,9 +818,13 @@ which offers TLS 1.3 alone: a fatal handshake_failure alert. Returns (values sto
                (gr8s.controllers::stop-egress-proxy proxy)))
         (funcall stop)))))
 
-(defun egress-token-endpoint ()
-  "A cleartext OAuth token endpoint that answers a refresh with new tokens, and the
-request bodies it got. Returns (values stop port bodies)."
+(defparameter +egress-test-token-response+
+  "{\"access_token\":\"sk-ant-oat-new\",\"refresh_token\":\"sk-ant-ort-new\",\"expires_in\":3600}")
+
+(defun egress-token-endpoint (&key (answer +egress-test-token-response+) chunked)
+  "A cleartext OAuth token endpoint that answers a refresh with ANSWER, new tokens unless
+given, in two chunks when CHUNKED, and the request bodies it got. Returns (values stop
+port bodies)."
   (let* ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp))
          (stop (list nil)) (bodies (list nil)) (port nil))
     (setf (sb-bsd-sockets:sockopt-reuse-address socket) t)
@@ -842,14 +846,22 @@ request bodies it got. Returns (values stop port bodies)."
                                          (gr8s.controllers::egress-read-body
                                           stream (gr8s.controllers::egress-body-framing headers :request t)))
                                         (car bodies))
-                                  (let ((body (trivial-utf-8:string-to-utf-8-bytes
-                                               "{\"access_token\":\"sk-ant-oat-new\",\"refresh_token\":\"sk-ant-ort-new\",\"expires_in\":3600}")))
+                                  (let ((body (trivial-utf-8:string-to-utf-8-bytes answer)))
                                     (write-sequence (gr8s.controllers::egress-http-head-octets
                                                      "HTTP/1.1 200 OK"
                                                      `(("Content-Type" . "application/json")
-                                                       ("Content-Length" . ,(princ-to-string (length body)))))
+                                                       ,(if chunked
+                                                            '("Transfer-Encoding" . "chunked")
+                                                            `("Content-Length" . ,(princ-to-string (length body))))))
                                                     stream)
-                                    (write-sequence body stream)
+                                    (if chunked
+                                        (let ((half (floor (length body) 2)))
+                                          (dolist (piece (list (subseq body 0 half) (subseq body half)))
+                                            (write-sequence (babel:string-to-octets (format nil "~X~C~C" (length piece) #\Return #\Linefeed)) stream)
+                                            (write-sequence piece stream)
+                                            (write-sequence (babel:string-to-octets (format nil "~C~C" #\Return #\Linefeed)) stream))
+                                          (write-sequence (babel:string-to-octets (format nil "0~C~C~C~C" #\Return #\Linefeed #\Return #\Linefeed)) stream))
+                                        (write-sequence body stream))
                                     (force-output stream)))
                              (ignore-errors (close stream))
                              (ignore-errors (sb-bsd-sockets:socket-close client)))))))
@@ -903,6 +915,55 @@ request bodies it got. Returns (values stop port bodies)."
       (is (equal "sk-ant-oat-new" (cdr (assoc "accessToken" rotated :test #'equal))))
       (is (equal "sk-ant-ort-new" (cdr (assoc "refreshToken" rotated :test #'equal))))
       (is (assoc "expiresAt" rotated :test #'equal)))))
+
+(defun egress-test-refresh (&rest endpoint)
+  "Send a stand-in refresh through an injecting proxy to an EGRESS-TOKEN-ENDPOINT made
+with ENDPOINT; (values status answer rotated), ANSWER the body the client got."
+  (multiple-value-bind (stop upstream) (apply #'egress-token-endpoint endpoint)
+    (let ((rotated nil) status answer)
+      (unwind-protect
+           (with-injecting-proxy (port :upstream-port upstream
+                                       :matcher (lambda (method path)
+                                                  (declare (ignore method path))
+                                                  (values "gr8/claude-oauth/refresh" nil "sk-ant-ort-real"
+                                                          (list :rotate (lambda (tokens) (setf rotated tokens))
+                                                                :access-token-key "accessToken"
+                                                                :refresh-token-key "refreshToken"))))
+             (multiple-value-bind (stream socket) (egress-test-client port)
+               (unwind-protect
+                    (let ((body (trivial-utf-8:string-to-utf-8-bytes
+                                 "{\"grant_type\":\"refresh_token\",\"refresh_token\":\"gr8s-injected\"}")))
+                      (write-sequence (gr8s.controllers::egress-http-head-octets
+                                       "POST /v1/oauth/token HTTP/1.1"
+                                       `(("Host" . "api.example.test") ("Content-Type" . "application/json")
+                                         ("Content-Length" . ,(princ-to-string (length body)))))
+                                      stream)
+                      (write-sequence body stream)
+                      (force-output stream)
+                      (multiple-value-bind (status-line headers)
+                          (gr8s.controllers::egress-parse-http-head (gr8s.controllers::egress-read-http-head stream))
+                        (setf status (parse-integer (second (cl-ppcre:split " " status-line)))
+                              answer (babel:octets-to-string
+                                      (gr8s.controllers::egress-read-body
+                                       stream (gr8s.controllers::egress-body-framing headers :status status :method "POST"))
+                                      :encoding :latin-1))))
+                 (ignore-errors (sb-bsd-sockets:socket-close socket)))))
+        (funcall stop))
+      (values status answer rotated))))
+
+(test egress-proxy-keeps-real-tokens-from-a-chunked-or-unreadable-refresh-response
+  ;; podster-r0gv: a chunked token response kept its chunk framing, failed to parse,
+  ;; and was handed to the client whole, real tokens and all.
+  (multiple-value-bind (status answer rotated) (egress-test-refresh :chunked t)
+    (is (= 200 status))
+    (is (not (search "sk-ant-" answer)) "the client got a real token: ~A" answer)
+    (is (equal "gr8s-injected" (gethash "access_token" (com.inuoe.jzon:parse answer))))
+    (is (equal "sk-ant-oat-new" (cdr (assoc "accessToken" rotated :test #'equal)))))
+  ;; A success the proxy can't read is refused, not passed on.
+  (multiple-value-bind (status answer)
+      (egress-test-refresh :answer "access_token=sk-ant-oat-new&refresh_token=sk-ant-ort-new")
+    (is (= 502 status))
+    (is (not (search "sk-ant-" answer)) "the client got a real token: ~A" answer)))
 
 ;;; podster-wv1w.27: per-credential stand-ins, swapped in by value.
 

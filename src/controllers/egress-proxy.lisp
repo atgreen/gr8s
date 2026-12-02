@@ -1005,9 +1005,17 @@ responses the proxy hands back, and a SandboxProfile's placeholder values. A pol
 credential's stand-in is gr8_ and hex instead (gr8s.network::stand-in-p knows both).")
 
 (defun egress-read-body (in framing)
-  "Read one message body from IN as FRAMING says it ends, whole. Returns the octets."
+  "Read one message body from IN as FRAMING says it ends, whole. Returns its octets:
+the content alone, without the chunk framing a chunked body came in (podster-r0gv)."
   (let ((out (flexi-streams:make-in-memory-output-stream)))
-    (egress-copy-body in out framing)
+    (if (eq framing :chunked)
+        (let ((framing-sink (flexi-streams:make-in-memory-output-stream)))
+          (loop for size = (parse-integer (egress-copy-line in framing-sink) :radix 16 :junk-allowed t)
+                while (and size (plusp size))
+                do (egress-copy-bytes in out size)
+                   (egress-copy-line in framing-sink)
+                finally (loop until (zerop (length (egress-copy-line in framing-sink))))))
+        (egress-copy-body in out framing))
     (flexi-streams:get-output-stream-sequence out)))
 
 (defun egress-refresh-request-body (body content-type refresh-token)
@@ -1060,8 +1068,8 @@ carries no token."
   "Relay one OAuth token request from CLIENT to UPSTREAM (podster-kn03): its stand-in
 refresh token becomes REFRESH-TOKEN, and the real tokens the response carries go to
 REFRESH's :rotate and are replaced by stand-ins. A response the proxy can't read (one
-still encoded) is refused with 502 rather than handed to the client. Returns the status
-the client got."
+still encoded, or no JSON token response) is refused with 502 rather than handed to the
+client. Returns the status the client got."
   (let* ((body (egress-read-body client (egress-body-framing headers :request t)))
          (content-type (egress-header headers "Content-Type")))
     (multiple-value-bind (swapped) (egress-refresh-request-body body content-type refresh-token)
@@ -1093,6 +1101,12 @@ the client got."
                            (egress-refresh-response-body response (getf refresh :access-token-key)
                                                          (getf refresh :refresh-token-key)))
                     (when tokens (funcall (getf refresh :rotate) tokens))
+                    ;; A success to the real refresh token carries real tokens: one the
+                    ;; proxy can't read goes no further (podster-r0gv).
+                    (when (and swapped (<= 200 status 299) (not stand-in))
+                      (egress-write-response client 502 "Bad Gateway"
+                                             "the token endpoint's answer can't be read, so its tokens can't be kept from the client")
+                      (return-from egress-relay-refresh 502))
                     (let ((out (or stand-in response)))
                       (write-sequence (egress-http-head-octets
                                        status-line
