@@ -7,6 +7,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A flows watch can say when each node's recent events are out
+  (podster-83u4). With `?watch=true&replayMarkers=true`, a reader gets
+  `{"node": NAME, "replayDone": true}` after each node's replay, so it can tell the
+  replay from new events. gr8 needs this to know it has seen a run's refusals before
+  it stops watching. Readers that don't ask see no change, and a node from before
+  this release sends no marker.
+
 ### Fixed
 
 - A new node's first image pull no longer fails in the seconds after gr8s starts

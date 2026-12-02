@@ -185,6 +185,38 @@
       (is (= 1 (length seen)))
       (is (search "doesn't collect flow events" (gethash "error" (first seen)))))))
 
+(test a-follower-asking-for-markers-learns-when-each-nodes-replay-is-done
+  ;; A follower gets a node's recent events before its new ones, and couldn't tell
+  ;; where one ended: gr8 stopped watching too soon and lost a run's refusal
+  ;; report (podster-83u4). Asked for, a marker per node follows its replay.
+  (with-forwarding-agent (runtime pod listener node-runtime)
+    (values pod listener)
+    (let ((collector (gr8s.agent::%make-flow-collector nil "worker-forward" (constantly nil)))
+          (seen nil) (seen-lock (bt:make-lock)))
+      (setf (gr8s.agent::node-runtime-flow-collector node-runtime) collector)
+      (gr8s.agent::note-flow-record collector (test-flow-record :pod-port 1001))
+      (gr8s.agent::note-flow-record collector (test-flow-record :pod-port 1002))
+      (flet ((follow (markers)
+               (setf seen nil)
+               (let* ((stop nil)
+                      (observer (bt:make-thread
+                                 (lambda ()
+                                   (gr8s.controllers::observe-cluster-flows
+                                    runtime (lambda (flow) (bt:with-lock-held (seen-lock) (push flow seen)))
+                                    :nodes '("worker-forward") :follow t :replay-markers markers
+                                    :stop-p (lambda () stop))))))
+                 (wait-until (lambda () (bt:with-lock-held (seen-lock) (<= 3 (length seen)))) :timeout 5)
+                 (setf stop t)
+                 (wait-until (lambda () (not (bt:thread-alive-p observer))) :timeout 10)
+                 (bt:with-lock-held (seen-lock) (reverse seen)))))
+        ;; (Stopping the observer ends the node's stream, which it reports after these.)
+        (let ((lines (remove-if (lambda (flow) (gethash "error" flow)) (follow t))))
+          (is (equal '(1001 1002 nil) (mapcar (lambda (flow) (gethash "podPort" flow)) lines)))
+          (is (eq t (gethash "replayDone" (third lines))))
+          (is (equal "worker-forward" (gethash "node" (third lines)))))
+        ;; Unasked, there is none: other readers see flows only.
+        (is (notany (lambda (flow) (gethash "replayDone" flow)) (follow nil)))))))
+
 (test doctor-observe-parses-its-options-and-asks-for-the-right-path
   (let ((options (gr8s.server::parse-doctor-observe-options
                   '("-n" "shop" "-f" "--verdict" "dropped" "--pod" "cart-0" "--json"))))
