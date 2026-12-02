@@ -45,13 +45,83 @@
   (let ((tolerations (gethash "tolerations" spec)))
     (if (and tolerations (not (eq tolerations 'null))) tolerations #())))
 
+;;; Upstream's node lifecycle controller keeps taints on a Node that say what state it is
+;;; in: node.kubernetes.io/unreachable when its kubelet stops reporting, not-ready when it
+;;; reports it can't run Pods, unschedulable when it is cordoned, and one for each pressure
+;;; condition. The scheduler and the NoExecute eviction read them as any other taint, so a
+;;; Pod may tolerate a cordon, and a Pod on a node that has gone is evicted once its
+;;; tolerationSeconds (300 by default) have passed and replaced elsewhere. gr8s derives them
+;;; from the node's lease, runtime and pressure state rather than storing them: they show in
+;;; the Node's spec.taints but a write never keeps them.
+
+(defparameter +node-lifecycle-taint-keys+
+  '("node.kubernetes.io/unreachable" "node.kubernetes.io/not-ready" "node.kubernetes.io/unschedulable"
+    "node.kubernetes.io/memory-pressure" "node.kubernetes.io/disk-pressure" "node.kubernetes.io/pid-pressure")
+  "The taint keys gr8s keeps on a Node from its state, as upstream's node lifecycle controller does.")
+
+(defun node-lifecycle-taints (node &key (no-execute t))
+  "Return the taints NODE's state calls for, as upstream's node lifecycle controller sets them.
+A node whose agent no longer holds its lease is unreachable; one whose runtime is down is not
+ready. NO-EXECUTE NIL leaves out their NoExecute taints, as upstream does while a disruption
+takes out most of the cluster. A Node registered through the API has no agent and none."
+  (if (node-record-api-only node)
+      #()
+      (let ((taints nil))
+        (flet ((add (key effect &optional since)
+                 (let ((taint (core-object "key" key "effect" effect)))
+                   (when since (setf (gethash "timeAdded" taint) (current-timestamp since)))
+                   (push taint taints))))
+          (let ((down (cond ((not (node-record-ready-p node)) "node.kubernetes.io/unreachable")
+                            ((node-record-runtime-down-message node) "node.kubernetes.io/not-ready"))))
+            (when down
+              (add down "NoSchedule")
+              (when no-execute (add down "NoExecute" (node-record-last-heartbeat node)))))
+          (when (node-record-unschedulable node) (add "node.kubernetes.io/unschedulable" "NoSchedule"))
+          (when (node-record-memory-pressure node) (add "node.kubernetes.io/memory-pressure" "NoSchedule"))
+          (when (node-record-disk-pressure node) (add "node.kubernetes.io/disk-pressure" "NoSchedule"))
+          (when (node-record-pid-pressure node) (add "node.kubernetes.io/pid-pressure" "NoSchedule")))
+        (coerce (nreverse taints) 'vector))))
+
+(defun taint-identity-member-p (taint taints)
+  "Whether TAINTS hold a taint of TAINT's key and effect."
+  (find-if (lambda (other) (and (equal (gethash "key" other) (gethash "key" taint))
+                                (equal (gethash "effect" other) (gethash "effect" taint))))
+           taints))
+
+(defun node-effective-taints (node &key (no-execute t))
+  "Return NODE's own taints followed by those its state calls for that it doesn't already carry."
+  (let ((own (node-record-taints node)))
+    (concatenate 'vector own
+                 (remove-if (lambda (taint) (taint-identity-member-p taint own))
+                            (node-lifecycle-taints node :no-execute no-execute)))))
+
 (defun spec-tolerates-node-scheduling-p (spec node)
   "Return whether a Pod with SPEC may be placed on NODE, as far as its taints go."
   (let ((tolerations (spec-tolerations spec)))
     (every (lambda (taint)
              (or (equal "PreferNoSchedule" (gethash "effect" taint))
                  (some (lambda (toleration) (toleration-matches-taint-p toleration taint)) tolerations)))
-           (node-record-taints node))))
+           (node-effective-taints node))))
+
+(defun spec-tolerates-node-execution-p (spec node)
+  "Return whether a Pod with SPEC may keep running on NODE: whether it tolerates its NoExecute taints.
+A DaemonSet keeps a Pod on a node that has since gained a NoSchedule taint, as upstream's does."
+  (let ((tolerations (spec-tolerations spec)))
+    (every (lambda (taint)
+             (or (not (equal "NoExecute" (gethash "effect" taint)))
+                 (some (lambda (toleration) (toleration-matches-taint-p toleration taint)) tolerations)))
+           (node-effective-taints node))))
+
+(defun spec-intolerable-prefer-no-schedule-count (spec node)
+  "Count NODE's PreferNoSchedule taints a Pod with SPEC doesn't tolerate, as upstream's
+TaintToleration score does: only tolerations of that effect, or of none, count."
+  (let ((tolerations (remove-if-not (lambda (toleration)
+                                      (member (gethash "effect" toleration "") '("" "PreferNoSchedule") :test #'equal))
+                                    (spec-tolerations spec))))
+    (count-if (lambda (taint)
+                (and (equal "PreferNoSchedule" (gethash "effect" taint))
+                     (notany (lambda (toleration) (toleration-matches-taint-p toleration taint)) tolerations)))
+              (node-effective-taints node))))
 
 ;;; A browser node (podster-57fv) runs its Pods where their operator can read everything
 ;;; they hold, so it takes no Pod that would bring a Secret, the host or privileges with
@@ -90,14 +160,15 @@ no host path, and no privileges or host namespaces."
   "Return whether NODE's unschedulable flag and taints admit POD to the scheduler, and, for
 a browser node, whether POD suits one."
   (let ((spec (gethash "spec" (pod-to-object pod))))
-    (and (not (node-record-unschedulable node))
-         (spec-tolerates-node-scheduling-p spec node)
+    ;; A cordon is the node.kubernetes.io/unschedulable taint, which a Pod may tolerate.
+    (and (spec-tolerates-node-scheduling-p spec node)
          (or (not (browser-node-p node)) (spec-suits-browser-node-p spec)))))
 
-(defun pod-no-execute-toleration-seconds (spec node)
-  "Return how long a Pod with SPEC may stay on NODE: NIL forever, otherwise seconds, 0 for at once."
+(defun pod-no-execute-toleration-seconds (spec node &optional (taints (node-effective-taints node)))
+  "Return how long a Pod with SPEC may stay on NODE, whose taints are TAINTS: NIL forever,
+otherwise seconds, 0 for at once."
   (let ((tolerations (spec-tolerations spec)) (seconds nil))
-    (loop for taint across (node-record-taints node)
+    (loop for taint across taints
           when (equal "NoExecute" (gethash "effect" taint))
             do (let ((matching (remove-if-not (lambda (toleration) (toleration-matches-taint-p toleration taint))
                                               tolerations)))
@@ -108,21 +179,41 @@ a browser node, whether POD suits one."
                          do (setf seconds (if seconds (min seconds (max 0 limit)) (max 0 limit))))))
     seconds))
 
-(defun node-has-no-execute-taint-p (node)
-  "Return whether NODE carries any NoExecute taint."
-  (find "NoExecute" (node-record-taints node) :test #'equal :key (lambda (taint) (gethash "effect" taint))))
+(defun node-has-no-execute-taint-p (node &optional (taints (node-effective-taints node)))
+  "Return whether NODE, whose taints are TAINTS, carries any NoExecute taint."
+  (declare (ignore node))
+  (find "NoExecute" taints :test #'equal :key (lambda (taint) (gethash "effect" taint))))
+
+(defun cluster-disrupted-p (nodes)
+  "Whether NODES, the agent-backed ones, look cut off together rather than failing one by one.
+Upstream's node lifecycle controller stops evicting from a zone none of whose nodes is ready
+(the control plane is the likelier one cut off), and in a cluster of 50 nodes or fewer from
+one where more than two nodes and at least 55% of them are not ready. gr8s takes the cluster
+as one zone. A one-node cluster whose agent is gone therefore keeps its Pods."
+  (let* ((agents (remove-if #'node-record-api-only nodes))
+         (down (count-if-not #'node-record-runtime-ready-p agents)))
+    (and (plusp down)
+         (or (= down (length agents))
+             (and (> down 2) (<= (length agents) 50) (>= (/ down (length agents)) 55/100))))))
 
 (defun reconcile-node-taint-evictions (reconciler &optional (now (funcall *pod-deletion-clock*)))
   "Evict Pods that NoExecute taints no longer allow, forgetting timers of Pods they no longer affect."
   (let* ((store (reconciler-store reconciler))
          (timers (reconciler-taint-timers reconciler))
          (live nil))
+    (let* ((nodes (with-store-lock (store)
+                    (loop for node being the hash-values of (pod-store-nodes store) collect node)))
+           (no-execute (not (cluster-disrupted-p nodes)))
+           (taints (make-hash-table :test #'equal)))
+      (dolist (node nodes)
+        (setf (gethash (node-record-name node) taints) (node-effective-taints node :no-execute no-execute)))
     (dolist (pod (list-pods store))
-      (let ((node (and (pod-node-name pod) (with-store-lock (store) (get-node-unlocked store (pod-node-name pod))))))
-        (when (and node (node-has-no-execute-taint-p node) (not (deletion-requested-p pod))
+      (let* ((node (and (pod-node-name pod) (with-store-lock (store) (get-node-unlocked store (pod-node-name pod)))))
+             (node-taints (and node (or (gethash (node-record-name node) taints) (node-effective-taints node :no-execute no-execute)))))
+        (when (and node (node-has-no-execute-taint-p node node-taints) (not (deletion-requested-p pod))
                    (not (member (with-store-lock (store) (gethash (pod-uid pod) (pod-store-pod-observed-phases store)))
                                 '("Succeeded" "Failed") :test #'equal)))
-          (let ((seconds (pod-no-execute-toleration-seconds (gethash "spec" (pod-to-object pod)) node)))
+          (let ((seconds (pod-no-execute-toleration-seconds (gethash "spec" (pod-to-object pod)) node node-taints)))
             (when seconds
               (let ((noticed (or (gethash (pod-uid pod) timers) (setf (gethash (pod-uid pod) timers) now))))
                 (push (pod-uid pod) live)
@@ -131,7 +222,7 @@ a browser node, whether POD suits one."
                       (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod) "node-lifecycle-controller" :uid (pod-uid pod))
                     (kubernetes-error (condition)
                       (unless (member (kubernetes-error-status-code condition) '(404 409))
-                        (error condition)))))))))))
+                        (error condition))))))))))))
     (loop for uid in (loop for uid being the hash-keys of timers collect uid)
           unless (member uid live :test #'equal)
             do (remhash uid timers))))

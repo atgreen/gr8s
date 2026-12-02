@@ -65,7 +65,7 @@ with their own deletion lifecycle do."
          (if (gethash "deletionTimestamp" metadata)
              (copy-core-object existing)
              (let ((copy (copy-core-object existing)))
-               (setf (gethash "deletionTimestamp" (workload-metadata copy)) (current-timestamp))
+               (gr8s.resources::mark-object-deleting (workload-metadata copy))
                (prepare-core-resource-metadata copy existing revision)
                (setf (gethash key resources) copy)
                (unless dry-run (commit-core-resources store resources revision))
@@ -76,8 +76,8 @@ with their own deletion lifecycle do."
          (copy-core-object existing))
         (t
          (let ((copy (copy-core-object existing)))
-           (setf (gethash "deletionTimestamp" (workload-metadata copy)) (current-timestamp)
-                 (gethash "finalizers" (workload-metadata copy))
+           (gr8s.resources::mark-object-deleting (workload-metadata copy))
+           (setf (gethash "finalizers" (workload-metadata copy))
                  (deletion-policy-finalizers (workload-metadata copy) policy)
                  (gethash actual-uid deletions) (core-object "resource" resource "namespace" namespace "name" name
                                                            "uid" actual-uid "policy" policy))

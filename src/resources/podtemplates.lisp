@@ -231,20 +231,41 @@ when both were on the server and it came first, so entries new to the list lead 
        (let ((copy (copy-core-object patch))) (remhash "$patch" copy) (return-from template-strategic-merge copy)))
      (let ((result (if (hash-table-p old) old (core-object))) (properties (gethash "properties" schema)))
        (maphash (lambda (key value)
-                  (unless (or (equal key "$patch") (uiop:string-prefix-p "$setElementOrder/" key))
+                  (unless (or (equal key "$patch") (equal key "$retainKeys")
+                              (uiop:string-prefix-p "$setElementOrder/" key)
+                              (uiop:string-prefix-p "$deleteFromPrimitiveList/" key))
                     (if (eq value 'null) (remhash key result)
                         (let ((merged (template-strategic-merge (gethash key result) value
                                                                (or (and properties (gethash key properties)) (core-object)))))
                           (if (eq merged 'null) (remhash key result) (setf (gethash key result) merged)))))) patch)
        (maphash (lambda (directive order)
+                  (block template-strategic-merge-order
+                  (when (uiop:string-prefix-p "$deleteFromPrimitiveList/" directive)
+                    ;; Upstream's directive removing values from a list of scalars, as a
+                    ;; client-side apply that drops a finalizer sends.
+                    (let* ((field (subseq directive (length "$deleteFromPrimitiveList/")))
+                           (items (gethash field result)))
+                      (unless (and (vectorp order) (not (stringp order)))
+                        (core-resource-error 422 "Invalid" "Invalid $deleteFromPrimitiveList for ~A" field))
+                      (when (and (vectorp items) (not (stringp items)))
+                        (setf (gethash field result)
+                              (remove-if (lambda (value) (find value order :test #'equal)) items)))))
                   (when (uiop:string-prefix-p "$setElementOrder/" directive)
                     (let* ((field (subseq directive (length "$setElementOrder/")))
                            (child (and properties (gethash field properties)))
                            (merge-key (and child (gethash "x-kubernetes-patch-merge-key" child)))
                            (items (gethash field result)))
-                      (unless (and merge-key (vectorp order) (not (stringp order))
-                                   (vectorp items) (not (stringp items)))
+                      (unless (and (vectorp order) (not (stringp order)) (vectorp items) (not (stringp items)))
                         (core-resource-error 422 "Invalid" "Invalid strategic list ordering"))
+                      ;; A list of scalars, finalizers say, is ordered by its values.
+                      (unless merge-key
+                        (setf (gethash field result)
+                              (coerce (append (remove-if-not (lambda (value) (find value items :test #'equal))
+                                                             (coerce order 'list))
+                                              (remove-if (lambda (value) (find value order :test #'equal))
+                                                         (coerce items 'list)))
+                                      'vector))
+                        (return-from template-strategic-merge-order))
                       (let ((ordered nil))
                         (loop for entry across order
                               for item = (and (hash-table-p entry)
@@ -256,7 +277,15 @@ when both were on the server and it came first, so entries new to the list lead 
                         (setf ordered (nreverse ordered))
                         (setf (gethash field result)
                               (coerce (append ordered (remove-if (lambda (item) (member item ordered :test #'eq)) (coerce items 'list)))
-                                      'vector)))))) patch)
+                                      'vector))))))) patch)
+       ;; $retainKeys lists the fields this object keeps; the patch clears the rest, as kubectl
+       ;; apply sends when a Deployment's strategy or a volume's source changes kind.
+       (let ((retain (gethash "$retainKeys" patch)))
+         (when retain
+           (unless (and (vectorp retain) (not (stringp retain)) (every #'stringp retain))
+             (core-resource-error 422 "Invalid" "$retainKeys must be a list of field names"))
+           (dolist (key (loop for key being the hash-keys of result collect key))
+             (unless (find key retain :test #'equal) (remhash key result)))))
        result))
     ((and (vectorp patch) (not (stringp patch))
           (search "merge" (gethash "x-kubernetes-patch-strategy" schema "")))

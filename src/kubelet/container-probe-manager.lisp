@@ -396,7 +396,7 @@ SUCCESSES, FAILURES and the latency of successful probes feed the kubelet's prob
                     (container-probe-stop-job-deadline job)
                     (containerd-pod-sandbox-address runtime pod))))
                (cri-stop-container (containerd-runtime-socket-path runtime) (container-probe-stop-job-id job)
-                                   :grace-period (max 0 (ceiling (- (container-probe-stop-job-deadline job) (funcall (container-probe-manager-clock manager)))))))
+                                   :grace-period (container-stop-grace-seconds (- (container-probe-stop-job-deadline job) (funcall (container-probe-manager-clock manager))))))
            (serious-condition (condition) (setf (container-probe-stop-job-failure job) condition))))
     (setf (container-probe-stop-job-finished-p job) t))
   nil)

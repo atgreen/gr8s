@@ -314,7 +314,8 @@
                                    (gethash (car (last path)) parent 'null)
                                    (core-json-at object path))))
                   (unless (core-json-equal-p actual (gethash "value" operation))
-                    (core-resource-error 409 "Conflict" "JSON patch test failed"))))
+                    ;; Upstream answers a failed test 422, not 409: retrying on conflict would never pass it.
+                    (core-resource-error 422 "Invalid" "JSON patch test failed"))))
                ((member op '("add" "replace" "remove") :test #'equal)
                 (unless (or (equal op "remove") (nth-value 1 (gethash "value" operation)))
                   (core-resource-error 400 "BadRequest" "JSON patch operation requires value"))
@@ -374,8 +375,27 @@
                                          ((equal resource "podtemplates") "io.k8s.api.core.v1.PodTemplate")
                                          ((equal resource "services") "io.k8s.api.core.v1.Service")
                                          (t (workload-schema-name resource "")))))
-                (merge-json-object old (require-object patch "patch"))))))
+                (let ((schema (and (equal content-type "application/strategic-merge-patch+json")
+                                   (builtin-strategic-merge-schema resource))))
+                  (if schema
+                      (template-strategic-merge old (require-object patch "patch") schema)
+                      (merge-json-object old (require-object patch "patch"))))))))
       :dry-run dry-run))))
+
+(defun builtin-strategic-merge-schema (resource)
+  "Return the pinned definition of built-in RESOURCE, by which a strategic merge patch merges
+its lists, or NIL for one without (a custom resource takes a JSON merge). Upstream merges every
+built-in kind's lists by their merge keys: patching a CronJob's or a webhook configuration's as
+JSON merge replaced each list whole, dropping its other entries' fields."
+  (unless (or (equal resource "customresourcedefinitions") (custom-resource-key-p resource))
+    (let ((type (find resource gr8s.resources::*stored-resource-types* :key #'first :test #'equal)))
+      (when type
+        (let* ((api-version (third type)) (slash (position #\/ api-version))
+               (group (if slash (subseq api-version 0 slash) "core"))
+               (version (if slash (subseq api-version (1+ slash)) api-version))
+               (name (format nil "io.k8s.api.~A.~A.~A"
+                             (subseq group 0 (or (position #\. group) (length group))) version (second type))))
+          (ignore-errors (gr8s.resources::template-schema name)))))))
 
 (defun dispatch-core-resource-request (store path method)
   "Route and serve one core-resource request. Resolves PATH to (resource

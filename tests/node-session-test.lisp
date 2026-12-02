@@ -2144,7 +2144,7 @@ Returns the server's next message."
   ;; A node-exporter tolerating every taint but using the host must not be made for each
   ;; browser, only to be refused; a plain daemon tolerating browsers is.
   (let ((node (gr8s.model::make-node-record
-               :id "b" :name "browser-abcdef" :pod-cidr "10.88.2.0/24"
+               :id "b" :name "browser-abcdef" :pod-cidr "10.88.2.0/24" :ready-p t
                :labels (gr8s.resources::core-object "gr8s.io/browser" "true")
                :taints (vector (gr8s.resources::core-object "key" "gr8s.io/browser" "value" "true"
                                                             "effect" "NoSchedule"))))

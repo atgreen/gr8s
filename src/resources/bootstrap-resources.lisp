@@ -714,8 +714,9 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
               (when (plusp (length (node-record-pod-cidr node)))
                 (setf (gethash "podCIDR" spec) (node-record-pod-cidr node)
                       (gethash "podCIDRs" spec) (copy-seq (node-record-all-pod-cidrs node))))
-              (when (plusp (length (node-record-taints node)))
-                (setf (gethash "taints" spec) (copy-core-object (node-record-taints node))))
+              (let ((taints (node-effective-taints node)))
+                (when (plusp (length taints))
+                  (setf (gethash "taints" spec) (copy-core-object taints))))
               spec)
      "status" (or
                (and (node-record-api-only node)
@@ -790,9 +791,17 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
     (values custom annotations)))
 
 (defun node-write-taints (input current)
-  "Return INPUT's taints as stored, keeping the time a surviving taint was added."
+  "Return INPUT's taints as stored, keeping the time a surviving taint was added. The taints
+CURRENT's state calls for are shown with its own but not stored: a write that hands them back,
+as kubectl's patches of the Node it read do, leaves them to follow that state."
   (let* ((spec (gethash "spec" input (core-object)))
-         (requested (let ((value (gethash "taints" spec))) (if (member value '(nil null)) #() value))))
+         (requested (let ((value (gethash "taints" spec))) (if (member value '(nil null)) #() value)))
+         (derived (node-lifecycle-taints current))
+         (requested (remove-if (lambda (taint)
+                                 (and (hash-table-p taint)
+                                      (taint-identity-member-p taint derived)
+                                      (not (taint-identity-member-p taint (node-record-taints current)))))
+                               requested)))
     (map 'vector
          (lambda (taint)
            (let ((copy (copy-core-object taint))

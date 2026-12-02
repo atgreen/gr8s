@@ -1571,6 +1571,18 @@ changes, only notes, and are applied here."
     (and (map-equal (gethash "data" left) (gethash "data" right))
          (map-equal (gethash "binaryData" left) (gethash "binaryData" right)))))
 
+(defun mark-object-deleting (metadata)
+  "Mark METADATA's object as deleting, as upstream's markAsDeleting does when finalizers hold
+it: deletionTimestamp now, deletionGracePeriodSeconds 0 and, once, the generation bumped.
+Operators filtering on generation changes see a deletion only by that bump."
+  (unless (gethash "deletionTimestamp" metadata)
+    (let ((generation (gethash "generation" metadata)))
+      (when (and (integerp generation) (plusp generation))
+        (setf (gethash "generation" metadata) (1+ generation)))))
+  (setf (gethash "deletionTimestamp" metadata) (current-timestamp)
+        (gethash "deletionGracePeriodSeconds" metadata) 0)
+  metadata)
+
 (defun create-core-resource (store resource input namespace &key dry-run)
   "Create a new object in collection RESOURCE under NAMESPACE from INPUT, returning
    a private copy of the stored result. Runs under WITH-CORE-WRITE with deferred
@@ -1797,7 +1809,7 @@ watch event is sent, so a repeated apply or update shows no drift."
              (copy-core-object existing)
              (let ((copy (copy-core-object existing)) (resources (copy-core-resource-index store))
                    (revision (1+ (pod-store-resource-revision store))))
-               (setf (gethash "deletionTimestamp" (gethash "metadata" copy)) (current-timestamp))
+               (mark-object-deleting (gethash "metadata" copy))
                (prepare-core-resource-metadata copy existing revision)
                (setf (gethash (core-resource-key resource namespace name) resources) copy)
                (unless dry-run (commit-core-resources store resources revision))

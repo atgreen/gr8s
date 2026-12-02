@@ -30,12 +30,23 @@
             (names (gethash "metadata" namespace) "finalizers"))))
 
 (defun require-namespace-accepts-content (store namespace)
-  "Refuse new objects in a Namespace being deleted, with the cause clients check for."
+  "Refuse new objects in a Namespace being deleted, with the cause clients check for, and, as
+upstream's NamespaceLifecycle admission does, in one that doesn't exist: a mistyped namespace
+made objects no namespace listed. A store without the default Namespace, one no cluster
+bootstrapped, has no namespace lifecycle to enforce."
   (when namespace
-    (let ((object (gethash (core-resource-key "namespaces" nil namespace) (pod-store-resources store))))
+    (let* ((resources (pod-store-resources store))
+           (object (gethash (core-resource-key "namespaces" nil namespace) resources)))
+      (when (and (null object) (gethash (core-resource-key "namespaces" nil "default") resources))
+        (error 'kubernetes-error :status-code 404 :reason "NotFound"
+               :message (format nil "namespaces ~S not found" namespace)
+               :details (core-object "name" namespace "kind" "namespaces")))
       (when (and object (namespace-terminating-p object))
         (error 'kubernetes-error :status-code 403 :reason "Forbidden"
-               :message (format nil "unable to create new content in namespace ~A because it is being terminated" namespace))))))
+               :message (format nil "unable to create new content in namespace ~A because it is being terminated" namespace)
+               :details (core-object "causes" (vector (core-object "reason" "NamespaceTerminating"
+                                                                   "message" (format nil "namespace ~A is being terminated" namespace)
+                                                                   "field" "metadata.namespace"))))))))
 
 (defparameter +namespace-name-label+ "kubernetes.io/metadata.name"
   "The label upstream's Namespace strategy sets to the Namespace's own name.")

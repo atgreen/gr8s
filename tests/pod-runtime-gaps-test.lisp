@@ -432,9 +432,11 @@
     (is (not (gr8s.resources::pod-node-taints-allow-p plain (gap-node '("k" "NoExecute")))))
     (is (gr8s.resources::pod-node-taints-allow-p plain (gap-node '("k" "PreferNoSchedule"))))
     (is (gr8s.resources::pod-node-taints-allow-p tolerant (gap-node '("k" "NoSchedule"))))
+    ;; A cordon is the node.kubernetes.io/unschedulable taint: upstream admits a Pod tolerating it.
     (let ((cordoned (gap-node)))
       (setf (gr8s.model::node-record-unschedulable cordoned) t)
-      (is (not (gr8s.resources::pod-node-taints-allow-p tolerant cordoned))))))
+      (is (not (gr8s.resources::pod-node-taints-allow-p plain cordoned)))
+      (is (gr8s.resources::pod-node-taints-allow-p tolerant cordoned)))))
 
 (test no-execute-toleration-seconds-take-the-tightest-limit
   (flet ((seconds (node &rest tolerations)

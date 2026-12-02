@@ -12,7 +12,7 @@
   "Mark a copied object as deleting without rewriting a stable deletion intent."
   (let ((copy (copy-core-object object)))
     (unless (gethash "deletionTimestamp" (gethash "metadata" copy))
-      (setf (gethash "deletionTimestamp" (gethash "metadata" copy)) (current-timestamp)))
+      (mark-object-deleting (gethash "metadata" copy)))
     (unless (crd-json-equal-p copy object) (prepare-core-resource-metadata copy object revision))
     copy))
 

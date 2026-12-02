@@ -217,13 +217,23 @@ finishes stops the node starting Pods, and nothing else reports it (podster-uqb.
                        (vector (runtime-pod-pod-ip runtime-pod)))))))
     status))
 
-(defun pod-active-deadline-exceeded-p (pod)
-  "Return whether POD has outlived spec.activeDeadlineSeconds, counted from its creation."
+(defun pod-active-deadline-exceeded-p (pod &optional status)
+  "Return whether POD has outlived spec.activeDeadlineSeconds, counted as the kubelet counts it
+from status.startTime, when the Pod reached its node, in STATUS, its last observed status. A Pod
+that has already finished is past any deadline: Succeeded must not turn into Failed. Counting
+from creation charged a Pod for the time it waited to be scheduled."
   (let* ((object (pod-to-object pod))
          (deadline (gethash "activeDeadlineSeconds" (gethash "spec" object)))
-         (created (gethash "creationTimestamp" (gethash "metadata" object))))
-    (and deadline created
-         (>= (funcall *pod-deletion-clock*) (+ (pod-deletion-time created) deadline)))))
+         (started (or (and (hash-table-p status) (stringp (gethash "startTime" status)) (gethash "startTime" status))
+                      (gethash "creationTimestamp" (gethash "metadata" object)))))
+    (and deadline started
+         (not (and (hash-table-p status) (member (gethash "phase" status) '("Succeeded" "Failed") :test #'equal)))
+         (>= (funcall *pod-deletion-clock*) (+ (pod-deletion-time started) deadline)))))
+
+(defun pod-failed-past-deadline-p (status)
+  "Return whether STATUS, a Pod's last observed status, is the failure an active deadline caused."
+  (and (hash-table-p status) (equal "Failed" (gethash "phase" status))
+       (equal "DeadlineExceeded" (gethash "reason" status))))
 
 (defun fail-pod-past-deadline (runtime pod)
   "Stop an expired Pod's containers and report the terminal status a kubelet reports."
@@ -314,9 +324,12 @@ workloads are sacrificed first -- Guaranteed Pods are excluded by the caller."
   "Choose the local Pod to evict first to relieve node memory pressure, or NIL when
 only Guaranteed Pods remain (never sacrificed for memory pressure alone; the
 per-QoS oom_score_adj leaves them to the kernel as a last resort)."
-  (let ((candidates (remove "Guaranteed" pods
-                            :key (lambda (pod) (pod-spec-qos-class (gethash "spec" (pod-to-object pod))))
-                            :test #'equal)))
+  (let ((candidates (remove-if (lambda (pod)
+                                ;; The kubelet never evicts a critical Pod for node pressure:
+                                ;; one of priority system-cluster-critical (2e9) or above.
+                                (or (equal "Guaranteed" (pod-spec-qos-class (gethash "spec" (pod-to-object pod))))
+                                    (>= (pod-spec-priority pod) 2000000000)))
+                              pods)))
     (first (stable-sort (copy-list candidates)
                         (lambda (a b)
                           (let ((ra (pod-memory-eviction-rank a)) (rb (pod-memory-eviction-rank b)))
@@ -440,7 +453,14 @@ killer."
            (threshold (node-memory-eviction-threshold reconciler available)))
       (when threshold
         (let ((pod (select-memory-eviction-pod
-                    (remove-if #'deletion-requested-p (list-pods (reconciler-store reconciler))))))
+                    (remove-if (lambda (pod)
+                                 ;; As the kubelet's eviction manager, only running Pods are
+                                 ;; candidates: evicting a finished one frees nothing.
+                                 (or (deletion-requested-p pod)
+                                     (let ((status (pod-observed-status (reconciler-store reconciler) pod)))
+                                       (and (hash-table-p status)
+                                            (member (gethash "phase" status) '("Succeeded" "Failed") :test #'equal)))))
+                               (list-pods (reconciler-store reconciler))))))
           (when pod
             (evict-pod-for-storage
              reconciler pod
@@ -464,8 +484,10 @@ killer."
    its ephemeral-storage limit is evicted. The returned status carries
    observedGeneration once the observation matches the Pod's resourceVersion."
   (when (runtime-runs-containers-p (reconciler-runtime reconciler))
-    (when (pod-active-deadline-exceeded-p pod)
-      (return-from converge-running-pod (fail-pod-past-deadline (reconciler-runtime reconciler) pod)))
+    (let ((observed (pod-observed-status (reconciler-store reconciler) pod)))
+      ;; A Pod already failed for its deadline stays failed and is never started again.
+      (when (or (pod-active-deadline-exceeded-p pod observed) (pod-failed-past-deadline-p observed))
+        (return-from converge-running-pod (fail-pod-past-deadline (reconciler-runtime reconciler) pod))))
     (let ((evicted (pod-recorded-eviction reconciler pod)))
       (when evicted (return-from converge-running-pod evicted))))
   (let* ((runtime (reconciler-runtime reconciler))

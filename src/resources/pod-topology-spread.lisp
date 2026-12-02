@@ -155,19 +155,83 @@ with no matching Pod counts zero. Terminating and finished Pods don't count."
                   when (and skew (> skew (gethash "maxSkew" constraint)))
                     return +topology-spread-failure+))))))
 
-(defun pod-topology-spread-penalty-unlocked (store pod node)
-  "Score how crowded NODE's domains are for POD's ScheduleAnyway constraints; lower is better.
-As the plugin's scoring does, each domain's matching Pods count, weighted by the log of how many
-domains its constraint has; a node lacking a key ranks last."
-  (let ((constraints (pod-topology-spread-constraints pod "ScheduleAnyway")))
+(defparameter +system-default-spread-constraints+
+  '(("kubernetes.io/hostname" . 3) ("topology.kubernetes.io/zone" . 5))
+  "Upstream's PodTopologySpread system defaults, ScheduleAnyway each: topology key and maxSkew.")
+
+(defun pod-default-spread-selector-unlocked (store pod)
+  "Return the labelSelector upstream's DefaultSelector builds for POD, or NIL when nothing
+selects it: the selectors of the Services in its namespace that select it, and of the
+ReplicaSet, StatefulSet or ReplicationController controlling it, all required together."
+  (let* ((object (pod-to-object pod)) (namespace (pod-namespace pod)) (labels (pod-object-labels object))
+         (match (core-object)) (expressions nil) (resources (pod-store-resources store)))
+    (flet ((add-map (selector) (maphash (lambda (key value) (setf (gethash key match) value)) selector)))
+      (loop for key being the hash-keys of resources using (hash-value service)
+            when (and (equal "services" (first key)) (equal namespace (second key)))
+              do (let ((selector (gethash "selector" (gethash "spec" service (core-object)))))
+                   (when (and (hash-table-p selector) (plusp (hash-table-count selector))
+                              (loop for label being the hash-keys of selector using (hash-value value)
+                                    always (and labels (equal value (gethash label labels)))))
+                     (add-map selector))))
+      (let* ((owner (find-if (lambda (reference) (eq t (gethash "controller" reference)))
+                             (gethash "ownerReferences" (gethash "metadata" object) #())))
+             (resource (and owner (cdr (assoc (gethash "kind" owner)
+                                              '(("ReplicaSet" . "replicasets") ("StatefulSet" . "statefulsets")
+                                                ("ReplicationController" . "replicationcontrollers"))
+                                              :test #'equal))))
+             (controller (and resource (gethash (core-resource-key resource namespace (gethash "name" owner)) resources)))
+             (selector (and controller (gethash "selector" (gethash "spec" controller)))))
+        (when (hash-table-p selector)
+          (if (equal resource "replicationcontrollers")
+              (add-map selector)
+              (progn (when (hash-table-p (gethash "matchLabels" selector)) (add-map (gethash "matchLabels" selector)))
+                     (setf expressions (coerce (gethash "matchExpressions" selector #()) 'list)))))))
+    (when (or (plusp (hash-table-count match)) expressions)
+      (let ((selector (core-object "matchLabels" match)))
+        (when expressions (setf (gethash "matchExpressions" selector) (coerce expressions 'vector)))
+        selector))))
+
+(defun pod-scoring-spread-constraints-unlocked (store pod)
+  "Return the ScheduleAnyway constraints POD is scored by and, as a second value, whether they
+are upstream's system defaults: those apply to a Pod that declares no constraints of its own,
+with the selector its Services and controller give it, so a Deployment's replicas spread over
+nodes and zones by default."
+  (let ((declared (gethash "topologySpreadConstraints" (gethash "spec" (pod-to-object pod)))))
+    (if (and (vectorp declared) (plusp (length declared)))
+        (values (pod-topology-spread-constraints pod "ScheduleAnyway") nil)
+        (let ((selector (pod-default-spread-selector-unlocked store pod)))
+          (values (when selector
+                    (loop for (key . skew) in +system-default-spread-constraints+
+                          collect (core-object "topologyKey" key "maxSkew" skew
+                                               "whenUnsatisfiable" "ScheduleAnyway" "labelSelector" selector)))
+                  t)))))
+
+(defvar *topology-spread-counts-cache* nil
+  "Bound by the scheduler to an EQ table for one attempt: a constraint's domain counts don't
+depend on the node being scored, so they are counted once rather than once a node.")
+
+(defun pod-topology-spread-penalty-unlocked (store pod node &optional (constraints nil supplied) system)
+  "Score how crowded NODE's domains are for POD's ScheduleAnyway CONSTRAINTS (by default its
+own); lower is better. As the plugin's scoring does, each domain's matching Pods count, weighted
+by the log of how many domains its constraint has; a node lacking a key ranks last, except
+under SYSTEM default constraints, where a key the node lacks just doesn't count."
+  (let ((constraints (if supplied constraints (pod-topology-spread-constraints pod "ScheduleAnyway"))))
     (if (null constraints)
         0
         (let ((keys (mapcar (lambda (constraint) (gethash "topologyKey" constraint)) constraints))
               (labels (storage-node-labels node)))
-          (if (not (topology-labels-have-keys-p labels keys))
+          (if (and (not system) (not (topology-labels-have-keys-p labels keys)))
               most-positive-double-float
               (loop for constraint in constraints
-                    for counts = (topology-spread-domain-counts-unlocked store pod constraint keys)
-                    sum (* (+ (gethash (gethash (gethash "topologyKey" constraint) labels) counts 0)
-                              (1- (gethash "maxSkew" constraint)))
-                           (log (+ 2d0 (hash-table-count counts))))))))))
+                    for key = (gethash "topologyKey" constraint)
+                    when (or (not system) (topology-labels-have-keys-p labels (list key)))
+                      sum (let ((counts (let ((cache *topology-spread-counts-cache*))
+                                          (if cache
+                                              (or (gethash constraint cache)
+                                                  (setf (gethash constraint cache)
+                                                        (topology-spread-domain-counts-unlocked
+                                                         store pod constraint (if system (list key) keys))))
+                                              (topology-spread-domain-counts-unlocked
+                                               store pod constraint (if system (list key) keys))))))
+                            (* (+ (gethash (gethash key labels) counts 0) (1- (gethash "maxSkew" constraint)))
+                               (log (+ 2d0 (hash-table-count counts)))))))))))
