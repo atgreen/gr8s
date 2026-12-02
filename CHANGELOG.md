@@ -9,6 +9,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- A gr8 sandbox's OTLP flow log records say which program made the connection
+  (`process.executable.path`), the rule that decided it (`gr8s.flow.rule`), and
+  whose run it was (`gr8.user`, `gr8.command`, `gr8.run`, from the Pod's labels)
+  (podster-6f37, podster-344t). gr8's flow events had them, but the records left
+  them out, so a logs backend couldn't answer "which program reached that host, in
+  whose run".
 - A flows watch can say when each node's recent events are out
   (podster-83u4). With `?watch=true&replayMarkers=true`, a reader gets
   `{"node": NAME, "replayDone": true}` after each node's replay, so it can tell the

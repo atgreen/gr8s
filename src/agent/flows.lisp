@@ -26,6 +26,8 @@ operation frame, which a member that doesn't hold the node's session relays one 
 (defstruct (flow-collector (:constructor %make-flow-collector
                                (ring node-name pod-lookup &optional (interface-address (constantly nil)))))
   ring node-name pod-lookup interface-address consumer thread config
+  ;; (namespace name) -> the Pod's labels, or NIL: for flow log records (podster-6f37).
+  (labels-lookup (constantly nil))
   (records (make-array +recent-flow-capacity+ :initial-element nil))
   ;; Events ever recorded; record N is at (mod N capacity) while it's recent.
   (count 0)
@@ -170,7 +172,12 @@ its Pod's name here. Every flow's Pod-chosen strings are made printable first."
       (bt:condition-notify (flow-collector-changed collector))))
   ;; And to an OpenTelemetry collector, when flow logs are on (podster-krg.2). An
   ;; observation never fails the flow it observes.
-  (ignore-errors (gr8s.otel:emit-flow-log object)))
+  (ignore-errors
+    (gr8s.otel:emit-flow-log
+     object :pod-labels-fn (lambda ()
+                             (and (gethash "pod" object)
+                                  (funcall (flow-collector-labels-lookup collector)
+                                           (gethash "namespace" object) (gethash "pod" object)))))))
 
 (defun note-flow-record (collector record)
   "Keep ring event RECORD among the recent events and wake any follower."
@@ -211,7 +218,11 @@ POD-LOOKUP names the Pod in STORE at an address."
          (collector (%make-flow-collector
                      ring node-name (lambda (address) (funcall pod-lookup store address))
                      (make-interface-address-lookup))))
-    (setf (flow-collector-config collector) config)
+    (setf (flow-collector-config collector) config
+          (flow-collector-labels-lookup collector)
+          (lambda (namespace name)
+            (let ((pod (ignore-errors (gr8s.store:get-pod store namespace name))))
+              (and pod (gethash "labels" (gethash "metadata" (gr8s.model:pod-to-object pod)))))))
     (handler-bind ((error (lambda (condition)
                             (declare (ignore condition))
                             (ignore-errors (sb-posix:close (whistler/loader:map-info-fd ring))))))

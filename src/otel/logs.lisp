@@ -29,9 +29,17 @@
          (+ (* seconds 1000000000) fraction)))
       (otel-now-ns)))
 
-(defun flow-log-record (flow)
+(defparameter +flow-log-pod-labels+
+  '(("gr8s.io/gr8-user" . "gr8.user") ("gr8s.io/gr8-command" . "gr8.command")
+    ("gr8s.io/gr8-run" . "gr8.run"))
+  "The Pod labels a flow log record carries, and the attribute each becomes: whose gr8
+run it was, of what command (podster-6f37).")
+
+(defun flow-log-record (flow &key pod-labels)
   "The OTLP LogRecord for FLOW, a flow event object: its attributes in OTel's network
-terms, a one-line body, and the trace a Gateway request was recorded in."
+terms, a one-line body, and the trace a Gateway request was recorded in. POD-LABELS, or
+else FLOW's own podLabels, give the gr8 run it belongs to; its l7 the program that made
+the connection and the rule that decided it."
   (let* ((egress (equal "egress" (gethash "direction" flow)))
          (dropped (equal "DROPPED" (gethash "verdict" flow)))
          (l7 (gethash "l7" flow))
@@ -46,6 +54,10 @@ terms, a one-line body, and the trace a Gateway request was recorded in."
       (put "k8s.node.name" (gethash "node" flow))
       (put "k8s.namespace.name" (gethash "namespace" flow))
       (put "k8s.pod.name" (gethash "pod" flow))
+      (let ((labels (or pod-labels (gethash "podLabels" flow))))
+        (when (hash-table-p labels)
+          (loop for (label . key) in +flow-log-pod-labels+
+                do (put key (gethash label labels)))))
       (put "network.transport" (let ((protocol (gethash "protocol" flow)))
                                  (and (stringp protocol) (string-downcase protocol))))
       ;; The Pod is the source of what it sends and the destination of what it receives.
@@ -65,6 +77,8 @@ terms, a one-line body, and the trace a Gateway request was recorded in."
         (put "server.address" (gethash "host" l7))
         (put "http.response.status_code" (gethash "code" l7))
         (put "http.route" (gethash "route" l7))
+        (put "process.executable.path" (gethash "process" l7))
+        (put "gr8s.flow.rule" (gethash "rule" l7))
         (put "gr8s.gateway.latency_ms" (let ((ns (gethash "latencyNs" l7))) (and (integerp ns) (round ns 1000000))))))
     (let ((record (gr8s.resources::core-object
                    "timeUnixNano" (princ-to-string (flow-time-ns (gethash "time" flow "")))
@@ -89,10 +103,11 @@ terms, a one-line body, and the trace a Gateway request was recorded in."
           (setf (gethash "traceId" record) trace)))
       record)))
 
-(defun emit-flow-log (flow)
-  "Queue FLOW, a flow event object, as a log record, when flow logs are on."
+(defun emit-flow-log (flow &key pod-labels-fn)
+  "Queue FLOW, a flow event object, as a log record, when flow logs are on. POD-LABELS-FN,
+called only then, gives its Pod's labels."
   (when (logs-enabled-p)
-    (otel-enqueue *log-queue* (flow-log-record flow))))
+    (otel-enqueue *log-queue* (flow-log-record flow :pod-labels (and pod-labels-fn (funcall pod-labels-fn))))))
 
 (defun logs-request-object (configuration records)
   "The ExportLogsServiceRequest, as OTLP's JSON encoding writes it, for RECORDS."

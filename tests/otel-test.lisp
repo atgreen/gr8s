@@ -273,6 +273,34 @@
       (is (equal "742" (attribute record "gr8s.gateway.latency_ms")))
       (is (equal "10.77.77.10" (attribute record "source.address")) "the client sent the request in"))))
 
+(test otel-flow-records-name-the-program-rule-and-gr8-run
+  ;; gr8's point is per-program permissions, yet the record left out the program, the
+  ;; rule that refused it, and whose run it was (podster-6f37, podster-344t).
+  (flet ((attribute (record key)
+           (let ((a (find key (gethash "attributes" record) :key (lambda (a) (gethash "key" a)) :test #'equal)))
+             (and a (gethash "stringValue" (gethash "value" a))))))
+    (let* ((flow (com.inuoe.jzon:parse "{\"time\":\"2026-12-01T19:00:00Z\",\"verdict\":\"DROPPED\",\"reason\":\"policy\",
+                   \"direction\":\"egress\",\"protocol\":\"TCP\",\"namespace\":\"gr8-alice\",\"pod\":\"gr8-claude-ab12c\",
+                   \"l7\":{\"type\":\"egress\",\"host\":\"github.com\",\"process\":\"/usr/bin/curl\",
+                   \"rule\":\"github.com may be reached only by /usr/bin/git, not /usr/bin/curl\"}}"))
+           (labels (com.inuoe.jzon:parse "{\"gr8s.io/gr8-user\":\"alice\",\"gr8s.io/gr8-command\":\"claude\",
+                     \"gr8s.io/gr8-run\":\"gr8-claude-ab12c\",\"app\":\"other\"}"))
+           (record (gr8s.otel::flow-log-record flow :pod-labels labels)))
+      (is (equal "/usr/bin/curl" (attribute record "process.executable.path")))
+      (is (search "may be reached only by /usr/bin/git" (attribute record "gr8s.flow.rule")))
+      (is (equal "alice" (attribute record "gr8.user")))
+      (is (equal "claude" (attribute record "gr8.command")))
+      (is (equal "gr8-claude-ab12c" (attribute record "gr8.run")))
+      (is (null (attribute record "app")) "only gr8's labels")
+      ;; A flow the control plane enriched carries its Pod's labels itself.
+      (setf (gethash "podLabels" flow) labels)
+      (is (equal "alice" (attribute (gr8s.otel::flow-log-record flow) "gr8.user"))))
+    ;; A Pod that isn't a gr8 run gets none of them.
+    (is (null (attribute (gr8s.otel::flow-log-record
+                          (com.inuoe.jzon:parse "{\"time\":\"2026-12-01T19:00:00Z\",\"verdict\":\"FORWARDED\",\"pod\":\"web\"}")
+                          :pod-labels (com.inuoe.jzon:parse "{\"app\":\"web\"}"))
+                         "gr8.user")))))
+
 (test otel-flow-logs-go-to-the-logs-endpoint
   (with-otel-collector (endpoint)
     (setf (gr8s.otel::otel-logs-endpoint gr8s.otel::*otel-configuration*)
