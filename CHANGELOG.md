@@ -60,6 +60,13 @@ the Kubernetes API version with a gr8s release suffix (see
   couldn't search, so a Pod could mount a 0644 file in another user's 0700 home and
   read it. The node now refuses a gr8 user's hostPath unless that user can search
   every directory above it.
+- A captured Pod can no longer reach the node's own services, or other private
+  addresses, through the egress proxy (podster-tep3). A connection the proxy
+  didn't name itself was dialled to whatever its SNI or Host resolved to on the
+  node, so `Host: 127.0.0.1:10250` reached the node's loopback, and a sandbox could
+  dial the proxy's address directly to do it. Private, link-local and loopback
+  destinations reach a Pod without the proxy, under address policy; the proxy now
+  never dials one, as for the names it hands out.
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow
   HOST COMMAND`, or the host in a gr8 Policy's `spec.hosts`, not a NetworkPolicy
   `ipBlock` for the address it resolved to (podster-udqy). A sandbox reaches hosts by

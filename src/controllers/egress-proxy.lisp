@@ -177,9 +177,17 @@ leaves as the client asked."
                        (when (egress-proxy-report proxy)
                          (ignore-errors (funcall (egress-proxy-report proxy) peer host dialed port nil rule)))
                        (return-from egress-proxy-handle))))
-                 (let ((address (and host (funcall (egress-proxy-resolve proxy) host))))
+                 ;; Private, link-local and loopback destinations reach a captured Pod
+                 ;; without the proxy, under address policy; a name given here that
+                 ;; resolves to one is never dialled, or Host: 127.0.0.1 would reach the
+                 ;; node's own services (podster-tep3).
+                 (let* ((resolved (and host (funcall (egress-proxy-resolve proxy) host)))
+                        (address (and (gr8s.network::egress-pinnable-address-p resolved) resolved)))
                    (multiple-value-bind (allowed rule) (funcall (egress-proxy-decide proxy) peer host address port)
                      (setf allowed (and allowed address t))
+                     (when (and resolved (not address))
+                       (setf rule "gr8s egress: the name resolves to a private address, which the proxy never dials"
+                             address resolved))
                      (multiple-value-bind (permitted reason program audit)
                          (if allowed (egress-binary-check proxy client peer host) t)
                        (unless permitted (setf allowed nil rule reason))

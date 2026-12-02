@@ -11,10 +11,11 @@
 (def-suite egress-proxy :in gr8s)
 (in-suite egress-proxy)
 
-(defmacro with-egress-proxy ((proxy-port decisions &key (allow '("api.anthropic.com"))) &body body)
-  "Run BODY with an egress proxy on a kernel port admitting the hosts in ALLOW, whose
-upstream is a tag backend answering \"UP\". DECISIONS collects each report as
-(host address allowed)."
+(defmacro with-egress-proxy ((proxy-port decisions &key (allow '("api.anthropic.com")) (resolved "203.0.113.7"))
+                             &body body)
+  "Run BODY with an egress proxy on a kernel port admitting the hosts in ALLOW, each of
+which resolves to RESOLVED, a public address by default, and whose upstream is a tag
+backend answering \"UP\". DECISIONS collects each report as (host address allowed)."
   (let ((stop (gensym)) (backend-port (gensym)) (proxy (gensym)))
     `(multiple-value-bind (,stop ,backend-port) (l4-start-tag-backend "UP")
        (let* ((,decisions '())
@@ -22,10 +23,10 @@ upstream is a tag backend answering \"UP\". DECISIONS collects each report as
                        :decide (lambda (peer host address port)
                                  (declare (ignore peer address port))
                                  (values (and host (member host ',allow :test #'equal) t) "rule"))
-                       :resolve (lambda (host) (declare (ignore host)) "127.0.0.1")
+                       :resolve (lambda (host) (declare (ignore host)) ,resolved)
                        :connect (lambda (address port)
-                                  (declare (ignore port))
-                                  (gr8s.controllers::egress-default-connect address ,backend-port))
+                                  (declare (ignore address port))
+                                  (gr8s.controllers::egress-default-connect "127.0.0.1" ,backend-port))
                        :report (lambda (peer host address port allowed rule &optional program audit)
                                  (declare (ignore peer port rule program audit))
                                  (push (list host address allowed) ,decisions))))
@@ -46,14 +47,14 @@ upstream is a tag backend answering \"UP\". DECISIONS collects each report as
   (with-egress-proxy (port decisions)
     (is (equal "UP" (l4-client-read-tag port :send (gwsni-client-hello :server-name "api.anthropic.com"))))
     (sleep 0.1)
-    (is (equal '(("api.anthropic.com" "127.0.0.1" t)) decisions))))
+    (is (equal '(("api.anthropic.com" "203.0.113.7" t)) decisions))))
 
 (test egress-proxy-closes-a-refused-or-nameless-connection
   (with-egress-proxy (port decisions)
     (is (equal "" (l4-client-read-tag port :send (gwsni-client-hello :server-name "evil.example.com"))))
     (is (equal "" (l4-client-read-tag port :send (gwsni-client-hello))))
     (sleep 0.1)
-    (is (equal '((nil nil nil) ("evil.example.com" "127.0.0.1" nil)) decisions))))
+    (is (equal '((nil nil nil) ("evil.example.com" "203.0.113.7" nil)) decisions))))
 
 (test egress-proxy-admits-cleartext-by-host
   (with-egress-proxy (port decisions :allow ("example.org"))
@@ -62,7 +63,21 @@ upstream is a tag backend answering \"UP\". DECISIONS collects each report as
                                  (format nil "GET / HTTP/1.1~C~CHost: example.org~C~C~C~C"
                                          #\Return #\Newline #\Return #\Newline #\Return #\Newline)))))
     (sleep 0.1)
-    (is (equal '(("example.org" "127.0.0.1" t)) decisions))))
+    (is (equal '(("example.org" "203.0.113.7" t)) decisions))))
+
+(test egress-proxy-never-dials-a-private-address-a-name-resolves-to
+  ;; podster-tep3: private, link-local and loopback destinations bypass the proxy by
+  ;; design, so a name the client gives that resolves to one, or an address it gives
+  ;; as its name, is a way past address policy to the node's own services.
+  (dolist (resolved '("127.0.0.1" "169.254.169.254" "10.0.0.1"))
+    (with-egress-proxy (port decisions :allow ("api.anthropic.com" "127.0.0.1") :resolved resolved)
+      (is (equal "" (l4-client-read-tag port :send (gwsni-client-hello :server-name "api.anthropic.com"))))
+      (is (equal "" (l4-client-read-tag
+                     port :send (babel:string-to-octets
+                                 (format nil "GET / HTTP/1.1~C~CHost: 127.0.0.1:10250~C~C~C~C"
+                                         #\Return #\Newline #\Return #\Newline #\Return #\Newline)))))
+      (sleep 0.1)
+      (is (every (lambda (decision) (null (third decision))) decisions) "~A: ~S" resolved decisions))))
 
 (defun egress-dns-query (name &optional (qtype 1))
   "A DNS query packet for NAME's records of QTYPE, A by default."
@@ -391,7 +406,7 @@ are the proxy's (podster-wv1w.11)."
   (let ((proxy (gensym)))
     `(let* ((,proxy (gr8s.controllers::start-egress-proxy
                      :decide (lambda (peer host address port) (declare (ignore peer host address port)) (values t nil))
-                     :resolve (lambda (host) (declare (ignore host)) "127.0.0.1")
+                     :resolve (lambda (host) (declare (ignore host)) "203.0.113.7")
                      :connect (lambda (address port)
                                 (declare (ignore address port))
                                 (gr8s.controllers::egress-default-connect "127.0.0.1" ,upstream-port))
