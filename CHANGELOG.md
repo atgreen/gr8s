@@ -7,6 +7,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Changed
+
+- CI runs the gr8s-kms Go tests (`make test-kms`) on every push and pull request
+  (podster-x0uy). They ran only by hand.
+
 ### Fixed
 
 - The dashboard's suggested fix for a host a gr8 sandbox was refused is `gr8 --allow

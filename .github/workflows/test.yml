@@ -138,6 +138,24 @@ jobs:
       - name: Vet and test
         run: make test-ssh
 
+  kms:
+    name: gr8s-kms
+    # The KMS plugin (kms/) is Go too, and its tests ran only by hand (podster-x0uy).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+
+      - name: Vet and test
+        run: make test-kms
+
   packages:
     name: RPM/DEB packaging
     # Builds the packages from stand-in binaries so every PR validates the
