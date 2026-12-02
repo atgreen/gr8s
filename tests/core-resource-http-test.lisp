@@ -463,3 +463,30 @@
     (is (equal "PartialObjectMetadata"
                (gethash "kind" (let ((gr8s.apiserver::*table-request* :partial)) (gr8s.apiserver::watch-bookmark-representation bookmark)))))
     (is (eq bookmark (let ((gr8s.apiserver::*table-request* nil)) (gr8s.apiserver::watch-bookmark-representation bookmark))))))
+
+(test core-resource-json-patch-bounds-operations-and-copies
+  "podster-wdky: a JSON Patch could double the object with each copy, and had no cap on
+operations, so one request under the body limit made the server build gigabytes. As
+Kubernetes does, a patch has at most 10000 operations (413), and what its copies add up
+to may not pass the request body limit (422)."
+  (let ((object (gr8s.resources::core-object
+                 "data" (gr8s.resources::core-object "seed" (make-string 1024 :initial-element #\x)))))
+    ;; Sixteen copies of /data into itself would make it 64 MiB.
+    (handler-case
+        (progn
+          (gr8s.apiserver::apply-core-json-patch
+           object (coerce (loop for i below 16
+                                collect (gr8s.resources::core-object "op" "copy" "from" "/data"
+                                                                     "path" (format nil "/data/c~D" i)))
+                          'vector))
+          (fail "sixteen doubling copies were applied"))
+      (gr8s.model::kubernetes-error (condition)
+        (is (= 422 (gr8s.model::kubernetes-error-status-code condition)))))
+    (handler-case
+        (progn
+          (gr8s.apiserver::apply-core-json-patch
+           object (make-array 10001 :initial-element (gr8s.resources::core-object "op" "test" "path" "/data/seed"
+                                                                                  "value" (make-string 1024 :initial-element #\x))))
+          (fail "10001 operations were applied"))
+      (gr8s.model::kubernetes-error (condition)
+        (is (= 413 (gr8s.model::kubernetes-error-status-code condition)))))))
