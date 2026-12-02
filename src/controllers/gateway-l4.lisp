@@ -261,7 +261,8 @@
                            (ignore-errors (sb-bsd-sockets:socket-close client))
                            (when client
                              (bt:make-thread
-                              (lambda () (l4-handle-connection client listener))
+                              ;; One connection's failure ends it, not the process (podster-4crv).
+                              (lambda () (handler-case (l4-handle-connection client listener) (error () nil)))
                               :name (format nil "gr8s l4 conn ~A" name)))))
                    (error () (when (l4-listener-stop listener) (return))))))
              :name (format nil "gr8s l4 accept ~A" name)))

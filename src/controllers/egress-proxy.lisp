@@ -851,15 +851,19 @@ Returns the EGRESS-DNS-GATE."
                                     (let ((stream (sb-bsd-sockets:socket-make-stream
                                                    client :input t :output t :element-type '(unsigned-byte 8)
                                                           :buffering :none)))
+                                      ;; A truncated frame, or no upstream to forward to, ends
+                                      ;; this query; unhandled, it ended the process (podster-4crv).
                                       (unwind-protect
-                                           (let ((packet (cl-dns-proxy::read-dns-frame stream)))
-                                             (when packet
-                                               (let ((response (answer
-                                                                packet
-                                                                (address-string (sb-bsd-sockets:socket-peername client))
-                                                                (lambda (packet)
-                                                                  (cl-dns-proxy:forward-dns-tcp packet upstreams timeout)))))
-                                                 (when response (cl-dns-proxy::write-dns-frame stream response)))))
+                                           (handler-case
+                                               (let ((packet (cl-dns-proxy::read-dns-frame stream)))
+                                                 (when packet
+                                                   (let ((response (answer
+                                                                    packet
+                                                                    (address-string (sb-bsd-sockets:socket-peername client))
+                                                                    (lambda (packet)
+                                                                      (cl-dns-proxy:forward-dns-tcp packet upstreams timeout)))))
+                                                     (when response (cl-dns-proxy::write-dns-frame stream response)))))
+                                             (error () nil))
                                         (ignore-errors (close stream))
                                         (ignore-errors (sb-bsd-sockets:socket-close client)))))
                                   :name "gr8s egress DNS gate tcp conn")))

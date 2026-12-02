@@ -14,6 +14,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A sandbox can no longer end the node agent with a bad DNS query over TCP
+  (podster-4crv). The egress DNS gate's TCP query thread handled no error, so a
+  truncated frame, or any TCP query while the upstream resolver was down, ended the
+  process. That query now just fails; so does a failing L4 gateway connection.
 - A witness can no longer join HA as a learner to read or write the store
   (podster-cwf5). A witness certificate was allowed to join as a learner, which is
   sent snapshots in full and whose entries a voter accepted unsealed. A witness

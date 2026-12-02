@@ -1114,3 +1114,38 @@ request bodies it got. Returns (values stop port bodies)."
     (is (string/= label (gr8s.agent::gr8-refuse-label "files.pythonhosted.org")))
     ;; gr8 computes the same label (RefuseLabel in github.com/atgreen/gr8's internal/client).
     (is (equal "gr8s.io/refuse-a379a6f6eeafb9a5" (gr8s.agent::gr8-refuse-label "example.com")))))
+
+(test egress-dns-gate-survives-a-bad-tcp-query
+  "podster-4crv: a TCP query's thread handled no error, so a truncated frame from a
+sandbox, or any query while the upstream was down, reached the process's fatal-exit
+hook and ended the node agent. Neither may leave an error unhandled."
+  (let* ((unhandled '())
+         (previous sb-ext:*invoke-debugger-hook*)
+         (gate nil))
+    (setf sb-ext:*invoke-debugger-hook*
+          (lambda (condition hook)
+            (declare (ignore hook))
+            (push condition unhandled)
+            (sb-thread:abort-thread)))
+    (unwind-protect
+         (progn
+           (setf gate (gr8s.controllers::start-egress-dns-gate
+                       :port 0 :patterns-for (lambda (client) (declare (ignore client)) :all)
+                       :upstreams (list (cons "127.0.0.1" 1)) :timeout 0.5))
+           (flet ((send (octets)
+                    (let ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
+                      (unwind-protect
+                           (progn (sb-bsd-sockets:socket-connect
+                                   socket #(127 0 0 1) (gr8s.controllers::egress-dns-gate-port gate))
+                                  (sb-bsd-sockets:socket-send socket octets (length octets))
+                                  (sleep 1))
+                        (ignore-errors (sb-bsd-sockets:socket-close socket))))))
+             ;; A frame that says 100 bytes and ends after 3.
+             (send (coerce #(0 100 1 2 3) '(vector (unsigned-byte 8))))
+             ;; A whole query, with no upstream to forward it to.
+             (let ((query (egress-dns-query "example.com")))
+               (send (concatenate '(vector (unsigned-byte 8))
+                                  (vector (ash (length query) -8) (logand (length query) #xff)) query))))
+           (is (null unhandled) "unhandled: ~{~A~^; ~}" unhandled))
+      (setf sb-ext:*invoke-debugger-hook* previous)
+      (gr8s.controllers::stop-egress-dns-gate gate))))
