@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.22] — 2026-12-01
+
 ### Changed
 
 - The scheduler ranks the nodes a Pod fits by what their Pods request, as the
@@ -1915,7 +1917,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.21...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.22...HEAD
+[v1.37.2-gr8s.22]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.21...v1.37.2-gr8s.22
 [v1.37.2-gr8s.21]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.20...v1.37.2-gr8s.21
 [v1.37.2-gr8s.20]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.19...v1.37.2-gr8s.20
 [v1.37.2-gr8s.19]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.18...v1.37.2-gr8s.19
