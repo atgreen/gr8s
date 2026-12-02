@@ -20,6 +20,10 @@ the Kubernetes API version with a gr8s release suffix (see
   signed, for any namespace and service account, or delete another Pod's request.
   A claim now stands only for a Pod bound to that node, with the claimed UID and
   service account and a `podCertificate` source of that name and signer.
+- A witness catching up no longer reads the log entries it was offered first
+  (podster-ms06). Before sending a witness a snapshot, the leader may offer the
+  entries it still has; that offer wasn't sealed as every other one to a witness
+  is, so the witness could read application writes, Secrets among them.
 - A sandbox can no longer end the node agent with a bad DNS query over TCP
   (podster-4crv). The egress DNS gate's TCP query thread handled no error, so a
   truncated frame, or any TCP query while the upstream resolver was down, ended the

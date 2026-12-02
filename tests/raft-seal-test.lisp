@@ -173,3 +173,18 @@ MHcCAQEEIDrNmQ0cluster0ca0key0for0tests0only
        (is (equal "member-role-forbidden" (refused "w")))
        (is (equal "member-role-forbidden" (refused "stranger")))
        (is (null (refused nil)) "a member running without credentials authenticates nobody")))))
+
+(test a-snapshot-catch-up-probe-to-a-witness-is-sealed
+  "podster-ms06: while sending a snapshot, the leader may first offer the entries it
+still has as an AppendEntries probe. That probe went straight to the link, never through
+RAFT-SEAL-MESSAGE as every other AppendEntries to a witness does, so a witness read
+application commands, Secrets among them."
+  (let* ((key (seal-test-key))
+         (member (gr8s.raft.transport::make-raft-member :seal-key key))
+         (command '(:core-delta :resource "secrets" :name "db" :data "hunter2"))
+         (probe (list :type :append-entries :term 3 :from "leader"
+                      :entries (list (cl-raft::make-raft-entry :index 7 :term 3 :command command)))))
+    (flet ((sent (role)
+             (prin1-to-string (gr8s.raft.transport::raft-snapshot-probe-for member probe role))))
+      (is (not (search "hunter2" (sent :witness))) "a witness was sent the command readable")
+      (is (search "hunter2" (sent :voter)) "a voter needs the command as it is"))))
