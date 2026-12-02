@@ -298,6 +298,13 @@ NIL when the member's state cannot be read without waiting for its lock."
                                       (cl-raft::raft-catchup-segment-last segment)))
                                 (cl-raft::file-raft-storage-catchup-segments storage)))))))))
 
+(defun raft-snapshot-probe-for (member probe recipient-role)
+  "PROBE, an AppendEntries offered before a snapshot, as a recipient of RECIPIENT-ROLE
+may receive it: sealed for a witness, as every other AppendEntries is (podster-ms06)."
+  (if (eq recipient-role :witness)
+      (raft-seal-message (raft-member-seal-key member) probe)
+      probe))
+
 (defun raft-link-send-snapshot (member stub message &key (recipient-role :voter) peer)
   "Send bounded chunks, abandoning an obsolete image only after current proof.
 Store artifacts travel as raw bytes; witnesses receive configuration only."
@@ -310,7 +317,8 @@ Store artifacts travel as raw bytes; witnesses receive configuration only."
                (when probe
                  ;; Admission and application still run through normal Raft.
                  ;; A failed probe neither advances proof nor discards the image.
-                 (handler-case (raft-link-deliver-message stub probe) (error () nil)))
+                 (handler-case (raft-link-deliver-message stub (raft-snapshot-probe-for member probe recipient-role))
+                   (error () nil)))
                obsolete)))
       (when (obsolete-p) (return-from raft-link-send-snapshot nil))
       (when (and (eq recipient-role :witness) (raft-message-artifact-reference message))
