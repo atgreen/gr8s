@@ -423,12 +423,27 @@
   (multiple-value-bind (member target)
       (gr8s.server::dashboard-app-redirect-member
        (list :server "https://10.77.77.21:6443" :ca-file "/ca")
-       307 '((:location . "https://10.77.77.20:6443/api/v1/namespaces/m/services/g:80/proxy/ofrep?x=1")))
+       307 '((:location . "https://10.77.77.20:6443/api/v1/namespaces/m/services/g:80/proxy/ofrep?x=1"))
+       "/api/v1/namespaces/m/services/g:80/proxy/ofrep?x=1")
     (is (equal "https://10.77.77.20:6443" (getf member :server)))
     (is (equal "/ca" (getf member :ca-file)))
     (is (equal "/api/v1/namespaces/m/services/g:80/proxy/ofrep?x=1" target)))
-  (is (null (gr8s.server::dashboard-app-redirect-member nil 302 '((:location . "https://elsewhere/")))))
-  (is (null (gr8s.server::dashboard-app-redirect-member nil 307 '((:location . "/relative")))))
+  (is (null (gr8s.server::dashboard-app-redirect-member nil 302 '((:location . "https://elsewhere/")) "/")))
+  (is (null (gr8s.server::dashboard-app-redirect-member nil 307 '((:location . "/relative")) "/relative")))
+  ;; podster-62a6: the app behind the proxy can answer 307 too, and the dashboard resent
+  ;; the reader's token wherever it said. Only the leader's redirect is followed: the same
+  ;; request, at the same path, never from https to cleartext.
+  (let ((config (list :server "https://10.77.77.21:6443" :ca-file "/ca"))
+        (asked "/api/v1/namespaces/m/services/g:80/proxy/ofrep"))
+    (is (null (gr8s.server::dashboard-app-redirect-member
+               config 307 '((:location . "http://10.77.77.20:6443/api/v1/namespaces/m/services/g:80/proxy/ofrep")) asked))
+        "followed a redirect to cleartext")
+    (is (null (gr8s.server::dashboard-app-redirect-member
+               config 307 '((:location . "https://10.77.77.20:6443/api/v1/namespaces/m/secrets")) asked))
+        "followed a redirect to another path")
+    (is (null (gr8s.server::dashboard-app-redirect-member
+               config 308 '((:location . "https://evil.example/collect")) asked))
+        "followed a redirect off the cluster API"))
   (is (equal "default-src 'self'" (gr8s.server::dashboard-app-csp "default-src 'self'; frame-ancestors 'none'")))
   ;; Hunchentoot interns only names already known, so an app's own header comes as a string.
   (is (equal '(("accept" . "*/*") ("x-grafana-device-id" . "abc"))

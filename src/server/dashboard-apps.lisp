@@ -127,40 +127,47 @@ loopback for the one reader who opened it."
   (when (and body (plusp (length body))) (write-sequence body stream))
   (finish-output stream))
 
-(defun dashboard-app-redirect-member (config status headers)
+(defun dashboard-app-redirect-member (config status headers requested)
   "The config for the member a 307 or 308 in STATUS and HEADERS sends an app request to,
 and its target, or NIL. A follower sends proxy requests that aren't reads to the
-leader; the browser can't follow that to the API server, so the dashboard does."
+leader; the browser can't follow that to the API server, so the dashboard does. The app
+behind the proxy can answer with a redirect too, and the request carries the reader's
+token (podster-62a6), so only the leader's is followed: to REQUESTED, the path asked,
+unchanged, and never from https to cleartext. A host off the cluster API fails the
+cluster CA's check before the token is sent."
   (let ((location (cdr (assoc :location headers))))
     (when (and (member status '(307 308)) location
-               (or (uiop:string-prefix-p "https://" location) (uiop:string-prefix-p "http://" location)))
+               (or (uiop:string-prefix-p "https://" location)
+                   (and (uiop:string-prefix-p "http://" location)
+                        (not (uiop:string-prefix-p "https://" (getf config :server ""))))))
       (multiple-value-bind (secure-p host port path) (debug-api-url-parts location)
         (declare (ignore path))
         (let* ((authority-end (position #\/ location :start (+ 3 (search "://" location))))
                (target (if authority-end (subseq location authority-end) "/")))
-          (values (list* :server (format nil "~:[http~;https~]://~A:~D" secure-p host port) config)
-                  target))))))
+          (when (equal target requested)
+            (values (list* :server (format nil "~:[http~;https~]://~A:~D" secure-p host port) config)
+                    target)))))))
 
 (defun dashboard-app-forward (config app request &key (target (dashboard-app-target app (hunchentoot:request-uri request)))
                                                        (redirects 1))
   "Answer REQUEST for APP through the cluster API's services/proxy at TARGET."
   (let ((body (ignore-errors (hunchentoot:raw-post-data :force-binary t :request request)))
-        (stream nil) (socket nil))
+        (stream nil) (socket nil) (requested nil))
     (unwind-protect
          (handler-case
              (multiple-value-bind (opened opened-socket host port base-path) (open-debug-api-stream config)
-               (setf stream opened socket opened-socket)
+               (setf stream opened socket opened-socket requested (concatenate 'string base-path target))
                (let ((headers (dashboard-app-request-headers app (hunchentoot:headers-in request)))
                      (content-type (hunchentoot:header-in :content-type request)))
                  (write-dashboard-app-request
                   stream (symbol-name (hunchentoot:request-method request)) host port
-                  (concatenate 'string base-path target)
+                  requested
                   (getf config :token)
                   (if content-type (acons "Content-Type" content-type headers) headers)
                   body))
                (multiple-value-bind (status headers)
                    (gr8s.protocol::parse-http-response-head (gr8s.protocol::read-http-response-head stream))
-                 (multiple-value-bind (member member-target) (dashboard-app-redirect-member config status headers)
+                 (multiple-value-bind (member member-target) (dashboard-app-redirect-member config status headers requested)
                    (when (and member (plusp redirects))
                      (close stream) (usocket:socket-close socket) (setf stream nil socket nil)
                      (return-from dashboard-app-forward
