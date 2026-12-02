@@ -51,6 +51,10 @@ the Kubernetes API version with a gr8s release suffix (see
   request built gigabytes before validation. As in Kubernetes, a patch now has at
   most 10000 operations (413), and its copies may add no more than the request body
   limit (422).
+- A Pod asking for `memory: 1e2147483647` can no longer exhaust the API server
+  (podster-cccw). A quantity keeps its exponent, and summing a Pod's resources at
+  admission multiplied it out into a number of gigabytes. Sums now stop at 2^63-1,
+  the most any quantity means in Kubernetes.
 - A witness can no longer join HA as a learner to read or write the store
   (podster-cwf5). A witness certificate was allowed to join as a learner, which is
   sent snapshots in full and whose entries a voter accepted unsealed. A witness

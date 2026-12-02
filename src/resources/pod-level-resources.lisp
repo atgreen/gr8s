@@ -35,7 +35,7 @@
 (defun pod-level-quantity-value (text)
   "Return the exact rational value of quantity TEXT, as POD-SPEC-RESOURCE-TOTALS sums them."
   (let ((quantity (parse-container-quantity text)))
-    (* (container-quantity-coefficient quantity) (expt 10 (container-quantity-scale quantity)))))
+    (container-quantity-value quantity)))
 
 (defun validate-pod-level-resources (spec)
   "Validate and default spec.resources as the API server does once containers are normalized.

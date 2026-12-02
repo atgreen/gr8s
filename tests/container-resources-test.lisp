@@ -105,3 +105,21 @@
   (let* ((pod (parse-pod "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"i\"},\"spec\":{\"initContainers\":[{\"name\":\"init\",\"image\":\"busybox:latest\",\"resources\":{\"limits\":{\"cpu\":\"100m\"}}}],\"containers\":[{\"name\":\"c\",\"image\":\"busybox:latest\"}]}}"))
          (init (aref (gethash "initContainers" (gethash "spec" (pod-to-object pod))) 0)))
     (is (= 10000 (gr8s.cri.v1::cpu-quota (gr8s.kubelet::cri-linux-container-resources init))))))
+
+(test resource-totals-saturate-instead-of-expanding-a-huge-exponent
+  "podster-cccw: a quantity keeps its decimal exponent, up to 2^31, and summing a Pod's
+resources multiplied it out: memory: 1e2147483647 had the API server build a number of
+gigabytes. No quantity means more than 2^63-1 in Kubernetes, so a total stops there."
+  (let ((most #x7fffffffffffffff))
+    (flet ((total (memory)
+             (gethash "memory"
+                      (gr8s.kubelet::pod-spec-resource-totals
+                       (gr8s.resources::core-object
+                        "containers" (vector (gr8s.resources::core-object
+                                              "name" "c" "image" "i"
+                                              "resources" (gr8s.resources::core-object
+                                                           "requests" (gr8s.resources::core-object "memory" memory)))))))))
+      (is (= most (total "1e30")))
+      (is (= most (total "1e2147483647")))
+      (is (= 1000 (total "1e3")))
+      (is (= 1/1000 (total "1m"))))))

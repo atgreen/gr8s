@@ -73,7 +73,7 @@
 
 (defun policy-quantity-value (quantity)
   "Return a parsed QUANTITY as an exact rational."
-  (* (container-quantity-coefficient quantity) (expt 10 (container-quantity-scale quantity))))
+  (container-quantity-value quantity))
 
 (defun policy-value (text)
   "Return the exact rational of a stored canonical quantity TEXT."
