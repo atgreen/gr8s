@@ -103,6 +103,36 @@ resource; an extended resource it does not advertise has zero capacity."
                   (append (node-charged-pods-unlocked store (node-record-name node))
                           (nominated-pods-unlocked store (node-record-name node) pod))))
 
+(defparameter +scoring-default-requests+ '(("cpu" . 1/10) ("memory" . 209715200))
+  "What a Pod that requests no CPU or memory counts for when nodes are ranked, as the
+upstream scheduler's non-zero defaults: 100m and 200Mi. It still fits anywhere, but
+a node full of such Pods no longer ranks as empty.")
+
+(defun pod-scoring-requests (pod)
+  "POD's CPU and memory requests for ranking nodes, a missing one as the default."
+  (let ((requests (pod-requests-table pod)))
+    (loop for (name . default) in +scoring-default-requests+
+          collect (cons name (let ((amount (gethash name requests 0))) (if (plusp amount) amount default))))))
+
+(defun node-resource-score-unlocked (store pod node)
+  "Rank NODE for POD as the upstream scheduler's default scores do, from 0 to 200:
+least allocated (the CPU and memory left once POD and everything charged to NODE
+are counted) plus balanced allocation (the two equally used). A node that has not
+reported a resource is neutral for it (podster-ooc4)."
+  (let ((allocatable (node-allocatable-table node))
+        (used (make-hash-table :test #'equal))
+        (fractions '()))
+    (dolist (charged (cons pod (append (node-charged-pods-unlocked store (node-record-name node))
+                                       (nominated-pods-unlocked store (node-record-name node) pod))))
+      (loop for (name . amount) in (pod-scoring-requests charged) do (incf (gethash name used 0) amount)))
+    (loop for (name) in +scoring-default-requests+
+          for limit = (gethash name allocatable)
+          do (push (if (and limit (plusp limit)) (min 1 (/ (gethash name used 0) limit)) 1/2) fractions))
+    (let* ((least (* 100 (/ (loop for fraction in fractions sum (- 1 fraction)) (length fractions))))
+           (spread (/ (abs (- (first fractions) (second fractions))) 2))
+           (balanced (* 100 (- 1 spread))))
+      (round (+ least balanced)))))
+
 (defun node-selector-term-matches-p (term node)
   "Evaluate one NodeSelectorTerm against NODE's labels and name; an empty term matches nothing."
   (let ((labels (storage-node-labels node))

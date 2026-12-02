@@ -1227,16 +1227,34 @@ connecting, which its Node advertises. An agent too old to report them sends the
       (setf (node-record-extended-resources node) resources)
       (publish-node-change-unlocked store old node))))
 
+(defvar *node-resource-scores* nil
+  "Each node's resource score in one scheduling attempt, by name: a sort compares a
+node many times, and a score walks every Pod.")
+
+(defun node-resource-score (store pod node)
+  (let ((cache *node-resource-scores*))
+    (if cache
+        (or (gethash (node-record-name node) cache)
+            (setf (gethash (node-record-name node) cache)
+                  (gr8s.resources::node-resource-score-unlocked store pod node)))
+        (gr8s.resources::node-resource-score-unlocked store pod node))))
+
 (defun node-placement-better-p (store pod left right)
-  "Prefer a node POD's affinity favors, then its least crowded spread domains, then the fewest Pods, then a stable name."
+  "Prefer a node POD's affinity favors, then its least crowded spread domains, then the
+one with the most CPU and memory left, evenly used, counting requests, then the
+fewest Pods, then a stable name. Counting Pods alone ranked a node of three idle
+Pods below one of two saturating it."
   (let ((left-score (+ (pod-node-preference-score pod left) (pod-affinity-preference-score-unlocked store pod left)))
         (right-score (+ (pod-node-preference-score pod right) (pod-affinity-preference-score-unlocked store pod right)))
         (left-spread (pod-topology-spread-penalty-unlocked store pod left))
         (right-spread (pod-topology-spread-penalty-unlocked store pod right))
+        (left-resources (node-resource-score store pod left))
+        (right-resources (node-resource-score store pod right))
         (left-count (assigned-nonterminal-pod-count store (node-record-name left)))
         (right-count (assigned-nonterminal-pod-count store (node-record-name right))))
     (cond ((/= left-score right-score) (> left-score right-score))
           ((/= left-spread right-spread) (< left-spread right-spread))
+          ((/= left-resources right-resources) (> left-resources right-resources))
           ((/= left-count right-count) (< left-count right-count))
           (t (string< (node-record-name left) (node-record-name right))))))
 
@@ -1301,7 +1319,8 @@ Each call for an unbound Pod is a scheduling attempt, measured as kube-scheduler
       (let* ((placeable (loop for candidate being the hash-values of (pod-store-nodes store)
                               when (pod-node-placeable-p store pod candidate) collect candidate))
              (fitting (remove-if-not (lambda (candidate) (pod-fits-node-unlocked store pod candidate)) placeable)))
-        (setf node (first (sort fitting (lambda (left right) (node-placement-better-p store pod left right))))
+        (setf node (let ((*node-resource-scores* (make-hash-table :test #'equal)))
+                     (first (sort fitting (lambda (left right) (node-placement-better-p store pod left right)))))
               algorithm (/ (- (get-internal-real-time) started) internal-time-units-per-second))
         (if node
             (progn
