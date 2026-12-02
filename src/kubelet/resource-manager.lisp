@@ -332,15 +332,99 @@ Admission still calls the strict reconciler before starting a dedicated containe
       (save-node-resource-checkpoint manager)
       (repair-node-cpu-sets manager))))
 
+;;; gr8s reserves what it uses itself (podster-7wx4): on a control-plane node the leader's
+;;; process can use cores the scheduler would otherwise hand to Pods, as the kubelet's
+;;; system-reserved and kube-reserved do, but measured rather than configured.
+
+(defparameter +self-usage-window+ 300
+  "Seconds over which gr8s's own CPU use is averaged before it is reserved.")
+(defparameter +self-cpu-headroom+ 5/4 "The reserved CPU over the average use.")
+(defparameter +self-cpu-step+ 1/10 "Reserved CPU is rounded up to this many cores.")
+(defparameter +self-memory-step+ (* 64 1024 1024) "Reserved memory is rounded up to this.")
+(defparameter +self-cpu-hysteresis+ 1/5
+  "Cores the reservation must move by before the report changes: each change is a write.")
+(defparameter +self-memory-hysteresis+ (* 256 1024 1024))
+
+(defstruct self-usage
+  (time nil) (cpu-seconds nil) (cores nil)
+  (reserved-cpu 0) (reserved-memory 0))
+
+(defvar *self-usage* (make-self-usage))
+
+(defun process-cpu-seconds ()
+  "CPU seconds this process has used, user and system."
+  (let* ((text (with-open-file (in #P"/proc/self/stat") (read-line in)))
+         ;; The command may hold spaces and parentheses: fields follow the last ")".
+         (fields (uiop:split-string (string-left-trim " " (subseq text (1+ (position #\) text :from-end t))))
+                                    :separator " "))
+         (ticks (sb-alien:alien-funcall (sb-alien:extern-alien "sysconf" (function sb-alien:long sb-alien:int)) 2)))
+    ;; utime and stime, the 14th and 15th fields, are the 12th and 13th after the command.
+    (/ (+ (parse-integer (nth 11 fields)) (parse-integer (nth 12 fields))) ticks)))
+
+(defun process-resident-bytes ()
+  "This process's resident memory."
+  (with-open-file (in #P"/proc/self/status")
+    (loop for line = (read-line in nil) while line
+          when (uiop:string-prefix-p "VmRSS:" line)
+            return (* 1024 (parse-integer line :start (length "VmRSS:") :junk-allowed t))
+          finally (return 0))))
+
+(defun self-usage-sample (usage cpu-seconds now)
+  "USAGE with a sample of CPU-SECONDS used by NOW (seconds): the average cores used,
+weighted toward recent samples over +SELF-USAGE-WINDOW+."
+  (let ((next (copy-self-usage usage)))
+    (when (and (self-usage-time usage) (> now (self-usage-time usage)))
+      (let* ((elapsed (- now (self-usage-time usage)))
+             (cores (max 0 (/ (- cpu-seconds (self-usage-cpu-seconds usage)) elapsed)))
+             (weight (- 1 (exp (- (/ elapsed +self-usage-window+))))))
+        (setf (self-usage-cores next)
+              (if (self-usage-cores usage)
+                  (+ (self-usage-cores usage) (* weight (- cores (self-usage-cores usage))))
+                  cores))))
+    (setf (self-usage-time next) now (self-usage-cpu-seconds next) cpu-seconds)
+    next))
+
+(defun round-up (amount step) (* step (ceiling amount step)))
+
+(defun self-usage-reserve (usage resident)
+  "USAGE with what to reserve for gr8s itself, given RESIDENT bytes: changed only
+when it has moved past the hysteresis, so a report that wobbles isn't rewritten."
+  (let ((next (copy-self-usage usage))
+        (cpu (round-up (* +self-cpu-headroom+ (or (self-usage-cores usage) 0)) +self-cpu-step+))
+        (memory (round-up resident +self-memory-step+)))
+    (when (>= (abs (- cpu (self-usage-reserved-cpu usage))) +self-cpu-hysteresis+)
+      (setf (self-usage-reserved-cpu next) cpu))
+    (when (>= (abs (- memory (self-usage-reserved-memory usage))) +self-memory-hysteresis+)
+      (setf (self-usage-reserved-memory next) memory))
+    next))
+
+(defun note-self-usage ()
+  "Sample this process and return what it reserves: (values cores bytes)."
+  (let ((usage (self-usage-reserve (self-usage-sample *self-usage* (process-cpu-seconds)
+                                                      (/ (get-internal-real-time) internal-time-units-per-second))
+                                   (process-resident-bytes))))
+    (setf *self-usage* usage)
+    (values (self-usage-reserved-cpu usage) (self-usage-reserved-memory usage))))
+
+(defun cpu-quantity-string (cores)
+  "CORES as a quantity: whole cores as a count, else millicores."
+  (if (integerp cores) (write-to-string cores) (format nil "~Dm" (round (* 1000 cores)))))
+
 (defun node-resource-capacity-entries (manager &key allocatable)
-  "Report actual capacity, subtracting explicit CPU reservations from allocatable."
+  "Report actual capacity; allocatable subtracts explicit CPU reservations and what
+gr8s itself uses on this node."
   (when manager
     (let* ((topology (node-resource-manager-topology manager))
            (cpus (length (gethash "online" topology)))
            (memory (loop for node in (topology-node-ids topology) sum (topology-node-memory topology node "memory")))
            (capacity (node-reported-capacity)))
-      (setf (gethash "cpu" capacity) (write-to-string (if allocatable (- cpus (length (node-resource-manager-reserved manager))) cpus))
-            (gethash "memory" capacity) (write-to-string memory))
+      (if allocatable
+          (multiple-value-bind (self-cpu self-memory) (note-self-usage)
+            (setf (gethash "cpu" capacity)
+                  (cpu-quantity-string (max 0 (- cpus (length (node-resource-manager-reserved manager)) self-cpu)))
+                  (gethash "memory" capacity) (write-to-string (max 0 (- memory self-memory)))))
+          (setf (gethash "cpu" capacity) (write-to-string cpus)
+                (gethash "memory" capacity) (write-to-string memory)))
       (loop for name being the hash-keys of capacity using (hash-value amount) collect (cons name amount)))))
 
 (defun node-resource-resize-verdict (manager pod)

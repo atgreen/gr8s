@@ -65,3 +65,39 @@
     (ranked-pod store "both" :node "even" :requests '("cpu" "1" "memory" "2Gi"))
     ;; Equal least-allocated; the even node is balanced, so it wins.
     (is (equal "even" (ranked-placement store "new" :requests '("cpu" "1" "memory" "2Gi"))))))
+
+;;; gr8s reserves what it uses itself (podster-7wx4).
+
+(test gr8s-own-cpu-is-averaged-and-reserved-with-headroom
+  (let* ((u0 (gr8s.kubelet::make-self-usage))
+         ;; First sample: nothing to average yet.
+         (u1 (gr8s.kubelet::self-usage-sample u0 100 1000))
+         ;; 1.5 cores for 60 s.
+         (u2 (gr8s.kubelet::self-usage-sample u1 190 1060)))
+    (is (null (gr8s.kubelet::self-usage-cores u1)))
+    (is (= 3/2 (gr8s.kubelet::self-usage-cores u2)) "the first rate is taken as it is")
+    ;; Then idle for 60 s: the average falls, but only part way over a 5-minute window.
+    (let ((cores (gr8s.kubelet::self-usage-cores (gr8s.kubelet::self-usage-sample u2 190 1120))))
+      (is (< 1 cores 3/2) "recent samples weigh more, older ones still count (~,2F)" cores))
+    ;; Reserved: 1.5 * 1.25 = 1.875, up to 1.9 cores; memory up to 64Mi.
+    (let ((reserved (gr8s.kubelet::self-usage-reserve u2 (* 300 1024 1024))))
+      (is (= 19/10 (gr8s.kubelet::self-usage-reserved-cpu reserved)))
+      (is (= (* 320 1024 1024) (gr8s.kubelet::self-usage-reserved-memory reserved)))
+      (is (equal "2100m" (gr8s.kubelet::cpu-quantity-string (- 4 19/10))) "a 4-core node less 1.9: millicores")
+      (is (equal "2" (gr8s.kubelet::cpu-quantity-string 2))))))
+
+(test gr8s-own-reservation-changes-only-when-it-moves-enough
+  (let ((u (gr8s.kubelet::make-self-usage :cores 1 :reserved-cpu 13/10 :reserved-memory (* 512 1024 1024))))
+    ;; 1.25 cores rounds to 1.3: unchanged; 600Mi is within 256Mi of 512Mi: unchanged.
+    (let ((next (gr8s.kubelet::self-usage-reserve u (* 600 1024 1024))))
+      (is (= 13/10 (gr8s.kubelet::self-usage-reserved-cpu next)))
+      (is (= (* 512 1024 1024) (gr8s.kubelet::self-usage-reserved-memory next))))
+    ;; 2 cores average: 2.5 reserved, a move of 1.2: changed.
+    (let ((next (gr8s.kubelet::self-usage-reserve (gr8s.kubelet::make-self-usage :cores 2 :reserved-cpu 13/10) 0)))
+      (is (= 5/2 (gr8s.kubelet::self-usage-reserved-cpu next))))))
+
+(test gr8s-reads-its-own-usage
+  (let ((cpu (gr8s.kubelet::process-cpu-seconds))
+        (resident (gr8s.kubelet::process-resident-bytes)))
+    (is (and (rationalp cpu) (plusp cpu)) "CPU seconds used so far (~A)" cpu)
+    (is (> resident (* 16 1024 1024)) "resident memory (~D)" resident)))

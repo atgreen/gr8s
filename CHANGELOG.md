@@ -7,6 +7,18 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Changed
+
+- The scheduler ranks the nodes a Pod fits by what their Pods request, as the
+  upstream default scores do: least allocated plus balanced allocation over CPU and
+  memory, counting a Pod that requests nothing as 100m and 200Mi (podster-ooc4). It
+  ranked them by their count of Pods, so a node of three idle Pods ranked below one of
+  two saturating it. The count still breaks ties.
+- A node's allocatable leaves out what gr8s itself uses there: its CPU averaged over
+  five minutes with a quarter's headroom, and its resident memory (podster-7wx4). A
+  control-plane node whose gr8s used 1.5 cores advertised all of its CPUs. The report
+  changes only when the reservation moves by 200m or 256Mi.
+
 ### Added
 
 - A gr8 sandbox's OTLP flow log records say which program made the connection
@@ -21,6 +33,10 @@ the Kubernetes API version with a gr8s release suffix (see
   replay from new events. gr8 needs this to know it has seen a run's refusals before
   it stops watching. Readers that don't ask see no change, and a node from before
   this release sends no marker.
+- `deploy/grafana`: a dashboard of gr8s's control-plane members (process CPU and
+  memory, Lisp heap and GC, Raft, the API, controllers and the datastore), and the
+  scrape job it reads (podster-qu47). gr8s runs on the host, so the stock Kubernetes
+  dashboards see its load only as whole-node CPU.
 
 ### Fixed
 
