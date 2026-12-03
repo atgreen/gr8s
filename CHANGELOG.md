@@ -185,6 +185,11 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- `serve --cluster-api-bootstrap` makes gr8s a Cluster API bootstrap provider, as far
+  as its resources: the `GR8sConfig` and `GR8sConfigTemplate` CRDs
+  (`bootstrap.cluster.x-k8s.io/v1alpha1`) that Cluster API's v1beta2 contract asks
+  for, and a ClusterRole aggregated into Cluster API's manager role. Nothing fills
+  in a GR8sConfig yet.
 - `install.sh` takes the join token from a file, `INSTALL_GR8S_TOKEN_FILE`, as
   cloud-init writes it: the token moves into the service's 0600 environment file
   and the file is deleted once the install has succeeded. A symlink, an empty file,

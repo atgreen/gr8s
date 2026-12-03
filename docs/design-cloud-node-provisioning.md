@@ -78,6 +78,16 @@ machine. Nothing else.
    boot, no capacity), it issues a new token and rewrites the Secret. When a
    Machine is deleted, it revokes any token that was never used.
 
+*As built (C9):* the resources follow Cluster API's v1beta2 bootstrap contract
+(`docs/book/src/developer/providers/contracts/bootstrap-config.md` in cluster-api):
+namespaced `gr8sconfigs` and `gr8sconfigtemplates` in `bootstrap.cluster.x-k8s.io`,
+served at `v1alpha1` with a status subresource and labelled
+`cluster.x-k8s.io/v1beta2: v1alpha1`, and a ClusterRole labelled
+`cluster.x-k8s.io/aggregate-to-manager`. `serve --cluster-api-bootstrap` creates
+them when a leader starts. The contract also asks for a sentinel file
+(`/run/cluster-api/bootstrap-success.complete`, C10) and for worker Nodes tainted
+`node.cluster.x-k8s.io/uninitialized:NoSchedule` at creation (C9b).
+
 It doesn't create or delete instances (the infrastructure provider does), and
 it doesn't drain or delete Nodes, match Nodes to Machines, or run health checks
 (CAPI core does those).
@@ -171,8 +181,9 @@ M and L; split an L before starting it.
 | C7a | A `nodes/status` write keeps an agent's Node's `status.addresses` (a cloud controller manager's); it took only extended resources and ignored them. They last through heartbeats and restarts; a write that hands back the shown addresses changes nothing. Duplicate addresses are refused as upstream does | `src/apiserver/policy-http.lisp`, `src/resources/bootstrap-resources.lisp`, node record | S | C5 | HTTP: addresses kept, spec untouched, duplicates refused, extended-resource patches don't freeze derived addresses; topology labels and providerID written as a CCM does | done |
 | C7b | `--cloud-provider=external` on `gr8s agent` and `serve`: the Node gets the `node.cloudprovider.kubernetes.io/uninitialized` NoSchedule taint when it first registers, and only then, so the cloud controller manager's removal of it sticks | `src/server/main.lisp`, `proto/gr8s/node/v1/node.proto`, `src/apiserver/node-session.lisp` | S | C7a | The taint on first registration only; removed taint not re-added on reconnect | done |
 | C8 | `install.sh` for cloud-init: `INSTALL_GR8S_TOKEN_FILE` (read, then delete the file), pass `--provider-id`, safe to run twice | `install.sh`, its shell tests | S | C5 | Shell tests: token never in the unit file or cmdline, the token file is removed, second run is a no-op | done |
-| C9 | Bootstrap provider CRDs: `GR8sConfig` and `GR8sConfigTemplate` in `bootstrap.cluster.x-k8s.io`, registered by `gr8s serve` only when enabled, with the CAPI contract labels | `src/controllers/` (new), CRD registration | S | — | CRDs served when enabled, absent otherwise | open |
-| C10 | Cloud-init rendering: from a `GR8sConfig` and a token, produce user data that runs `install.sh` (C8) with the pinned version, checksum, CA fingerprint, server addresses and `--provider-id=auto` (C6) | `src/controllers/` | S | C6, C8 | Parse the produced YAML; the token sits only in a 0600 file; a virtual node enrolls with the extracted parameters | open |
+| C9 | Bootstrap provider CRDs: `GR8sConfig` and `GR8sConfigTemplate` in `bootstrap.cluster.x-k8s.io`, registered by `gr8s serve` only when enabled, with the CAPI contract labels | `src/controllers/` (new), CRD registration | S | — | CRDs served when enabled, absent otherwise | done |
+| C9b | Register with taints: `gr8s agent --register-with-taints KEY=VALUE:EFFECT,...`, applied only when the Node first registers (as C7b does for the cloud-provider taint). The bootstrap data passes `node.cluster.x-k8s.io/uninitialized:NoSchedule`, which the v1beta2 contract asks of a bootstrap provider and Cluster API removes once it has synced the Machine's labels and taints | `src/server/main.lisp`, `proto/gr8s/node/v1/node.proto`, `src/controllers/scheduler.lisp` | S | C7b | Taints on first registration only; a removed one isn't re-added | open |
+| C10 | Cloud-init rendering: from a `GR8sConfig` and a token, produce user data that runs `install.sh` (C8) with the pinned version, checksum, CA fingerprint, server addresses and `--provider-id=auto` (C6) | `src/controllers/` | S | C6, C8, C9b | Parse the produced YAML; the token sits only in a 0600 file; a virtual node enrolls with the extracted parameters; the data ends by creating `/run/cluster-api/bootstrap-success.complete`, the contract's sentinel file | open |
 | C11 | Bootstrap controller: on the Raft leader, for each `GR8sConfig` whose Machine needs it, issue a token for the Machine name, write the data Secret, set the contract status fields; refresh before expiry; revoke unused tokens on deletion | `src/controllers/` | M | C2, C2b, C9, C10 | Status changes, refresh, revocation; the token never appears in status, events or logs | open |
 | C12 | Find out whether a control-plane-only gr8s runs as non-root in the project namespace, and whether CAPI core and its in-memory infrastructure provider run against it. Record the answer in lessons.md and add an item per gap found | lessons.md, this list | S | C9 | — | open |
 | C13 | End-to-end with CAPD in CI, if the runners have Docker: a Machine boots, enrolls, runs a Pod, and is deleted with its Node | CI workflow, `deploy/` | M | C3, C11 | The CI job itself | open |
