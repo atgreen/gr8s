@@ -88,6 +88,24 @@ them when a leader starts. The contract also asks for a sentinel file
 (`/run/cluster-api/bootstrap-success.complete`, C10) and for worker Nodes tainted
 `node.cluster.x-k8s.io/uninitialized:NoSchedule` at creation (C9b).
 
+*As built (C10):* a `GR8sConfig`'s spec:
+
+| Field | Meaning |
+|---|---|
+| `version` | The gr8s release to install, such as `v1.37.2-gr8s.1` (required) |
+| `sha256` | Per architecture (`amd64`, `arm64`), the SHA-256 of that release's tarball (required) |
+| `releaseBase` | Where releases are downloaded from, `https` only (default GitHub releases) |
+| `cloudProvider` | `external` for a cloud controller manager (C7b) |
+| `registerWithTaints` | Taints for the Node's first registration (default `node.cluster.x-k8s.io/uninitialized:NoSchedule`; `[]` for none) |
+| `agentArgs` | More `gr8s agent` arguments; `--token` and `--token-file` are refused |
+
+The data is cloud-config written as JSON. It writes the token to a 0600 file and
+runs a script that downloads the one tarball for the machine's architecture,
+checks its SHA-256, runs the `install.sh` in it on the binary beside it
+(`INSTALL_GR8S_TOKEN_FILE`, `--provider-id auto`), and, once install.sh has seen
+the agent stay up, creates the sentinel file. Every value reaching the shell is
+checked against a narrow character set and single-quoted.
+
 It doesn't create or delete instances (the infrastructure provider does), and
 it doesn't drain or delete Nodes, match Nodes to Machines, or run health checks
 (CAPI core does those).
@@ -183,7 +201,7 @@ M and L; split an L before starting it.
 | C8 | `install.sh` for cloud-init: `INSTALL_GR8S_TOKEN_FILE` (read, then delete the file), pass `--provider-id`, safe to run twice | `install.sh`, its shell tests | S | C5 | Shell tests: token never in the unit file or cmdline, the token file is removed, second run is a no-op | done |
 | C9 | Bootstrap provider CRDs: `GR8sConfig` and `GR8sConfigTemplate` in `bootstrap.cluster.x-k8s.io`, registered by `gr8s serve` only when enabled, with the CAPI contract labels | `src/controllers/` (new), CRD registration | S | — | CRDs served when enabled, absent otherwise | done |
 | C9b | Register with taints: `gr8s agent --register-with-taints KEY=VALUE:EFFECT,...`, applied only when the Node first registers (as C7b does for the cloud-provider taint). The bootstrap data passes `node.cluster.x-k8s.io/uninitialized:NoSchedule`, which the v1beta2 contract asks of a bootstrap provider and Cluster API removes once it has synced the Machine's labels and taints | `src/server/main.lisp`, `proto/gr8s/node/v1/node.proto`, `src/controllers/scheduler.lisp` | S | C7b | Taints on first registration only; a removed one isn't re-added | done |
-| C10 | Cloud-init rendering: from a `GR8sConfig` and a token, produce user data that runs `install.sh` (C8) with the pinned version, checksum, CA fingerprint, server addresses and `--provider-id=auto` (C6) | `src/controllers/` | S | C6, C8, C9b | Parse the produced YAML; the token sits only in a 0600 file; a virtual node enrolls with the extracted parameters; the data ends by creating `/run/cluster-api/bootstrap-success.complete`, the contract's sentinel file | open |
+| C10 | Cloud-init rendering: from a `GR8sConfig` and a token, produce user data that runs `install.sh` (C8) with the pinned version, checksum, CA fingerprint, server addresses and `--provider-id=auto` (C6) | `src/controllers/` | S | C6, C8, C9b | Parse the produced YAML; the token sits only in a 0600 file; a virtual node enrolls with the extracted parameters; the data ends by creating `/run/cluster-api/bootstrap-success.complete`, the contract's sentinel file | done |
 | C11 | Bootstrap controller: on the Raft leader, for each `GR8sConfig` whose Machine needs it, issue a token for the Machine name, write the data Secret, set the contract status fields; refresh before expiry; revoke unused tokens on deletion | `src/controllers/` | M | C2, C2b, C9, C10 | Status changes, refresh, revocation; the token never appears in status, events or logs | open |
 | C12 | Find out whether a control-plane-only gr8s runs as non-root in the project namespace, and whether CAPI core and its in-memory infrastructure provider run against it. Record the answer in lessons.md and add an item per gap found | lessons.md, this list | S | C9 | — | open |
 | C13 | End-to-end with CAPD in CI, if the runners have Docker: a Machine boots, enrolls, runs a Pod, and is deleted with its Node | CI workflow, `deploy/` | M | C3, C11 | The CI job itself | open |
