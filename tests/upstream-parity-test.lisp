@@ -468,7 +468,14 @@
                       (gr8s.resources::core-object "phase" "Running" "podIP" "10.0.0.5"
                                                    "conditions" (vector (gr8s.resources::core-object
                                                                          "type" "PodReadyToStartContainers"
-                                                                         "status" "False")))))))
+                                                                         "status" "False"))))))
+  ;; A finished Pod's sandbox is stopped, so it reports False even if its last report said True.
+  (dolist (phase '("Succeeded" "Failed"))
+    (is (equal "False" (gr8s.kubelet::pod-ready-to-start-containers-status
+                        (gr8s.resources::core-object "phase" phase "podIP" "10.0.0.5"
+                                                     "conditions" (vector (gr8s.resources::core-object
+                                                                           "type" "PodReadyToStartContainers"
+                                                                           "status" "True"))))))))
 
 (test a-pod-past-its-deadline-is-killed-with-its-grace-period
   (let ((deadlines nil) (gr8s.kubelet::*pod-deletion-clock* (lambda () 1000)))

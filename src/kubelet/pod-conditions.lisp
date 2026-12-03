@@ -99,11 +99,14 @@ list as 'nothing is running': Sonobuoy's worker takes it to mean all containers 
 
 (defun pod-ready-to-start-containers-status (status)
   "Return PodReadyToStartContainers' status for an assigned Pod's STATUS: True once its sandbox is
-created and networked, else False, as generatePodReadyToStartContainersCondition decides. The
+created and networked and the Pod hasn't finished, else False, as generatePodReadyToStartContainersCondition
+decides. The
 node's runtime reports the condition from its sandbox; a report without it, such as one from
 before the node reported it, counts the sandbox networked while the Pod has an IP and is unfinished."
   (let ((reported (find-pod-condition (gethash "conditions" status) "PodReadyToStartContainers")))
-    (cond ((and reported (member (gethash "status" reported) '("True" "False") :test #'equal))
+    (cond ;; Upstream's kubelet stops a finished Pod's sandbox, so the condition turns False (KEP-3085).
+          ((member (gethash "phase" status) '("Succeeded" "Failed") :test #'equal) "False")
+          ((and reported (member (gethash "status" reported) '("True" "False") :test #'equal))
            (gethash "status" reported))
           ((and (stringp (gethash "podIP" status)) (plusp (length (gethash "podIP" status)))
                 (member (gethash "phase" status) '("Pending" "Running") :test #'equal))
