@@ -162,7 +162,7 @@ directives and Pod metadata, so what is left must still equal the stored templat
       (when (and suspended (null (gethash "startTime" old-status)))
         (dolist (field '("labels" "annotations"))
           (restore (gethash "metadata" view) (gethash "metadata" old-template) field))
-        (dolist (field '("nodeSelector" "tolerations" "affinity"))
+        (dolist (field '("nodeSelector" "tolerations" "affinity" "schedulingGates"))
           (restore (gethash "spec" view) (gethash "spec" old-template) field)))
       (when (and suspended (zerop (gethash "active" old-status 0)))
         (dolist (list '("containers" "initContainers"))
