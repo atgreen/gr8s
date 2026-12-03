@@ -133,21 +133,28 @@ client can see, so they cost neither a revision nor an event."
    :bookmark-kind "Node" :bookmark-api-version "v1"))
 
 (defun delete-node-collection-response (store)
-  "Delete the selected API-registered Nodes, or none if an agent's Node is among them."
+  "Delete the selected Nodes, revoking the certificates of agents' Nodes first (see
+   DELETE-NODE-RESPONSE)."
   (let* ((labels (or (hunchentoot:parameter "labelSelector") ""))
          (fields (or (hunchentoot:parameter "fieldSelector") ""))
          (matches (node-selection-predicate labels fields))
-         (dry-run (core-resource-dry-run-p)))
+         (dry-run (core-resource-dry-run-p))
+         (chosen (with-store-lock (store)
+                   (remove-if-not (lambda (node) (funcall matches (node-api-object node)))
+                                  (loop for node being the hash-values of (pod-store-nodes store)
+                                        collect node)))))
+    (unless dry-run
+      (gr8s.resources::revoke-deleted-agent-nodes store chosen))
     (json-response
      (with-store-lock (store)
-       (let* ((selected (remove-if-not (lambda (node) (funcall matches (node-api-object node)))
-                                       (sort (loop for node being the hash-values of (pod-store-nodes store) collect node)
-                                             #'string< :key #'node-record-name)))
+       ;; Delete what was chosen and revoked, as it is now; a Node created since
+       ;; under a chosen name (another identity) is left alone.
+       (let* ((selected (sort (loop for node in chosen
+                                    for current = (gethash (node-record-name node) (pod-store-nodes store))
+                                    when (and current (equal (node-record-id current) (node-record-id node)))
+                                      collect current)
+                              #'string< :key #'node-record-name))
               (views (mapcar #'node-api-object selected)))
-         (dolist (node selected)
-           (unless (node-record-api-only node)
-             (core-resource-error 409 "Conflict" "Node ~A is registered by its agent and cannot be deleted through the API"
-                                  (node-record-name node))))
          (unless dry-run
            (dolist (node selected) (remove-node-unlocked store node)))
          (core-object "apiVersion" "v1" "kind" "NodeList"

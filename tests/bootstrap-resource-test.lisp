@@ -303,7 +303,7 @@ through the served API, and clears when the next heartbeat reports none."
       (check-core-status 400 "/api/v1/nodes" :parameters '(("watch" . "true") ("resourceVersion" . "not-a-number")))
       (check-core-status 504 "/api/v1/nodes" :parameters '(("watch" . "true") ("resourceVersion" . "999999"))))))
 
-(test node-delete-collection-removes-api-nodes-and-refuses-agent-nodes
+(test node-delete-collection-removes-api-nodes-and-revokes-agent-nodes
   (with-core-api (store directory)
     (values directory)
     (flet ((node (name label)
@@ -319,10 +319,17 @@ through the served API, and clears when the next heartbeat reports none."
       (is (gr8s.controllers::get-node store "api-c"))
       (is (equal '(("DELETED" "api-a") ("DELETED" "api-b")) (node-watch-names (gr8s.apiserver::node-watch-events store "" "" revision)))))
     (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "a" :name "worker-a" :pod-cidr "10.88.0.0/24"))
-    ;; An agent's Node stays, and so does the rest of the selection: nothing happens by halves.
-    (check-core-status 409 "/api/v1/nodes" :method :delete)
-    (is (gr8s.controllers::get-node store "api-c"))
-    (is (gr8s.controllers::get-node store "worker-a"))))
+    ;; A dry run changes nothing, not even a revocation.
+    (check-core-status 200 "/api/v1/nodes" :method :delete :parameters '(("dryRun" . "All")))
+    (is (gr8s.controllers::get-node store "worker-a"))
+    (is (null (gr8s.resources::node-certificate-revoked-through store "worker-a")))
+    ;; An agent's Node goes too, its certificates revoked first.
+    (check-core-status 200 "/api/v1/nodes" :method :delete)
+    (is (null (ignore-errors (gr8s.controllers::get-node store "api-c"))))
+    (is (null (ignore-errors (gr8s.controllers::get-node store "worker-a"))))
+    (is (integerp (gr8s.resources::node-certificate-revoked-through store "worker-a")))
+    (is (null (gr8s.resources::node-certificate-revoked-through store "api-a"))
+        "a Node created through the API has no certificates to revoke")))
 
 (test apiservices-watch-follows-custom-resource-versions
   (with-crd-api (store directory)

@@ -245,7 +245,10 @@ limit.
 A Node's labels, annotations, taints, and `spec.unschedulable` can be written: the
 scheduler enforces taints and cordoning, and a control-plane pass evicts Pods that
 do not tolerate a NoExecute taint. A Node created through the API has no agent, so
-it never runs a Pod; an agent's own Node cannot be deleted through the API. The
+it never runs a Pod. Deleting an agent's own Node revokes the node's certificates
+first, closes its agent's session, and frees its Pod CIDR; Pod garbage collection
+then removes the Pods bound to it. The agent can't bring the Node back: it must
+enroll again with a new join token. The
 Nodes API reports registered agents and their live readiness.
 
 ## Storage
