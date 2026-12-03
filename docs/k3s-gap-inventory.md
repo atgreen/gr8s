@@ -33,6 +33,9 @@ external integration, topology, failure mode, or later build.
 | Storage integrations | Local PV/hostPath has native evidence. Dynamic local-path, NFS, CSI, and image-volume paths have unit coverage; the storage guide records real integration acceptance as outstanding. | [Storage evidence](persistent-storage.md#testing) |
 | HA recovery | Native CLI recovery and compaction records use fake workloads with agents disabled. They identify tested recovery paths and topology. | [HA validation](high-availability.md#validation-coverage) |
 
+Gaps against upstream enhancements that went GA, release by release, are tracked
+with evidence in [KEP coverage](kep-coverage.md).
+
 An outstanding acceptance run tracks test coverage. Document a Kubernetes
 behavior gap when a missing or incompatible outcome is identified.
 

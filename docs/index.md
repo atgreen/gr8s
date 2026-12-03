@@ -4,7 +4,7 @@ Choose a path through the current guides:
 
 | I want to… | Start here | Read next |
 |---|---|---|
-| Understand gr8s as a Kubernetes user | [Kubernetes component map](kubernetes-users.md) | [API coverage](kubernetes-surface.md), [compatibility gaps](k3s-gap-inventory.md) |
+| Understand gr8s as a Kubernetes user | [Kubernetes component map](kubernetes-users.md) | [API coverage](kubernetes-surface.md), [compatibility gaps](k3s-gap-inventory.md), [KEP coverage](kep-coverage.md) |
 | Try a cluster and workload | [Build prerequisites](building-and-testing.md#requirements) | [First workload](getting-started.md), [add a worker](building-and-testing.md#a-second-node) |
 | Operate a persistent cluster | [Install with systemd](installing.md) | [Certificates](certificate-management.md), [HA and recovery](high-availability.md), [metrics](control-plane-metrics.md) |
 | Develop gr8s | [Architecture](design.md) | [Source map and request walkthrough](development.md), [tests and debugging](building-and-testing.md#test-matrix), [documentation style](documentation-style.md) |
