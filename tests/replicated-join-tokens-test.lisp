@@ -162,3 +162,22 @@
         (is (poll-until (lambda () (null (replicated-token-state s1 spent))) :timeout 10)
             "the pruned record is gone on the other member too")
         (is (equal "unused" (replicated-token-state s1 live)))))))
+
+(test replicated-join-tokens-are-extended-on-every-member
+  (with-temporary-pki (pki pki-path)
+    (assert pki-path)
+    (with-ha-member-pair (s1 s2)
+      (let* ((token (gr8s.security::create-join-token pki "worker-a" :ttl 600))
+             (identifier (gr8s.security::join-token-identifier token))
+             (later (+ (get-universal-time) 7200)))
+        (gr8s.resources::publish-local-join-tokens s1 pki)
+        (is (poll-until (lambda () (gr8s.resources::replicated-join-token s2 identifier)) :timeout 10))
+        (is-true (gr8s.resources::extend-replicated-join-token s2 identifier later))
+        (is (null (gr8s.resources::extend-replicated-join-token s2 identifier (- later 100)))
+            "an extension never shortens it")
+        (is (poll-until (lambda () (eql later (gethash "expiresAt" (gr8s.resources::replicated-join-token
+                                                                     s1 identifier))))
+                        :timeout 10))
+        (gr8s.resources::spend-replicated-join-token s1 token "worker-a")
+        (is (null (gr8s.resources::extend-replicated-join-token s1 identifier (+ later 100)))
+            "a spent token isn't extended")))))

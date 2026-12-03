@@ -503,6 +503,23 @@ TEXT is a string, or a function that writes the text to the stream it is given."
         (write-token-record-state path record "revoked")
         t))))
 
+(defun extend-join-token (pki identifier expires-at)
+  "Move the unused join token IDENTIFIER's expiry to EXPIRES-AT (a universal time),
+   never earlier than it was. Returns T when it changed, NIL when the token is no
+   longer unused or already lasts that long. Signals for an unknown token."
+  (bt:with-lock-held ((cluster-pki-lock pki))
+    (hex-to-octets identifier)
+    (unless (= 24 (length identifier))
+      (pki-fail "invalid-token" "Malformed join token identifier"))
+    (multiple-value-bind (record path) (load-token-record pki identifier)
+      (let ((current (gethash "expiresAt" record)))
+        (when (and (equal "unused" (gethash "state" record))
+                   (integerp current) (< current expires-at))
+          (setf (gethash "expiresAt" record) expires-at)
+          (write-private-text-atomically
+           path (with-output-to-string (stream) (com.inuoe.jzon:stringify record :stream stream)))
+          t)))))
+
 (defun generate-node-key-and-csr (node-name private-key-path)
   "Reuse or create the private RSA node key and return its signed enrollment request."
   (ensure-valid-node-name node-name)

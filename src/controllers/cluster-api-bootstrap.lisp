@@ -234,6 +234,78 @@ touch ~A
 (defparameter +bootstrap-token-annotation+ "bootstrap.gr8s.io/join-token-id"
   "On the data Secret: the public identifier of the token in it, to revoke it by.")
 
+(defparameter +bootstrap-token-finalizer+ "bootstrap.gr8s.io/join-token"
+  "Keeps a GR8sConfig whose data Secret holds a join token until the token is revoked.")
+
+;;; Token lifecycle (C11b). A machine's data is read once, at its first boot, so a
+;;; token is never replaced: like CAPI's kubeadm provider, the controller extends
+;;; it while the Machine's Node hasn't registered, and revokes it when the
+;;; GR8sConfig goes. In HA a token is a replicated record (C2b); on a single server,
+;;; a file. A token is spent when its Node enrolls, after which neither matters.
+
+(defun bootstrap-token-expiry (store pki identifier)
+  "When the token IDENTIFIER stops working, if it is still unused; else NIL."
+  (let ((record (or (and (pod-store-consensus-commit-fn store)
+                         (gr8s.resources::replicated-join-token store identifier))
+                    (ignore-errors (gr8s.security::load-token-record pki identifier)))))
+    (and record (equal "unused" (gethash "state" record))
+         (integerp (gethash "expiresAt" record))
+         (gethash "expiresAt" record))))
+
+(defun bootstrap-token-extend (store pki identifier expires-at)
+  (if (and (pod-store-consensus-commit-fn store)
+           (gr8s.resources::replicated-join-token store identifier))
+      (gr8s.resources::extend-replicated-join-token store identifier expires-at)
+      (gr8s.security::extend-join-token pki identifier expires-at)))
+
+(defun bootstrap-token-revoke (store pki identifier)
+  "Revoke the token IDENTIFIER wherever it is recorded: replicated, and this
+   member's file if it has one. Revoking a spent or unknown token does nothing."
+  (when (and (pod-store-consensus-commit-fn store)
+             (gr8s.resources::replicated-join-token store identifier))
+    (gr8s.resources::revoke-replicated-join-token store identifier))
+  (handler-case (gr8s.security::revoke-join-token pki identifier)
+    (gr8s.security::pki-error () nil)))
+
+(defun bootstrap-secret-token-identifier (store namespace name)
+  (let ((secret (ignore-errors (get-core-resource store "secrets" namespace name))))
+    (and secret
+         (let ((annotations (gethash "annotations" (gethash "metadata" secret))))
+           (and (hash-table-p annotations) (gethash +bootstrap-token-annotation+ annotations))))))
+
+(defun gr8s-config-finalizers (store namespace name transform)
+  "Replace the GR8sConfig's finalizers with TRANSFORM applied to them (a list)."
+  (update-core-resource store +gr8s-config-resource+ namespace name
+    (lambda (config)
+      (let ((metadata (gethash "metadata" config)))
+        (setf (gethash "finalizers" metadata)
+              (coerce (funcall transform (coerce (gethash "finalizers" metadata #()) 'list)) 'vector)))
+      config)))
+
+(defun finish-deleted-gr8s-config (store pki config)
+  "Revoke the unused token of a deleted GR8sConfig, then let it go."
+  (let* ((metadata (gethash "metadata" config))
+         (namespace (gethash "namespace" metadata))
+         (name (gethash "name" metadata)))
+    (when (find +bootstrap-token-finalizer+ (gethash "finalizers" metadata #()) :test #'equal)
+      (let ((identifier (bootstrap-secret-token-identifier store namespace name)))
+        (when identifier (bootstrap-token-revoke store pki identifier)))
+      (gr8s-config-finalizers store namespace name
+                              (lambda (finalizers) (remove +bootstrap-token-finalizer+ finalizers :test #'equal))))))
+
+(defun keep-bootstrap-token-alive (store pki config machine)
+  "While MACHINE's Node hasn't registered, extend its token once less than half its
+   lifetime is left. Returns T when it was extended."
+  (let* ((metadata (gethash "metadata" config))
+         (identifier (bootstrap-secret-token-identifier store (gethash "namespace" metadata)
+                                                        (gethash "name" metadata)))
+         (expires-at (and identifier (bootstrap-token-expiry store pki identifier)))
+         (now (get-universal-time)))
+    (when (and expires-at
+               (not (gethash machine (gr8s.store::pod-store-nodes store)))
+               (< (- expires-at now) (floor +bootstrap-token-ttl+ 2)))
+      (bootstrap-token-extend store pki identifier (+ now +bootstrap-token-ttl+)))))
+
 (defun gr8s-config-machine-name (config)
   "The name of the Cluster API Machine that owns CONFIG, or NIL."
   (let ((owner (find-if (lambda (reference)
@@ -294,8 +366,13 @@ touch ~A
          (machine (gr8s-config-machine-name config))
          (status (gethash "status" config))
          (written (and (hash-table-p status) (gethash "dataSecretName" status))))
-    (when (or (gethash "deletionTimestamp" metadata) (gr8s-config-paused-p config) (null machine)
-              (and written (ignore-errors (get-core-resource store "secrets" namespace written))))
+    (when (gethash "deletionTimestamp" metadata)
+      (finish-deleted-gr8s-config store pki config)
+      (return-from reconcile-gr8s-config nil))
+    (when (or (gr8s-config-paused-p config) (null machine))
+      (return-from reconcile-gr8s-config nil))
+    (when (and written (ignore-errors (get-core-resource store "secrets" namespace written)))
+      (keep-bootstrap-token-alive store pki config machine)
       (return-from reconcile-gr8s-config nil))
     (unless endpoints
       (gr8s-config-status-patch
@@ -315,6 +392,10 @@ touch ~A
                                   (gr8s-config-condition "False" "InvalidSpec"
                                                          (gr8s.model::kubernetes-error-message condition)))
         (return-from reconcile-gr8s-config nil)))
+    ;; The finalizer first: from the moment a token exists, deleting the
+    ;; GR8sConfig revokes it.
+    (gr8s-config-finalizers store namespace name
+                            (lambda (finalizers) (adjoin +bootstrap-token-finalizer+ finalizers :test #'equal)))
     (let* ((token (gr8s.security::create-join-token pki machine :ttl +bootstrap-token-ttl+))
            (data (render-bootstrap-data (gethash "spec" config (core-object))
                                         :node-name machine :token token :servers endpoints
