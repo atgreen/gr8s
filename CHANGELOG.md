@@ -163,6 +163,9 @@ meaning to.
   in the secrets under `serviceAccountTokenInSecrets` (KEP-5538). Drivers that rely on
   workload identity got no token. Pod details now go only to a driver that sets
   `podInfoOnMount`; every driver got them before.
+- Service account tokens can be bound to a Node, and a Node-bound token is valid only
+  while that Node exists and has the UID it recorded (KEP-4193). Tokens from the
+  TokenRequest API for a Pod now name its node, as projected ones already did.
 - A Service's `status.loadBalancer.ingress` is validated and defaulted as upstream
   does (KEP-1860): `ipMode` is `VIP` or `Proxy` and needs an `ip`, and an `ip` without
   one gets `VIP`. Any value was accepted, and anything not exactly `Proxy` was taken
