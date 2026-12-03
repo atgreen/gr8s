@@ -158,6 +158,10 @@ meaning to.
 
 ### Fixed
 
+- Pod affinity `matchLabelKeys` and `mismatchLabelKeys` are merged into each term's
+  `labelSelector` when the Pod is created, as upstream does (KEP-3633). gr8s applied
+  them from the Pod's current labels when scheduling, so the stored Pod lacked the
+  merged requirements and relabelling a Pod changed its affinity.
 - Containers get upstream's masked and read-only `/proc` and `/sys` paths
   (`/proc/kcore`, `/proc/keys`, `/sys/firmware` and others masked; `/proc/sys`,
   `/proc/sysrq-trigger`, `/proc/bus`, `/proc/fs` and `/proc/irq` read-only). The

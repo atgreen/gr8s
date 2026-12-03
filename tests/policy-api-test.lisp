@@ -557,6 +557,37 @@
     (is-true (affinity-test-placement store "free" "free"
                                       (affinity-test-group "podAntiAffinity" (affinity-test-term "db" "topologyKey" "region"))))))
 
+;; KEP-3633: creation merges matchLabelKeys/mismatchLabelKeys into the selector from the Pod's labels.
+(test pod-affinity-label-keys-merge-into-the-selector-at-creation
+  (with-temporary-store (store path)
+    (values path)
+    (register-test-nodes store "alpha")
+    (flet ((versioned (name version &key node keys mismatch)
+             (let* ((term (affinity-test-term "web"))
+                    ;; The resident Pod has no anti-affinity of its own, which would refuse every web Pod.
+                    (pod (policy-test-pod name :spec-fields (if node
+                                                                (list "nodeName" node)
+                                                                (list "affinity" (affinity-test-group "podAntiAffinity" term))))))
+               (when keys (setf (gethash "matchLabelKeys" term) (coerce keys 'vector)))
+               (when mismatch (setf (gethash "mismatchLabelKeys" term) (coerce mismatch 'vector)))
+               (setf (gethash "labels" (gethash "metadata" (gr8s.model::pod-to-object pod)))
+                     (gr8s.resources::core-object "app" "web" "version" version "tier" "front"))
+               (create-pod store pod)))
+           (expressions (pod)
+             (let* ((spec (gethash "spec" (gr8s.model::pod-to-object (get-pod store "team" (gr8s.model::pod-name pod)))))
+                    (term (aref (gethash "requiredDuringSchedulingIgnoredDuringExecution"
+                                         (gethash "podAntiAffinity" (gethash "affinity" spec))) 0)))
+               (map 'list (lambda (e) (list (gethash "key" e) (gethash "operator" e) (coerce (gethash "values" e) 'list)))
+                    (gethash "matchExpressions" (gethash "labelSelector" term) #())))))
+      (versioned "old" "v1" :node "alpha")
+      ;; The stored Pod carries the merged requirement; a key it lacks is ignored; the keys stay.
+      (let ((new (versioned "new" "v2" :keys '("version" "absent") :mismatch '("tier"))))
+        (is (equal '(("version" "In" ("v2")) ("tier" "NotIn" ("front"))) (expressions new)))
+        ;; Its anti-affinity selects only version v2 web Pods, so it can join v1 on alpha...
+        (is (equal "alpha" (gr8s.model::node-record-name (gr8s.controllers::schedule-pod store new)))))
+      ;; ...while a v1 Pod with the same keys is kept off the node holding the other v1.
+      (is (null (gr8s.controllers::schedule-pod store (versioned "same" "v1" :keys '("version"))))))))
+
 (test pod-affinity-terms-select-by-namespace
   (with-temporary-store (store path)
     (values path)

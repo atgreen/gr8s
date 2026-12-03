@@ -41,18 +41,39 @@
           ((zerop (length names)) (equal namespace (pod-namespace owner))))))
 
 (defun affinity-term-labels-match-p (term owner labels)
-  "Apply TERM's selector to LABELS; matchLabelKeys and mismatchLabelKeys compare against Pod OWNER's."
-  (let ((selector (gethash "labelSelector" term))
-        (own (pod-object-labels (pod-to-object owner))))
-    (flet ((owner-value (key) (and own (gethash key own))))
-      (and selector
-           (workload-selector-matches-p selector labels)
-           (loop for key across (gethash "matchLabelKeys" term #())
-                 always (or (null (owner-value key))
-                            (equal (owner-value key) (and labels (gethash key labels)))))
-           (loop for key across (gethash "mismatchLabelKeys" term #())
-                 always (or (null (owner-value key))
-                            (not (equal (owner-value key) (and labels (gethash key labels))))))))))
+  "Apply TERM's selector to LABELS. Its matchLabelKeys and mismatchLabelKeys were merged into the
+selector when Pod OWNER was created, so relabelling OWNER later doesn't change them, as upstream."
+  (declare (ignore owner))
+  (let ((selector (gethash "labelSelector" term)))
+    (and selector (workload-selector-matches-p selector labels))))
+
+(defun merge-pod-affinity-label-keys (pod)
+  "Merge each affinity term's matchLabelKeys and mismatchLabelKeys into its labelSelector from POD's
+labels, as upstream's Pod creation does (KEP-3633): `key In (value)` and `key NotIn (value)`. A key
+the Pod lacks is ignored, and so is a term without a labelSelector, which matches nothing."
+  (let* ((object (pod-to-object pod))
+         (labels (pod-object-labels object))
+         (affinity (gethash "affinity" (gethash "spec" object))))
+    (flet ((merge-term (term)
+             (let ((selector (and (hash-table-p term) (gethash "labelSelector" term))))
+               (when (hash-table-p selector)
+                 (loop for (field operator) in '(("matchLabelKeys" "In") ("mismatchLabelKeys" "NotIn"))
+                       do (loop for key across (gethash field term #())
+                                for value = (and labels (gethash key labels))
+                                when (stringp value)
+                                  do (setf (gethash "matchExpressions" selector)
+                                           (concatenate 'vector (gethash "matchExpressions" selector #())
+                                                        (vector (core-object "key" key "operator" operator
+                                                                             "values" (vector value)))))))))))
+      (when (hash-table-p affinity)
+        (dolist (kind '("podAffinity" "podAntiAffinity"))
+          (let ((rules (gethash kind affinity)))
+            (when (hash-table-p rules)
+              (loop for term across (gethash "requiredDuringSchedulingIgnoredDuringExecution" rules #())
+                    do (merge-term term))
+              (loop for weighted across (gethash "preferredDuringSchedulingIgnoredDuringExecution" rules #())
+                    do (when (hash-table-p weighted) (merge-term (gethash "podAffinityTerm" weighted))))))))))
+  pod)
 
 (defun affinity-term-selects-pod-p (store term owner target)
   "Return whether TERM of Pod OWNER selects Pod TARGET."
