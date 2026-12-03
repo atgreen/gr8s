@@ -1785,7 +1785,10 @@ PATIENCE seconds the 503 is signalled as it stands."
     (ensure-node-protocol-version (slot-value first 'gr8s.node.v1::protocol-version))
     (let* ((hello (node-envelope-payload first :hello))
            (node-name (slot-value hello 'gr8s.node.v1::node-name))
-           (authenticated (authenticate-node-peer (node-grpc-server-pki server) context node-name))
+           (revoked-through (gr8s.resources::node-certificate-revoked-through
+                             (node-grpc-server-store server) node-name))
+           (authenticated (authenticate-node-peer (node-grpc-server-pki server) context node-name
+                                                  :revoked-through revoked-through))
            (certificate-request (slot-value hello 'gr8s.node.v1::certificate-request))
            (renewed-node-certificate
              (if (and authenticated
@@ -1797,7 +1800,8 @@ PATIENCE seconds the 503 is signalled as it stands."
                             node-name))
                    (babel:string-to-octets
                     (renew-authenticated-node-csr
-                     (node-grpc-server-pki server) node-name authenticated certificate-request)
+                     (node-grpc-server-pki server) node-name authenticated certificate-request
+                     :revoked-through revoked-through)
                     :encoding :utf-8))
                  #()))
            (wireguard-public-key
@@ -2126,7 +2130,9 @@ socket are released rather than leaked. Safe to call more than once."
            (csr (slot-value request 'gr8s.node.v1::certificate-request))
            (certificate
              (enroll-node-csr pki node-name token
-                              (cluster-pki-ca-fingerprint pki) csr))
+                              (cluster-pki-ca-fingerprint pki) csr
+                              :revoked-through (gr8s.resources::node-certificate-revoked-through
+                                                store node-name)))
            ;; A forwarded registration can commit before its gRPC response is
            ;; lost to a leadership change.  A new name-bound token plus the
            ;; agent's persisted key must recover that committed record rather
@@ -2338,7 +2344,9 @@ its underlay address and loopback, so no node can be issued another's kubelet id
         (address (slot-value request 'gr8s.node.v1::underlay-address)))
     (unless pki
       (error "This control plane holds no cluster CA to issue kubelet credentials with"))
-    (authenticate-node-peer pki context node-name)
+    (authenticate-node-peer pki context node-name
+                            :revoked-through (gr8s.resources::node-certificate-revoked-through
+                                              store node-name))
     (when (plusp (length address))
       (update-node-underlay-address store node-name address))
     (let ((subject (format nil "system:node:~A" node-name))
@@ -2366,7 +2374,9 @@ its underlay address and loopback, so no node can be issued another's kubelet id
          (digest (slot-value request 'gr8s.node.v1::digest)))
     ;; This is deliberately before dispatch: no tracker state is observable or
     ;; mutable until the claimed node name matches the client certificate.
-    (authenticate-node-peer (node-grpc-server-pki server) context node-name)
+    (authenticate-node-peer (node-grpc-server-pki server) context node-name
+                            :revoked-through (gr8s.resources::node-certificate-revoked-through
+                                              (node-grpc-server-store server) node-name))
     (flet ((response (status &key token expires-at infohash)
              (make-instance 'gr8s.node.v1::image-tracker-response
                             :status status :lease-token (or token #())

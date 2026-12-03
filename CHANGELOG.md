@@ -161,6 +161,15 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- A node's certificates can now be revoked. Until now gr8s checked only that a node
+  certificate chained to the cluster CA and named the node, so nothing issued to a
+  node could be taken back. A revocation is recorded for a node name and a time,
+  replicated through Raft, and refuses every certificate issued for that node at or
+  before the time: for its agent session, renewal, kubelet credentials, image
+  tracker requests, and `system:node:` client certificates on the Kubernetes API.
+  A node that enrolls again with a new join token gets a certificate that works.
+  Nothing revokes a node yet; deleting a Node through the API will (work item C3
+  in [cloud node provisioning](docs/design-cloud-node-provisioning.md)).
 - The static CPU manager takes exclusive CPUs a whole physical core at a time, as
   upstream's does, and takes `--cpu-manager-policy-options full-pcpus-only`, which
   refuses a request that would split a core (`SMTAlignmentError`) (KEP-2625). It

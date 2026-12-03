@@ -132,3 +132,11 @@ Document the next older release not yet reviewed.
   (`mergeable_state` dirty): rebase a pull request as soon as one before it merges,
   or it waits with no CI at all.
 
+
+## Private core resources
+
+- A private record kept as a core resource (like `pkiauthorities` or
+  `nodecertificaterevocations`) must be registered in
+  `*internal-stored-resource-types*`. Without it, writes and Raft replication still
+  work, but the next restart fails with "Invalid stored resource kind". Test a
+  reopen of the store, not just the write.

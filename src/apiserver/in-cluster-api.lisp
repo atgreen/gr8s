@@ -287,15 +287,28 @@ pods \"web\" is forbidden: User \"u\" cannot get resource \"pods\" in API group 
                           (unless (or (null group) (equal group "")) (setf (gethash "group" details) group))
                           details)))))
 
+(defun revoked-node-certificate-identity-p (store identity chain)
+  "True when IDENTITY is a node's (system:node:NAME), proven by CHAIN's leaf, and
+   that certificate was issued at or before NAME's certificates were revoked."
+  (let* ((node-name (and identity (gr8s.resources::node-identity-name identity)))
+         (revoked-through (and node-name
+                               (gr8s.resources::node-certificate-revoked-through store node-name))))
+    (and revoked-through chain
+         (<= (gr8s.security::certificate-issued-at (first chain)) revoked-through))))
+
 (defun authorize-in-cluster-request (store request)
   "Authenticate a verified certificate or live bearer token, then enforce current RBAC."
   (let* ((header (hunchentoot:header-in :authorization request))
          (token (authorization-bearer-token header))
-         (authenticated (or (handler-case
-                                (cached-api-certificate-identity *api-connection-certificate-chain*
-                                  (in-cluster-client-ca (hunchentoot:request-acceptor request))
-                                  *api-connection-certificate-cache*)
-                              (kubernetes-error () nil))
+         (authenticated (or (let ((identity
+                                    (handler-case
+                                        (cached-api-certificate-identity *api-connection-certificate-chain*
+                                          (in-cluster-client-ca (hunchentoot:request-acceptor request))
+                                          *api-connection-certificate-cache*)
+                                      (kubernetes-error () nil))))
+                              (unless (revoked-node-certificate-identity-p
+                                       store identity *api-connection-certificate-chain*)
+                                identity))
                             (and token (authenticate-service-account-token store token))))
          (identity (and authenticated (impersonated-api-identity store authenticated request)))
          (path (request-route-path (hunchentoot:script-name request))) (method (hunchentoot:request-method request)))
