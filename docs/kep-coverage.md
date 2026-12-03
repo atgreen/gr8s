@@ -16,7 +16,8 @@ first. A KEP is filed under the release in which it reached GA. Going newest fir
 also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
-v1.37 on 2026-12-02 against v1.37.2, and v1.36 on 2026-12-03 against v1.36.7.
+v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
+v1.35 on 2026-12-03 against v1.35.11.
 
 ## Summary
 
@@ -24,6 +25,7 @@ v1.37 on 2026-12-02 against v1.37.2, and v1.36 on 2026-12-03 against v1.36.7.
 |---|---|---|---|---|---|---|
 | [v1.37](#v137) | 20 | 14 | 3 | 8 | 3 | 6 |
 | [v1.36](#v136) | 16 | 13 | 2 | 8 | 3 | 3 |
+| [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
 
 Older releases are not reviewed yet.
 
@@ -47,7 +49,11 @@ For an older release, clone that release's tag and pass `--release` (for example
 newer source no longer lists it. A gate is dated by the release it reached its
 stage in: upstream adds a second GA entry when it locks a gate to its default, and
 that later entry doesn't count. A KEP whose gates went GA in different releases is
-filed under the last one.
+filed under the last one. Some kubelet KEPs add a CPU or topology manager policy
+option under a shared gate; they count by the release in which upstream lists the
+option as stable.
+
+The "Not applicable" column also counts KEPs gr8s replaces on purpose.
 
 A KEP's milestones in `kep.yaml` say what its authors planned, not what shipped.
 So a KEP counts as GA in a release only when its feature gates went GA in that
@@ -64,6 +70,10 @@ Not every KEP marked "stable: v1.37" counts:
   - 5532 Restart All Containers
   - 5278 Nominated node name for an expected placement
 - Two never merged: 5325 and 5501 are listed below as not applicable.
+- Two gates went GA in v1.37 without a KEP that names them:
+  - `InPlacePodVerticalScalingInitContainers`, resizing running init
+    containers, an extension of 1287, covered under [v1.35](#v135);
+  - `PLEGOnDemandRelist`, an internal kubelet change with no API effect.
 
 Each entry gives:
 
@@ -191,3 +201,59 @@ Not counted here:
   `fsGroupPolicy` are immutable.
 - **Kubelet API:** the kubelet authorizes `/pods`, `/configz`, `/runningpods`,
   `/checkpoint`, `/statusz` and `/flagz` but doesn't serve them.
+
+## v1.35
+
+Not counted here:
+
+- 2902 (CPU manager `distribute-cpus-across-numa`): planned GA in v1.35, but the
+  option is still beta there.
+- 4216 (image pull per runtime class): planned GA in v1.35, but its gate is
+  still alpha.
+- `SystemdWatchdog` went GA in v1.35 without a KEP; see the smaller differences.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [3015](https://kep.k8s.io/3015) | `PreferSameZone` and `PreferSameNode` traffic distribution | **Code:** `src/controllers/services.lisp` accepts `PreferClose`, `PreferSameZone` and `PreferSameNode`; `src/controllers/endpointslice-controller.lisp` `endpointslice-pod-endpoint` writes `forZones`, plus `forNodes` for `PreferSameNode`; `service-topology-mode` and `categorize-service-endpoints` use hints only when every ready endpoint has one, as kube-proxy does, for the eBPF load balancer and node ports. **Tests:** `networking-test.lisp` `external-ips-source-ranges-and-traffic-distribution-are-validated`; `service-lb-test.lisp` `endpoints-follow-topology-hints-only-when-every-ready-one-has-them`. Nothing tests the hints the controller writes. |
+| [5067](https://kep.k8s.io/5067) | Pod generation | **Code:** `src/store/persistence.lisp` `update-pod-unlocked` bumps `metadata.generation` on a spec change, ignoring client values; graceful deletion bumps it (`src/kubelet/pod-deletion.lisp`). The kubelet sets `status.observedGeneration` once it has acted on that version (`src/kubelet/reconciler.lisp`) and copies it into conditions (`pod-conditions.lisp`). **Tests:** `pod-deletion-test.lisp` `pod-generation-is-server-owned-and-observation-follows-real-reconciliation`; `api-defaults-test.lisp`. |
+| [5504](https://kep.k8s.io/5504) | Comparable resource versions | Every resourceVersion is a decimal integer from a counter that only rises, across restarts (`src/store/journal.lisp` `next-pod-revision-unlocked` reserves ceilings durably), HA renumbering and snapshot restore (`store-snapshot-materialize.lisp`). The KEP promises order within one resource type, which holds. No test checks the KEP's criteria directly. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [1287](https://kep.k8s.io/1287) | In-place Pod resize, including running init containers (v1.37 gate) | **Code:** `src/kubelet/pod-resize.lisp`: `write-pod-resize-response` serves `pods/resize`; `validate-pod-resize` keeps the QoS class and refuses other resources; `pod-resize-verdict` decides Deferred or Infeasible, retrying deferred resizes by priority; `reconcile-container-updates` calls CRI `UpdateContainerResources` or restarts by `resizePolicy`. Status `resources`, `allocatedResources` and the `PodResizePending`/`PodResizeInProgress` conditions are set. **Tests:** `pod-runtime-gaps-test.lisp`, 7 tests (`running-containers-take-new-resources-in-place-and-report-what-was-applied` and others). | No check of memory usage before lowering a memory limit: upstream leaves the resize in progress if usage is above the new limit; gr8s applies it, which can OOM-kill the container. A failed update leaves no `PodResizeInProgress` condition with reason `Error`. `status.resources` reports what gr8s applied, not what the runtime reads back. Resizing a sidecar or refusing an ordinary init container is untested. |
+| [3619](https://kep.k8s.io/3619) | `supplementalGroupsPolicy` | **Code:** validated in `pod-runtime-model.lisp`; passed to CRI by `pod-volumes.lisp` `cri-supplemental-groups-policy`; the bundled containerd enforces `Strict`. **Tests:** `pod-security-context-test.lisp` `apparmor-profiles-and-supplemental-group-policy-reach-the-runtime`. | `status.containerStatuses[].user.linux` (the uid, gid and groups a process really has) is never filled, so users can't check them (security). Nodes don't publish `status.features.supplementalGroupsPolicy`. |
+| [3673](https://kep.k8s.io/3673) | Kubelet parallel image pull limit | **Code:** `src/kubelet/container-images.lisp` `start-image-pull` pulls in background threads, like `serializeImagePulls: false`. **Test:** `pod-runtime-gaps-test.lisp` `image-pulls-run-in-the-background-and-report-failures`. | No `maxParallelImagePulls` limit and no serial mode, so many Pods with distinct images start unbounded pulls. Upstream pulls one at a time by default. |
+| [4368](https://kep.k8s.io/4368) | Job `managedBy` | **Code:** `src/resources/batch-resources.lisp` validates the field and makes it immutable; `src/controllers/job-controller.lisp` `job-managed-here-p` skips Jobs managed elsewhere. **Test:** `job-indexed-test.lisp` `job-managed-elsewhere-gets-no-pods-or-status-from-this-controller`. | None of the Job status validation that came with the KEP: `jobs/status` writes are only checked for shape (`workload-http.lisp` `workload-update-status-request`). So a writer can set `completionTime` without `Complete`, remove terminal conditions, set both `Complete` and `Failed`, or write negative counts or malformed indexes, and CronJobs, TTL cleanup and kubectl act on it. `managedBy` refuses values with more than one `/`, which upstream accepts. The job-tracking finalizer is still removed from Pods of a deleted Job managed elsewhere. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [4210](https://kep.k8s.io/4210) | Maximum image GC age | gr8s has no image garbage collection at all: nothing calls CRI `RemoveImage`, and DiskPressure evicts Pods without freeing images. Not listed as a deliberate difference. |
+| [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | The static CPU manager (`src/kubelet/resource-manager.lisp`, [resource management](resource-management.md)) takes no policy options; reserved CPUs stay in the shared pool, upstream's behaviour without the option. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [3983](https://kep.k8s.io/3983) | Kubelet drop-in configuration directory | Replaced on purpose: gr8s has no KubeletConfiguration file; nodes take flags from `/etc/gr8s/*.env`, and systemd drop-ins layer them. Not written down as a difference yet. |
+| [4622](https://kep.k8s.io/4622) | Topology manager `max-allowable-numa-nodes` | Replaced on purpose: gr8s supports only `single-numa-node` at Pod scope and tries NUMA nodes one at a time (`plan-node-pod-resources`), so there is no 8-node limit to raise. |
+| [859](https://kep.k8s.io/859) | kubectl command headers | kubectl only. |
+| [5468](https://kep.k8s.io/5468) | Invariant testing | Upstream's test process. |
+| [5589](https://kep.k8s.io/5589) | Remove gogo protobuf | Upstream's dependencies; the wire format is unchanged. |
+
+### Smaller differences noticed
+
+- **Systemd watchdog:** gr8s sends `READY=1` and `EXTEND_TIMEOUT_USEC`
+  (`src/server/main.lisp` `notify-service-manager`) but never `WATCHDOG=1`, so a
+  unit given `WatchdogSec=` is killed. The shipped units set none.
+- **3015:** a node learns its zone only from endpoints already on it
+  (`service-node-zone`), not from its `topology.kubernetes.io/zone` label, so a
+  node with no endpoints ignores zone hints and spreads traffic cluster-wide.
+- **5504:** Pods and Nodes share one counter and everything else another, where
+  etcd has one; a Pod's resourceVersion can't be compared with a ConfigMap's,
+  which the KEP doesn't promise.
