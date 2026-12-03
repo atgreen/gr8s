@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, and v1.30 on 2026-12-03 against v1.30.14.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, and v1.29 on 2026-12-03 against v1.29.15.
 
 ## Summary
 
@@ -30,7 +30,8 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.33](#v133) | 15 | 13 | 6 | 4 | 3 | 2 |
 | [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
-| [v1.30](#v130) | 18 | 11 | 5 | 6 | 0 | 7 |
+| [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
+| [v1.29](#v129) | 10 | 10 | 4 | 4 | 2 | 0 |
 
 Older releases are not reviewed yet.
 
@@ -515,7 +516,7 @@ Not counted here:
 | [2799](https://kep.k8s.io/2799) | Fewer Secret-based service account tokens | No token Secrets are generated; Pods get projected tokens. | A `kubernetes.io/service-account-token` Secret created by hand is stored but never filled in (upstream still fills it). Existing legacy tokens are never tracked (`legacy-token-last-used`), invalidated or cleaned up. Nothing issues them today. |
 | [3488](https://kep.k8s.io/3488) | ValidatingAdmissionPolicy | `src/apiserver/admission-policies.lisp`: matching, bindings, params, variables, match conditions, `Deny` and `Warn`, `failurePolicy`, `status.typeChecking`, the authorizer. **Tests:** `typed-apis-test.lisp` `validating-admission-policy-denies-selected-writes`; `crd-validation-rules-test.lisp` `policies-report-type-checking-in-status`, `policy-expressions-share-a-runtime-budget`. | Parameters are looked up only among built-in types (`admission-policy-parameters`), so a custom resource `paramKind`, the usual case, finds nothing: the request is denied, or under `parameterNotFoundAction: Allow` or `failurePolicy: Ignore` the policy silently doesn't apply (security). `Audit` does nothing, and audit annotations go to stderr, not the audit log. Expressions aren't compiled when the policy is written. No parameter tests. |
 | [3756](https://kep.k8s.io/3756) | Volume reconstruction after a kubelet restart | Replaced by durable records: the agent keeps its Pods and per-volume records (CSI `vol_data.json`) and cleans up from them after a restart (`cleanup-pod-volumes`). **Tests:** `csi-test.lisp` `the-last-pod-using-a-volume-unstages-it`; `agent-runtime-test.lisp`. | Mounts the records don't know (a lost store) are never found. No `node.status.volumesInUse` or `volumesAttached`, so `reconcile-volume-attachments` detaches as soon as a Pod ends, possibly while a force-deleted Pod's volume is still mounted (data safety). |
-| [3838](https://kep.k8s.io/3838) | Mutable scheduling directives of gated Pods | Changing `nodeSelector`, `affinity` and `tolerations` works. | It works on any Pod, gated or not, and without upstream's limits (nodeSelector additions only, node affinity only narrowed, tolerations only added). More widely, `validate-pod-policy-update` doesn't make the Pod spec immutable: container commands, images' neighbours such as volumes and `securityContext` can be changed after creation, where upstream forbids it (security: Pod Security admission still checks updates, but placement pinned by a webhook can be loosened). |
+| [3838](https://kep.k8s.io/3838) | Mutable scheduling directives of gated Pods | Changing `nodeSelector`, `affinity` and `tolerations` works. | It works on any Pod, gated or not, and without upstream's limits (nodeSelector additions only, node affinity only narrowed, tolerations only added). More widely, `validate-pod-policy-update` doesn't make the Pod spec immutable: container commands, volumes and `securityContext` can be changed after creation, where upstream forbids it (security: Pod Security admission still checks updates, but placement pinned by a webhook can be loosened). |
 
 ### Not applicable
 
@@ -541,3 +542,46 @@ Not counted here:
 - **3352:** `freshness` is always `Current`; an unavailable aggregated API is
   left out rather than listed `Stale`. No ETag.
 - **Node addresses:** no `Hostname` entry in `status.addresses`.
+
+## v1.29
+
+Not counted here: 3294 (provisioning from snapshots in other namespaces) was
+planned GA in v1.29; its gate lives in the external snapshotter and was still alpha.
+365's and 3299's `kep.yaml` miss gates that went GA here (`RemainingItemCount`,
+`KMSv2KDF`).
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [727](https://kep.k8s.io/727) | Kubelet resource metrics endpoint | `src/kubelet/kubelet-stats.lisp` `kubelet-resource-metrics-text`, served at `/metrics/resource` and authorized as `nodes/metrics`. **Tests:** `kubelet-stats-test.lisp` `resource-metrics-match-the-kubelet-text`; `kubelet-server-test.lisp` `kubelet-scrape-failure-reports-the-error-metric`. |
+| [2876](https://kep.k8s.io/2876) | CRD validation rules (CEL) | `src/resources/crd-validation-rules.lisp`: all rule fields, estimated cost limits per rule and per CRD, runtime budget, transition rules, ratcheting. **Tests:** `crd-validation-rules-test.lisp` `rules-are-compiled-when-a-definition-is-admitted`, `rules-run-with-their-costs-on-writes`, `transition-rules-compare-with-the-old-object`. |
+| [2879](https://kep.k8s.io/2879) | Job `status.ready` | `src/controllers/job-controller.lisp` counts ready active Pods. No test. |
+| [3668](https://kep.k8s.io/3668) | Reserved NodePort ranges | `src/controllers/services.lisp` `service-range-static-band`; `assign-service-node-ports` allocates above the static band first. **Test:** `upstream-parity-test.lisp` `service-addresses-and-node-ports-come-from-above-the-static-band` (the band only). |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [365](https://kep.k8s.io/365) | Paginated lists | Built-in and custom resources page through `template-list-page` with signed tokens, snapshots at the token's revision, `remainingItemCount`, and 410 with a fresh token when expired. **Tests:** `core-resource-http-test.lisp` `core-resource-http-selectors-pagination-and-expiration`; `durable-resource-watches-test.lisp` `durable-resource-history-expires-with-a-replacement-token`; `crd-api-test.lisp` `custom-lists-and-continue-tokens-cannot-replay-a-previous-definition`. | Nodes and APIServices ignore `limit` and `continue` and return everything (the Node list also omits `resourceVersion`). Pod pages after the first show current Pods, not a snapshot, and have no `remainingItemCount`. |
+| [1040](https://kep.k8s.io/1040) | API Priority and Fairness | `src/apiserver/flowcontrol.lisp`: classification, seats per level, queueing, 429s, mandatory objects. **Tests:** `crd-validation-rules-test.lisp` `requests-classify-by-flow-schema-and-report-it`, `priority-levels-share-seats-and-queue-or-refuse-the-rest`. | Queues are first come, first served: no shuffle sharding, so one flow can fill a level. No borrowing, no request width, no suggested objects; see [v1.30](#v130). |
+| [2485](https://kep.k8s.io/2485) | ReadWriteOncePod | Validated (`storage-api.lisp` `validate-storage-access-modes`); the scheduler refuses a node while another Pod uses the claim (`storage-controller.lisp` `pod-node-storage-failure`). | That check counts Pods not yet scheduled, so two pending Pods sharing a claim block each other forever; upstream counts only assigned Pods. No preemption of a lower-priority Pod holding the claim. CSI gets `SINGLE_NODE_WRITER`, never `SINGLE_NODE_SINGLE_WRITER`. No tests. |
+| [3299](https://kep.k8s.io/3299) | KMS v2 | `src/protocol/kms-v2.lisp` speaks upstream's plugin protocol; `src/resources/secret-encryption.lisp` wraps a data key with the plugin and follows key ID rotation; the `kms-providers` health check. Configured by flags instead of an EncryptionConfiguration file, on purpose ([Secrets](configmap-secret-api.md)). **Tests:** `kms-v2-test.lisp` (7 tests). | One data key encrypts every Secret until the KMS key rotates: no per-write key derivation (`KMSv2KDF`), so random-nonce reuse limits aren't bounded. Only Secrets are encrypted. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [3107](https://kep.k8s.io/3107) | NodeExpandSecret | gr8s never calls `NodeExpandVolume` ([storage](persistent-storage.md)), so `nodeExpandSecretRef` is ignored and a resized claim's filesystem never grows. |
+| [3466](https://kep.k8s.io/3466) | Component health SLIs | No `/metrics/slis` on the API server or the kubelet. |
+
+### Smaller differences noticed
+
+- **Gaps documentation:** [the gaps inventory](k3s-gap-inventory.md) and
+  [certificate management](certificate-management.md) still say external KMS is
+  outside support; it is supported.
+- **3668:** `healthCheckNodePort` is allocated from the bottom of the range, inside
+  the static band.
+- **365:** lists always include an empty `continue`; upstream omits it.
+- **727:** on a collection error, every other series is dropped; upstream reports
+  what it has.
