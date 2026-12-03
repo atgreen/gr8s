@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, and v1.29 on 2026-12-03 against v1.29.15.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, and v1.28 on 2026-12-03 against v1.28.15.
 
 ## Summary
 
@@ -32,6 +32,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
 | [v1.29](#v129) | 10 | 10 | 4 | 4 | 2 | 0 |
+| [v1.28](#v128) | 15 | 9 | 7 | 1 | 1 | 6 |
 
 Older releases are not reviewed yet.
 
@@ -585,3 +586,52 @@ planned GA in v1.29; its gate lives in the external snapshotter and was still al
 - **365:** lists always include an empty `continue`; upstream omits it.
 - **727:** on a collection error, every other series is dropped; upstream reports
   what it has.
+
+## v1.28
+
+Not counted here: 2799's first gates went GA in v1.28, its last in v1.30, where it is
+listed. 3327 (CPU manager `align-by-socket`) was planned GA in v1.28 but is still
+alpha.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [606](https://kep.k8s.io/606) | PodResources API: device assignments | `src/kubelet/pod-resources.lisp` `podresources-devices`: resource name, device IDs and NUMA topology per container, on the standard socket (mode 0600). **Tests:** `resource-manager-test.lisp` `podresources-reflects-real-reservations-and-allocatable-includes-assigned`. |
+| [1884](https://kep.k8s.io/1884) | PodResources API: CPU and memory assignments | `podresources-pod` reports exclusive `cpu_ids`; `podresources-memory` reports memory and hugepage blocks with NUMA topology, under `single-numa-node` (gr8s's form of the memory manager, see 1769 under [v1.32](#v132)). **Test:** `numa-devices-cpus-memory-and-hugepages-share-one-affinity`. |
+| [2403](https://kep.k8s.io/2403) | PodResources API: allocatable resources | `podresources-allocatable`: healthy devices, CPUs less reserved ones under the static policy, memory and hugepages per NUMA node. **Test:** `podresources-unix-endpoint-uses-standard-status-and-stops-with-open-client`. |
+| [1669](https://kep.k8s.io/1669) | Proxy terminating endpoints | `src/controllers/endpointslice-controller.lisp` `endpointslice-pod-endpoint` writes `serving` and `terminating`; `categorize-service-endpoints` falls back to serving terminating endpoints as kube-proxy does. **Tests:** `service-lb-test.lisp` `endpoints-fall-back-to-serving-terminating-ones`, `endpoints-categorize-by-traffic-policy`. |
+| [2238](https://kep.k8s.io/2238) | Probe-level `terminationGracePeriodSeconds` | `src/kubelet/container-probe-spec.lisp` `validate-container-probe`; `container-probe-manager.lisp` `checkpoint-container-probes` uses it for the kill, persisting the deadline. **Tests:** `container-probe-manager-test.lisp` `failed-probe-stop-reuses-absolute-deadline-after-runtime-reconstruction`. |
+| [2595](https://kep.k8s.io/2595) | Expanded DNS configuration | `src/kubelet/pod-dns-config.lisp` `validate-pod-dns-spec` (32 searches, 2048 characters); `pod-dns-fit-limits` trims the merged list. **Test:** `pod-dns-config-test.lisp` `pod-dns-config-validates-literal-addresses-searches-and-required-none-servers`. |
+| [3333](https://kep.k8s.io/3333) | Retroactive default StorageClass | `src/resources/storage-controller.lisp` `reconcile-storage-bindings` gives unbound claims with no class the current default; `""` opts out. **Test:** `storage-api-test.lisp` `retroactive-default-class-respects-explicit-opt-out`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [3325](https://kep.k8s.io/3325) | SelfSubjectReview | `src/resources/auth-reviews.lisp` answers `selfsubjectreviews` with the caller's user info; every authenticated user may ask. | `extra` is returned only for service accounts, not for certificate users (`credential-id`) or impersonated ones (`user-info-object`). No behaviour test. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [2268](https://kep.k8s.io/2268) | Non-graceful node shutdown | The `node.kubernetes.io/out-of-service` taint is treated as any NoExecute taint: Pods are deleted gracefully and stay `Terminating` on a dead node until someone force-deletes them or deletes the Node. Nothing force-deletes them or detaches their volumes. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [1440](https://kep.k8s.io/1440) | kubectl events | kubectl only. |
+| [3178](https://kep.k8s.io/3178) | iptables chain ownership | gr8s has no kube-proxy or iptables. |
+| [3453](https://kep.k8s.io/3453) | Minimal iptables-restore | gr8s has no kube-proxy or iptables. |
+| [3498](https://kep.k8s.io/3498) | Metrics stability levels | Upstream's metrics framework. |
+| [3685](https://kep.k8s.io/3685) | EndpointSlice reconciler in staging | Upstream's code layout. |
+| [3935](https://kep.k8s.io/3935) | Oldest node, newest control plane | Replaced on purpose: agents speak gr8s's node protocol, which must match exactly (`ensure-node-protocol-version`), and `gr8s upgrade apply` upgrades servers, then agents. No written skew policy yet. |
+
+### Smaller differences noticed
+
+- **Volume detach:** after a Pod on an unreachable node is force-deleted,
+  `reconcile-volume-attachments` detaches its volumes at once, with no wait for
+  unmount (upstream waits up to 6 minutes) and no fencing.
+- **1669:** `serving` also requires the Node to be Ready.
+- **606:** no request rate limit on the PodResources socket.
