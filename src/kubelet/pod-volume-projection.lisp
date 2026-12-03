@@ -221,6 +221,27 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
             (let ((name (pod-name pod)) (limit 200)) (if (> (length name) limit) (subseq name 0 limit) name))
             (subseq digest 0 16))))
 
+(defun make-pod-certificate-key-material (store pod source name generation)
+  "Generate a fresh ECDSA P-256 keypair for POD's podCertificate SOURCE and the
+   PodCertificateRequest claim NAME asks the control plane for."
+  (multiple-value-bind (private-key public-key) (ironclad:generate-key-pair :secp256r1)
+    (let* ((spec (gethash "spec" (pod-to-object pod)))
+           (sa-name (or (gethash "serviceAccountName" spec) "default"))
+           (sa (ignore-errors (get-core-resource store "serviceaccounts" (pod-namespace pod) sa-name))))
+      (list :pod (pod-uid pod) :name name :namespace (pod-namespace pod) :generation generation
+            :private-key-pem (ec-private-key-pkcs8-pem private-key)
+            :claim (list :name name :namespace (pod-namespace pod)
+                         :signer-name (gethash "signerName" source)
+                         :pkix-public-key ""
+                         :stub-pkcs10-request (ag-grpc:base64-encode
+                                               (pod-certificate-stub-pkcs10-request private-key public-key))
+                         :pod-name (pod-name pod) :pod-uid (pod-uid pod)
+                         :service-account-name sa-name
+                         :service-account-uid (and sa (gethash "uid" (gethash "metadata" sa)))
+                         :max-expiration-seconds
+                         (gethash "maxExpirationSeconds" source
+                                  +pod-certificate-default-max-expiration-seconds+))))))
+
 (defun ensure-pod-certificate-key-material (store pod source)
   "Return the node-generated key material for POD's podCertificate SOURCE,
    generating an ECDSA P-256 keypair on first use and caching it so the private
@@ -230,27 +251,43 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
          (cache-key (list (pod-uid pod) name))
          (cache (pod-store-pod-certificates store)))
     (or (bt:with-lock-held ((pod-store-credential-lock store)) (gethash cache-key cache))
-        (multiple-value-bind (private-key public-key) (ironclad:generate-key-pair :secp256r1)
-          (let* ((spec (gethash "spec" (pod-to-object pod)))
-                 (sa-name (or (gethash "serviceAccountName" spec) "default"))
-                 (sa (ignore-errors (get-core-resource store "serviceaccounts" (pod-namespace pod) sa-name)))
-                 (material
-                   (list :pod (pod-uid pod) :name name :namespace (pod-namespace pod)
-                         :private-key-pem (ec-private-key-pkcs8-pem private-key)
-                         :claim (list :name name :namespace (pod-namespace pod)
-                                      :signer-name (gethash "signerName" source)
-                                      :pkix-public-key ""
-                                      :stub-pkcs10-request (ag-grpc:base64-encode
-                                                            (pod-certificate-stub-pkcs10-request private-key public-key))
-                                      :pod-name (pod-name pod) :pod-uid (pod-uid pod)
-                                      :service-account-name sa-name
-                                      :service-account-uid (and sa (gethash "uid" (gethash "metadata" sa)))
-                                      :max-expiration-seconds
-                                      (gethash "maxExpirationSeconds" source
-                                               +pod-certificate-default-max-expiration-seconds+)))))
+        (progn
+          (let ((material (make-pod-certificate-key-material store pod source name 0)))
             (bt:with-lock-held ((pod-store-credential-lock store))
               ;; Another thread may have generated one first; keep whichever is stored.
               (or (gethash cache-key cache) (setf (gethash cache-key cache) material))))))))
+
+(defun pod-certificate-issued (store material)
+  "Return (values chain request) for MATERIAL's PodCertificateRequest once a signer has issued it."
+  (let* ((pcr (ignore-errors (get-core-resource store "podcertificaterequests" (getf material :namespace)
+                                                (getf material :name))))
+         (chain (and pcr (gethash "certificateChain" (gethash "status" pcr (core-object))))))
+    (values (and (stringp chain) (plusp (length chain)) chain) pcr)))
+
+(defun rotate-pod-certificate-key-material (store pod source material pcr)
+  "Once MATERIAL's certificate has passed its beginRefreshAt, request the next one under a fresh
+   key, as upstream's kubelet does, and switch to it when it is issued (KEP-4317). Returns the
+   material to serve: MATERIAL until the next certificate exists, then the next."
+  (let ((begin (gethash "beginRefreshAt" (gethash "status" pcr (core-object)))))
+    (if (not (and (stringp begin) (string>= (current-timestamp) begin)))
+        material
+        (let* ((cache (pod-store-pod-certificates store))
+               (cache-key (list (pod-uid pod) (pod-certificate-request-name pod source)))
+               (next (or (getf material :next)
+                         (let* ((generation (1+ (getf material :generation 0)))
+                                (fresh (make-pod-certificate-key-material
+                                        store pod source
+                                        (format nil "~A-~D" (pod-certificate-request-name pod source) generation)
+                                        generation)))
+                           (bt:with-lock-held ((pod-store-credential-lock store))
+                             (let ((current (gethash cache-key cache)))
+                               (or (getf current :next)
+                                   (progn (setf (gethash cache-key cache) (append (list :next fresh) current))
+                                          fresh))))))))
+          (if (pod-certificate-issued store next)
+              (bt:with-lock-held ((pod-store-credential-lock store))
+                (setf (gethash cache-key cache) next))
+              material)))))
 
 (defun pod-certificate-request-failure (pcr)
   "A human-readable message if PCR carries a True Denied or Failed condition, else NIL."
@@ -273,7 +310,9 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
              :message (format nil "podCertificate keyType ~A is not supported (only ~A)"
                               key-type +pod-certificate-key-type+))))
   (let* ((store (containerd-runtime-resource-store runtime))
-         (material (ensure-pod-certificate-key-material store pod source))
+         (material (let ((current (ensure-pod-certificate-key-material store pod source)))
+                     (multiple-value-bind (chain pcr) (pod-certificate-issued store current)
+                       (if chain (rotate-pod-certificate-key-material store pod source current pcr) current))))
          (name (getf material :name))
          (pcr (ignore-errors (get-core-resource store "podcertificaterequests" (pod-namespace pod) name)))
          (failure (and pcr (pod-certificate-request-failure pcr)))
@@ -299,7 +338,9 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
    idempotent, so every cached material is reported until its pod is pruned."
   (bt:with-lock-held ((pod-store-credential-lock store))
     (loop for material being the hash-values of (pod-store-pod-certificates store)
-          collect (getf material :claim))))
+          collect (getf material :claim)
+          ;; A rotation in progress asks for its next certificate too.
+          when (getf material :next) collect (getf (getf material :next) :claim))))
 
 (defun cluster-trust-bundle-matches-p (bundle signer selector)
   "True when BUNDLE has SIGNER and satisfies the label SELECTOR. As in the kubelet,
