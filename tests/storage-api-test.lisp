@@ -143,6 +143,32 @@
       ;; Claim checks still come first, with their own reasons.
       (is (search "not found" (failure (storage-test-pod "missing" "absent")))))))
 
+;; KEP-1495: dataSource and dataSourceRef are kept in step and validated, as upstream.
+(test claim-data-sources-are-kept-in-step-and-validated
+  (with-temporary-store (store path)
+    (values path)
+    (labels ((claim (name &rest fields)
+               (let ((object (storage-test-claim name)))
+                 (loop for (key value) on fields by #'cddr do (setf (gethash key (gethash "spec" object)) value))
+                 object))
+             (create (object) (gr8s.resources::create-core-resource store "persistentvolumeclaims" object "default"))
+             (refused-p (object) (handler-case (progn (create object) nil) (error () t)))
+             (ref (kind name &optional group)
+               (let ((object (gr8s.resources::core-object "kind" kind "name" name)))
+                 (when group (setf (gethash "apiGroup" object) group))
+                 object)))
+      (let ((spec (gethash "spec" (create (claim "from-source" "dataSource" (ref "PersistentVolumeClaim" "origin"))))))
+        (is (equal "origin" (gethash "name" (gethash "dataSourceRef" spec)))))
+      (let ((spec (gethash "spec" (create (claim "from-ref" "dataSourceRef" (ref "VolumeSnapshot" "snap" "snapshot.storage.k8s.io"))))))
+        (is (equal "snap" (gethash "name" (gethash "dataSource" spec))))
+        (is (equal "snapshot.storage.k8s.io" (gethash "apiGroup" (gethash "dataSource" spec)))))
+      (is-true (refused-p (claim "core-kind" "dataSource" (ref "ConfigMap" "x"))))
+      (is-true (refused-p (claim "nameless" "dataSourceRef" (gr8s.resources::core-object "kind" "PersistentVolumeClaim"))))
+      (is-true (refused-p (claim "mismatch" "dataSource" (ref "PersistentVolumeClaim" "a")
+                                 "dataSourceRef" (ref "PersistentVolumeClaim" "b"))))
+      (is-true (refused-p (claim "elsewhere" "dataSourceRef" (let ((r (ref "PersistentVolumeClaim" "a")))
+                                                               (setf (gethash "namespace" r) "other") r)))))))
+
 (test storage-protection-preserves-in-use-claims-and-retained-data
   (with-temporary-store (store path)
     (let ((backing (merge-pathnames "provided/" path)))

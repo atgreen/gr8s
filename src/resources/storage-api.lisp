@@ -267,6 +267,7 @@
                (unless (or existing (nth-value 1 (gethash "storageClassName" spec)))
                  (let ((class (storage-default-class-unlocked store)))
                    (when class (setf (gethash "storageClassName" spec) (gethash "name" (gethash "metadata" class))))))
+               (normalize-claim-data-sources spec :creating (not existing))
                (storage-ensure-protection-finalizer metadata "kubernetes.io/pvc-protection")))
          (unless *storage-status-write*
            (setf (gethash "status" object) (if existing (copy-core-object (gethash "status" existing)) (core-object "phase" "Pending"))))
@@ -288,6 +289,44 @@ and on a write that changes the phase unless the client gave a new time with it.
                     (not (equal (gethash "phase" status) (gethash "phase" old)))
                     (or (member given '(nil null)) (equal given previous)))
                (setf (gethash "lastPhaseTransitionTime" status) (current-timestamp))))))))
+
+(defun normalize-claim-data-sources (spec &key creating)
+  "Keep a claim's dataSource and dataSourceRef in step and valid, as upstream's PVC strategy and
+validation do (KEP-1495): one names the other when only one is set (a cross-namespace
+dataSourceRef stays alone; only when CREATING, so a claim stored without one keeps its fields
+immutable), each needs a kind and a name, one in the core group must be a
+PersistentVolumeClaim, and when both are set they must name the same object."
+  (flet ((reference (field)
+           (let ((value (gethash field spec)))
+             (cond ((member value '(nil null)) (remhash field spec) nil)
+                   ((hash-table-p value) value)
+                   (t (core-resource-error 422 "Invalid" "spec.~A must be an object" field)))))
+         (group (reference) (let ((group (gethash "apiGroup" reference))) (if (stringp group) group ""))))
+    (let ((source (reference "dataSource")) (ref (reference "dataSourceRef")))
+      (dolist (entry (list (cons "dataSource" source) (cons "dataSourceRef" ref)))
+        (destructuring-bind (field . value) entry
+          (when value
+            (dolist (key '("kind" "name"))
+              (unless (and (stringp (gethash key value)) (plusp (length (gethash key value))))
+                (core-resource-error 422 "Invalid" "spec.~A.~A: Required value" field key)))
+            (when (and (equal "" (group value)) (not (equal "PersistentVolumeClaim" (gethash "kind" value))))
+              (core-resource-error 422 "Invalid" "spec.~A.kind: Unsupported value: ~S: supported values: \"PersistentVolumeClaim\""
+                                   field (gethash "kind" value))))))
+      (let ((namespace (and ref (gethash "namespace" ref))))
+        (when (and (stringp namespace) (plusp (length namespace)))
+          ;; Cross-namespace data sources need upstream's alpha CrossNamespaceVolumeDataSource.
+          (core-resource-error 422 "Invalid" "spec.dataSourceRef.namespace: Forbidden: cross-namespace data sources are not supported"))
+        (cond ((and source ref)
+               (unless (and (equal (group source) (group ref))
+                            (equal (gethash "kind" source) (gethash "kind" ref))
+                            (equal (gethash "name" source) (gethash "name" ref)))
+                 (core-resource-error 422 "Invalid" "spec.dataSource: Invalid value: must match dataSourceRef")))
+              ((and source creating)
+               (setf (gethash "dataSourceRef" spec) (copy-core-object source)))
+              ((and ref creating)
+               (let ((copy (copy-core-object ref)))
+                 (remhash "namespace" copy)
+                 (setf (gethash "dataSource" spec) copy))))))))
 
 (defun storage-claim-expandable-p (store claim)
   "Return whether CLAIM's StorageClass allows it to grow."

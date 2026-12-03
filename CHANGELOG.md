@@ -166,6 +166,10 @@ meaning to.
   `allowedUnsafeSysctls` (KEP-34): names or prefixes ending in `*`, which must be
   namespaced. A `hostIPC` Pod is refused IPC sysctls, as a `hostNetwork` one is refused
   `net.` ones. Unsafe sysctls could never be enabled.
+- A claim's `dataSource` and `dataSourceRef` are kept in step and validated, as upstream
+  (KEP-1495): at creation one is copied to the other when alone, each needs a kind and a
+  name, a core-group one must be a PersistentVolumeClaim, both set must agree, and a
+  cross-namespace `dataSourceRef` is refused. They were stored unchecked.
 - SelfSubjectReview (and TokenReview) report `extra` for every identity, as upstream
   (KEP-3325): a certificate user's `authentication.kubernetes.io/credential-id` and an
   impersonated user's `Impersonate-Extra-*` values. Only service accounts' were shown.
