@@ -166,6 +166,8 @@ meaning to.
   the replicated store within about a second, and enrollment spends a token there,
   once across the cluster: when two members spend the same token at once, one is
   refused. A token made on a member that is down can't be used until it's back.
+  A day after a token stops working (used, revoked or expired), its records are
+  deleted.
 - Join tokens expire. `gr8s join-token` makes a token that works for a day, as
   kubeadm's bootstrap tokens do, and prints its `expiresAt`; `--ttl` sets another
   lifetime (`90m`, `2h`, `3d`), and `--ttl 0` makes one that never expires, as every

@@ -89,7 +89,8 @@
               (gr8s.security::pki-fail "invalid-token" "Unknown join token"))
             (gr8s.security::check-token-record record secret node-name :expected-role :node)
             (let ((spent (copy-join-token-record record)))
-              (setf (gethash "state" spent) "used")
+              (setf (gethash "state" spent) "used"
+                    (gethash "changedAt" spent) (get-universal-time))
               (write-replicated-join-token store identifier spent))))
       (kubernetes-error (condition)
         (if (eql 409 (kubernetes-error-status-code condition))
@@ -107,7 +108,8 @@
         (gr8s.security::pki-fail "invalid-token" "Unknown join token"))
       (when (equal "unused" (gethash "state" record))
         (let ((revoked (copy-join-token-record record)))
-          (setf (gethash "state" revoked) "revoked")
+          (setf (gethash "state" revoked) "revoked"
+                (gethash "changedAt" revoked) (get-universal-time))
           (write-replicated-join-token store identifier revoked))
         t))))
 
@@ -123,3 +125,29 @@
   (spend-replicated-join-token store token node-name)
   (gr8s.security::wait-past-revocation revoked-through)
   (gr8s.security::sign-node-csr pki node-name csr))
+
+(defun prune-replicated-join-tokens (store &key (now (get-universal-time)))
+  "Delete the replicated token records that are stale
+   (GR8S.SECURITY::JOIN-TOKEN-RECORD-STALE-P), in one write. Returns how many. Any
+   member may prune: when two do at once, one write conflicts and changes nothing,
+   and is ignored."
+  (let ((stale (loop for key being the hash-keys of (pod-store-resources store)
+                       using (hash-value object)
+                     when (and (equal "NodeJoinToken" (gethash "kind" object))
+                               (gr8s.security::join-token-record-stale-p
+                                (gethash "spec" object) now))
+                       collect key)))
+    (when stale
+      (handler-case
+          (with-core-write (store)
+            (let ((resources (copy-core-resource-index store))
+                  (removed 0))
+              (dolist (key stale)
+                (when (remhash key resources) (incf removed)))
+              (when (plusp removed)
+                (commit-core-resources store resources (1+ (pod-store-resource-revision store))))
+              removed))
+        (kubernetes-error (condition)
+          (if (eql 409 (kubernetes-error-status-code condition))
+              0
+              (error condition)))))))

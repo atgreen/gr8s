@@ -350,9 +350,10 @@ TEXT is a string, or a function that writes the text to the stream it is given."
       (com.inuoe.jzon:stringify record :stream stream))))
 
 (defun write-token-record-state (path record state)
-  "Durably move the token RECORD stored at PATH to STATE (\"used\" or \"revoked\"),
-   keeping every other field."
-  (setf (gethash "state" record) state)
+  "Durably move the token RECORD stored at PATH to STATE (\"used\", \"revoked\" or
+   \"published\"), noting when as changedAt and keeping every other field."
+  (setf (gethash "state" record) state
+        (gethash "changedAt" record) (get-universal-time))
   (write-private-text-atomically
    path (with-output-to-string (stream) (com.inuoe.jzon:stringify record :stream stream))))
 
@@ -447,6 +448,30 @@ TEXT is a string, or a function that writes the text to the stream it is given."
       (multiple-value-bind (salt digest)
           (check-token-record record secret node-name :expected-role expected-role)
         (values record path salt digest)))))
+
+(defparameter +join-token-retention-seconds+ (* 24 60 60)
+  "How long a token record is kept after it stopped working, to answer \"already
+   used\" or \"expired\" rather than \"unknown\" for a while.")
+
+(defun join-token-record-stale-p (record now &optional (retention +join-token-retention-seconds+))
+  "True when RECORD stopped working more than RETENTION seconds before NOW: it
+   expired then, or was used, revoked or published then. A record from before
+   changedAt was kept, used and with no expiry, is stale at once."
+  (let ((state (gethash "state" record))
+        (expires-at (gethash "expiresAt" record))
+        (changed-at (gethash "changedAt" record)))
+    (or (and (integerp expires-at) (> now (+ expires-at retention)))
+        (and (not (equal state "unused"))
+             (or (not (integerp changed-at)) (> now (+ changed-at retention)))))))
+
+(defun prune-local-join-tokens (pki &key (now (get-universal-time)))
+  "Delete the token files in PKI's directory that are stale (JOIN-TOKEN-RECORD-STALE-P).
+   Returns how many were deleted. A file that can't be read is left alone."
+  (bt:with-lock-held ((cluster-pki-lock pki))
+    (loop for path in (directory (merge-pathnames "*.json" (cluster-pki-token-directory pki)))
+          for record = (handler-case (com.inuoe.jzon:parse path) (error () nil))
+          when (and (hash-table-p record) (join-token-record-stale-p record now))
+            count (progn (delete-file path) t))))
 
 (defun local-unused-join-tokens (pki &key (role "node"))
   "The unused, unexpired tokens of ROLE in PKI's token directory, as a list of
