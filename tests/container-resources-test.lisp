@@ -63,15 +63,27 @@
 
 (test pod-pids-limit-becomes-each-containers-pids-max
   ;; Upstream's podPidsLimit is off by default; when set, a container can't fork past it.
-  (let ((cri (resource-test-cri "{}")))
-    (is (null (gr8s.cri.v1::unified cri))))
-  (let* ((gr8s.kubelet::*pod-pids-limit* 1024)
-         (cri (resource-test-cri "{}")))
-    (is (equal '(("pids.max" . "1024")) (gr8s.cri.v1::unified cri))))
+  (let ((gr8s.kubelet::*node-swap-enabled-fn* (constantly nil)))
+    (let ((cri (resource-test-cri "{}")))
+      (is (null (gr8s.cri.v1::unified cri))))
+    (let* ((gr8s.kubelet::*pod-pids-limit* 1024)
+           (cri (resource-test-cri "{}")))
+      (is (equal '(("pids.max" . "1024")) (gr8s.cri.v1::unified cri)))))
   (is (= 4096 (gr8s.server::parse-pod-pids-limit "4096")))
   (is (null (gr8s.server::parse-pod-pids-limit "-1")))
   (signals error (gr8s.server::parse-pod-pids-limit "0"))
   (signals error (gr8s.server::parse-pod-pids-limit "many")))
+
+(test containers-use-no-swap-on-a-node-with-swap
+  ;; Upstream's default swapBehavior is NoSwap: on a node with swap, containers get none.
+  (let ((gr8s.kubelet::*node-swap-enabled-fn* (constantly t)))
+    (is (equal "0" (cdr (assoc "memory.swap.max" (gr8s.cri.v1::unified (resource-test-cri "{}")) :test #'equal)))))
+  (let ((gr8s.kubelet::*node-swap-enabled-fn* (constantly nil)))
+    (is (null (assoc "memory.swap.max" (gr8s.cri.v1::unified (resource-test-cri "{}")) :test #'equal))))
+  (uiop:with-temporary-file (:pathname meminfo :stream out :direction :output)
+    (format out "MemTotal:       16384 kB~%SwapTotal:       2048 kB~%")
+    (finish-output out)
+    (is (= (* 2048 1024) (gr8s.kubelet::node-swap-bytes meminfo)))))
 
 (test limits-become-the-kubelets-cgroup-values
   (let ((cri (resource-test-cri "{\"limits\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"},\"requests\":{\"cpu\":\"100m\"}}")))

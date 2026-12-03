@@ -191,6 +191,9 @@ meaning to.
   were looked up before, so such a binding denied every request, or, under
   `parameterNotFoundAction: Allow` or `failurePolicy: Ignore`, silently enforced
   nothing.
+- On a node with swap, containers get none (`memory.swap.max` 0), upstream's default
+  `swapBehavior: NoSwap` (KEP-2400). gr8s set no swap limit, so a container without
+  a memory limit could swap without bound, weakening memory isolation.
 - Nodes take `--pod-pids-limit N`, upstream's `podPidsLimit`, which caps the
   processes a container may run (cgroup `pids.max`, set through CRI). Nothing could
   limit them before, so one workload could exhaust a node's process IDs (KEP-757).
