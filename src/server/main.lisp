@@ -481,6 +481,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (setf (getf options :reserved-cpus) value))
                ((string= option "--pod-pids-limit")
                 (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
+               ((string= option "--seccomp-default")
+                (unless (member value '("true" "false") :test #'string=)
+                  (error "--seccomp-default must be true or false"))
+                (setf (getf options :seccomp-default) (string= value "true")))
                ((string= option "--topology-manager-policy")
                 (unless (member value '("none" "single-numa-node") :test #'equal) (error "Topology policy must be none or single-numa-node"))
                 (setf (getf options :topology-manager-policy) value))
@@ -671,6 +675,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (setf (getf options :reserved-cpus) value))
                ((string= option "--pod-pids-limit")
                 (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
+               ((string= option "--seccomp-default")
+                (unless (member value '("true" "false") :test #'string=)
+                  (error "--seccomp-default must be true or false"))
+                (setf (getf options :seccomp-default) (string= value "true")))
                ((string= option "--topology-manager-policy")
                 (unless (member value '("none" "single-numa-node") :test #'equal) (error "Topology policy must be none or single-numa-node"))
                 (setf (getf options :topology-manager-policy) value))
@@ -2576,6 +2584,7 @@ podPidsLimit."
    configured socket and MANAGER is NIL; any other runtime is the fake runtime
    with MANAGER NIL."
   (setf gr8s.kubelet::*pod-pids-limit* (getf options :pod-pids-limit))
+  (setf gr8s.kubelet::*seccomp-default* (getf options :seccomp-default))
   (cond
     ;; A runtime made for the agent, such as a browser node's (podster-57fv).
     ((getf options :runtime-object)

@@ -759,9 +759,17 @@ A literal value may refer to any variable defined before it, as $(NAME)."
                (setf environment (merge-environment environment (list (cons (gethash "name" variable) value))))
                (list (cons (gethash "name" variable) value))))))))
 
+(defvar *seccomp-default* nil
+  "Whether a container that names no seccomp profile gets RuntimeDefault, from
+--seccomp-default, as the kubelet's seccompDefault; off by default, as upstream's is.")
+
 (defun cri-seccomp-profile (context)
-  "Map a validated seccompProfile to CRI, leaving an unset profile to mean Unconfined."
+  "Map a validated seccompProfile to CRI. An unset profile means Unconfined, or RuntimeDefault
+under --seccomp-default for a container that isn't privileged, as upstream's kubelet does."
   (let ((profile (and context (gethash "seccompProfile" context))))
+    (when (and (null profile) *seccomp-default* (not (eq t (and context (gethash "privileged" context)))))
+      (return-from cri-seccomp-profile
+        (make-instance 'gr8s.cri.v1::security-profile :profile-type gr8s.cri.v1::|+PROFILETYPE-RuntimeDefault+|)))
     (when profile
       (let ((type (gethash "type" profile)))
         (if (equal type "Localhost")

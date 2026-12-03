@@ -92,7 +92,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W19 | [2625](https://kep.k8s.io/2625) | CPU manager allocates whole cores; `full-pcpus-only` option | `src/kubelet/resource-manager.lisp` | M | open |
 | W20 | [4317](https://kep.k8s.io/4317) | Pod certificates rotate at `beginRefreshAt` | `src/kubelet/pod-volume-projection.lisp` | M | open |
 | W21 | [24](https://kep.k8s.io/24) | AppArmor really applied by the managed containerd (needs an AppArmor host to test) | `src/kubelet/managed-containerd.lisp` | M | open |
-| W22 | [2413](https://kep.k8s.io/2413) | `--seccomp-default` (RuntimeDefault for containers without a profile) | `src/kubelet/pod-volumes.lisp`, `src/server/main.lisp` | S | open |
+| W22 | [2413](https://kep.k8s.io/2413) | `--seccomp-default` (RuntimeDefault for containers without a profile) | `src/kubelet/pod-volumes.lisp`, `src/server/main.lisp` | S | done |
 | W23 | [3017](https://kep.k8s.io/3017) | Unhealthy-Pod eviction deletes with a resourceVersion precondition | `src/apiserver/pod-eviction.lisp` | S | open |
 | W24 | [3756](https://kep.k8s.io/3756) | Detach only once the node stops using a volume (`volumesInUse`); `out-of-service` taint force-deletes and detaches (2268) | `src/resources/csi-api.lisp`, `node-taints.lisp` | M | open |
 | W25 | [3299](https://kep.k8s.io/3299) | KMS: a key per write (or a write-count limit) under one KMS key | `src/resources/secret-encryption.lisp` | M | open |
@@ -811,7 +811,7 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 | KEP | Title | Notes |
 |---|---|---|
 | [1748](https://kep.k8s.io/1748) | Pod resource metrics | No `/metrics/resources` and no `kube_pod_resource_request` or `kube_pod_resource_limit`. |
-| [2413](https://kep.k8s.io/2413) | Seccomp by default | No `--seccomp-default`: a container without a profile always runs `Unconfined` (`pod-volumes.lisp` `cri-seccomp-profile`), as upstream does by default, but operators can't choose `RuntimeDefault` (security). Pod Security baseline and restricted still apply, and gr8 run namespaces default to `RuntimeDefault`. Not listed as a difference. |
+| [2413](https://kep.k8s.io/2413) | Seccomp by default | Done since this review: `--seccomp-default true` gives containers without a profile `RuntimeDefault` (`pod-volumes.lisp` `cri-seccomp-profile`). **Test:** `pod-volumes-test.lisp` `seccomp-default-confines-containers-that-name-no-profile`. |
 
 ### Not applicable
 
