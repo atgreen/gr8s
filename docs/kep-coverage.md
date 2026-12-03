@@ -64,6 +64,10 @@ Not every KEP marked "stable: v1.37" counts:
   - 5532 Restart All Containers
   - 5278 Nominated node name for an expected placement
 - Two never merged: 5325 and 5501 are listed below as not applicable.
+- Two gates went GA in v1.37 without a KEP that names them:
+  - `InPlacePodVerticalScalingInitContainers`, resizing running init
+    containers, an extension of 1287, covered under [v1.35](#v135);
+  - `PLEGOnDemandRelist`, an internal kubelet change with no API effect.
 
 Each entry gives:
 

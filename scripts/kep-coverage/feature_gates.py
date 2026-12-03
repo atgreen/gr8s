@@ -15,8 +15,11 @@ if args[:1]==['--release']:
 gates={}
 for f in args[1:]:
     s=open(f).read()
+    # kep.yaml names a gate by its string value, which can differ from the Go
+    # identifier (RuntimeClassInImageCriAPI is "RuntimeClassInImageCriApi").
+    names=dict(re.findall(r'\n\t([A-Z][A-Za-z0-9]+)\s+featuregate\.Feature\s*=\s*"([^"]+)"',s))
     for m in re.finditer(r'\n\t(?:[a-z]+\.)?([A-Z][A-Za-z0-9]+):\s*\{\s*\n((?:\s*\{Version:[^\n]*\n)+)\s*\}',s):
-        name=m.group(1)
+        name=names.get(m.group(1),m.group(1))
         specs=sorted((int(e.group(1)),e.group(2)=='true',e.group(4)) for e in re.finditer(
             r'Version:\s*version\.MustParse\("1\.(\d+)"\),\s*Default:\s*(true|false),\s*(?:LockToDefault:\s*(true|false),\s*)?PreRelease:\s*featuregate\.(\w+)',m.group(2)))
         specs=[x for x in specs if x[0]<=release]
