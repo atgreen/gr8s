@@ -797,8 +797,30 @@ Turning affinity off clears the timeout a client read back with the Service."
                                  (and existing (not (service-external-name-p existing)) existing) store)
       (assign-service-health-check-node-port spec namespace (gethash "name" metadata)
                                              (and existing (not (service-external-name-p existing)) existing) store)
-      (networking-keep-status object existing (core-object "loadBalancer" (core-object))))
+      (networking-keep-status object existing (core-object "loadBalancer" (core-object)))
+      (normalize-service-load-balancer-status (gethash "status" object)))
     object))
+
+(defun normalize-service-load-balancer-status (status)
+  "Validate and default status.loadBalancer.ingress as upstream does: ipMode is VIP or Proxy and
+needs ip, and an ip without one gets VIP. An unknown ipMode was taken as VIP, so every node
+captured traffic to the address (KEP-1860)."
+  (let* ((balancer (and (hash-table-p status) (gethash "loadBalancer" status)))
+         (ingress (and (hash-table-p balancer) (gethash "ingress" balancer))))
+    (when (vectorp ingress)
+      (loop for entry across ingress for index from 0
+            when (hash-table-p entry)
+              do (let ((ip (gethash "ip" entry)) (mode (gethash "ipMode" entry)))
+                   (when (eq mode 'null) (remhash "ipMode" entry) (setf mode nil))
+                   (let ((has-ip (and (stringp ip) (plusp (length ip)))))
+                     (when (and has-ip (not (service-legacy-ip-p ip)))
+                       (invalid-pod "status.loadBalancer.ingress[~D].ip: Invalid value: ~S: must be a valid IP address" index ip))
+                     (cond ((and mode (not has-ip))
+                            (invalid-pod "status.loadBalancer.ingress[~D].ipMode: Forbidden: may not be specified when `ip` is not set" index))
+                           ((and mode (not (member mode '("VIP" "Proxy") :test #'equal)))
+                            (invalid-pod "status.loadBalancer.ingress[~D].ipMode: Unsupported value: ~S: supported values: \"Proxy\", \"VIP\"" index mode))
+                           ((and has-ip (null mode))
+                            (setf (gethash "ipMode" entry) "VIP")))))))))
 
 (defun service-port-target (pod port)
   "Resolve an integer or named Service target against the Pod's real port declarations: its
