@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, and v1.26 on 2026-12-03 against v1.26.15.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, and v1.25 on 2026-12-03 against v1.25.16.
 
 ## Summary
 
@@ -35,6 +35,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.28](#v128) | 15 | 9 | 7 | 1 | 1 | 6 |
 | [v1.27](#v127) | 16 | 10 | 4 | 4 | 2 | 6 |
 | [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
+| [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
 
 Older releases are not reviewed yet.
 
@@ -737,3 +738,39 @@ went GA without a KEP; see the smaller differences.
   granted (`request-serviceaccounts-token-audience`).
 - **1435:** a port that collides gets no listener and no ingress, rather than a
   per-port error.
+
+## v1.25
+
+Not counted here: 361's `kep.yaml` lists no gate; `LocalStorageCapacityIsolation`
+went GA in v1.25.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [596](https://kep.k8s.io/596) | CSI ephemeral inline volumes | `src/kubelet/csi-node.lisp` `materialize-inline-csi-volume` requires the driver's `Ephemeral` mode, uses upstream's volume handle and sends `csi.storage.k8s.io/ephemeral=true`. **Tests:** `csi-test.lisp` `inline-volumes-require-a-driver-that-allows-them`. |
+| [1591](https://kep.k8s.io/1591) | DaemonSet `maxSurge` | `src/controllers/daemonset-controller.lisp` `surge-daemon-pods`, `daemon-excess-pods` (old Pod removed once the new one is available). **Tests:** `rc-daemonset-test.lisp` `daemonset-surge-starts-the-new-pod-before-removing-the-old`. |
+| [2079](https://kep.k8s.io/2079) | NetworkPolicy `endPort` | Validated (`src/network/network-policy.lisp` `validate-network-policy-port`) and enforced: ranges become exact prefixes in the eBPF policy tries (`np-port-prefixes`). **Tests:** `network-policy-resolution-test.lisp` `npr-port-ranges-become-exact-prefix-covers`. |
+| [2254](https://kep.k8s.io/2254) | cgroup v2 | gr8s requires cgroup v2 and reads its files for limits and stats (`kubelet-cadvisor.lisp`, `kubelet-stats.lisp`); `gr8s doctor` checks it. **Tests:** `container-resources-test.lisp` `limits-become-the-kubelets-cgroup-values`. |
+| [2599](https://kep.k8s.io/2599) | StatefulSet `minReadySeconds` | `src/controllers/statefulset-controller.lisp`: `availableReplicas`, ordered scale-up and rolling updates wait for availability. No StatefulSet test. |
+| [2802](https://kep.k8s.io/2802) | Pod OS field | `src/kubelet/pod-host-settings.lisp` `validate-windows-pod-spec`; nodes refuse other OSes (`PodOSNotSupported`); Pod Security restricted exempts Windows Pods from v1.25. **Test:** `pod-runtime-gaps-test.lisp` `pod-os-is-validated-by-the-api-and-enforced-by-the-node`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [277](https://kep.k8s.io/277) | Ephemeral containers | `pods/ephemeralcontainers` (`src/kubelet/pod-ephemeral.lisp`): add-only, Pod Security re-checked, target PID namespace shared, separate statuses. **Tests:** `pod-runtime-gaps-test.lisp` `ephemeral-containers-may-only-be-added`, `ephemeral-containers-join-their-target-pid-namespace`. | `resources` isn't refused (`+ephemeral-container-forbidden-fields+`) and is applied; `subPath` and `subPathExpr` mounts are accepted. Upstream forbids both. |
+| [361](https://kep.k8s.io/361) | Local ephemeral storage isolation | Nodes report `ephemeral-storage`; the scheduler, quota and LimitRange use it; the kubelet evicts for container, Pod and emptyDir limits (`reconciler.lisp` `evict-pod-for-storage`). **Tests:** `policy-api-test.lisp` `node-evicts-pods-exceeding-ephemeral-storage-limits`. | Container logs aren't counted, so a container that only logs is never evicted for it. Allocatable is the whole filesystem, nothing reserved. Disk pressure sets the condition and taint but evicts nothing (security: a node's disk can be filled). |
+| [2579](https://kep.k8s.io/2579) | Pod Security Admission | `src/apiserver/pod-security-admission.lisp`: labels validated, versions, enforce on Pods and ephemeral containers, warnings, the baseline and restricted checks. **Tests:** `pod-security-admission-test.lisp` `pod-security-namespace-modes-enforce-warn-and-exempt`, `pod-security-versioned-policy-fixtures-match-upstream-boundaries`, `pod-security-is-enforced-through-the-http-api`. | Workload templates (Deployments, Jobs and the rest) get no warnings or audit. Changing a namespace's labels doesn't warn about existing Pods. Exemptions and cluster defaults can't be configured. Audit goes to stderr, with no audit annotations. Pod-level values a container overrides aren't checked (Pod-level seccomp `Unconfined`, `runAsNonRoot: false`, `runAsUser: 0`, `windowsOptions.hostProcess`, AppArmor), so they pass (security). Baseline refuses `shareProcessNamespace`, which upstream allows. Every Pod update is checked, so a Pod that predates an enforce label can't be relabelled. An invalid label value fails Pod creation instead of falling back to restricted. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [625](https://kep.k8s.io/625) | CSI migration | No in-tree volume plugins. |
+| [785](https://kep.k8s.io/785) | Scheduler component config | gr8s's scheduler is configured by gr8s, not KubeSchedulerConfiguration. |
+| [1487](https://kep.k8s.io/1487) | AWS EBS CSI migration | No in-tree volume plugins. |
+| [1488](https://kep.k8s.io/1488) | GCE PD CSI migration | No in-tree volume plugins. |
+| [1867](https://kep.k8s.io/1867) | Remove accelerator usage metrics | gr8s never had them. |
+| [2853](https://kep.k8s.io/2853) | Default branch rename | Upstream's process. |
+| [2891](https://kep.k8s.io/2891) | Simplified scheduler config | As 785. |
