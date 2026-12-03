@@ -44,6 +44,25 @@
       "nodes" (vector (gr8s.resources::core-object "id" 0 "cpus" #(0 1 2 3 4 5 6 7) "memory" (* 1024 1024 1024)
                                                    "hugepages" (gr8s.resources::core-object "hugepages-2Mi" "0"))))))
 
+;; KEP-4540: strict-cpu-reservation keeps shared containers off the reserved CPUs too.
+(test strict-cpu-reservation-keeps-shared-containers-off-reserved-cpus
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (flet ((shared-cpus (&rest options)
+             (let* ((manager (apply #'test-resource-manager
+                                    (ensure-directories-exist (merge-pathnames (format nil "m~D/" (length options)) path))
+                                    options))
+                    (container (gr8s.resources::core-object "name" "main" "image" "busybox"))
+                    (pod (rm-test-pod (format nil "pod-~D" (length options)) (list container))))
+               (gr8s.kubelet::prepare-node-pod-resources manager pod)
+               (gr8s.kubelet::parse-cpu-set
+                (gr8s.cri.v1::cpuset-cpus (gr8s.kubelet::node-container-resources manager pod container))))))
+      ;; The tests' manager reserves CPU 0.
+      (is (member 0 (shared-cpus)))
+      (is (not (member 0 (shared-cpus :policy-options '("strict-cpu-reservation")))))))
+  (signals error (gr8s.kubelet::make-node-resource-manager #p"/nonexistent/" :policy "none"
+                                                          :policy-options '("strict-cpu-reservation"))))
+
 (test exclusive-cpus-take-whole-cores-and-full-pcpus-only-refuses-a-split
   ;; KEP-2625 and upstream's static policy: siblings go together, so a dedicated container
   ;; doesn't share a physical core with another; full-pcpus-only refuses a request that would.

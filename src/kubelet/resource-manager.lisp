@@ -4,7 +4,7 @@
 (in-package #:gr8s.kubelet)
 
 (defvar *cpu-manager-policy-options* nil
-  "The static CPU manager's options, from --cpu-manager-policy-options: only full-pcpus-only.")
+  "The static CPU manager's options, from --cpu-manager-policy-options: full-pcpus-only and strict-cpu-reservation.")
 
 (defstruct (node-resource-manager (:constructor %make-node-resource-manager))
   topology policy topology-policy reserved checkpoint checkpoint-present-p cpu-state-path devices runtime store
@@ -55,9 +55,18 @@
   (loop for plan being the hash-values of (node-resource-manager-allocations manager)
         append (coerce (gethash "cpus" plan #()) 'list)))
 
+(defun resource-strict-cpu-reservation-p (manager)
+  "Whether MANAGER keeps its reserved CPUs out of the shared pool too (KEP-4540)."
+  (member "strict-cpu-reservation" (node-resource-manager-policy-options manager) :test #'equal))
+
 (defun resource-shared-cpus (manager)
-  (sort (set-difference (coerce (gethash "online" (node-resource-manager-topology manager)) 'list)
-                        (resource-used-cpus manager)) #'<))
+  "Return the CPUs shared containers may use: the online ones no container holds exclusively, less
+the reserved ones under strict-cpu-reservation, as upstream's static policy then confines Burstable
+and BestEffort containers to the rest."
+  (sort (set-difference (set-difference (coerce (gethash "online" (node-resource-manager-topology manager)) 'list)
+                                        (resource-used-cpus manager))
+                        (and (resource-strict-cpu-reservation-p manager) (node-resource-manager-reserved manager)))
+        #'<))
 
 (defun resource-manager-config (manager)
   (let ((config (core-object "policy" (node-resource-manager-policy manager)
@@ -155,7 +164,8 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
   "Restore only checkpoints matching the configured policies and physical topology."
   (unless (member policy '("none" "static") :test #'equal) (error "Unsupported CPU manager policy ~A" policy))
   (dolist (option policy-options)
-    (unless (equal option "full-pcpus-only") (error "Unsupported CPU manager policy option ~A" option))
+    (unless (member option '("full-pcpus-only" "strict-cpu-reservation") :test #'equal)
+      (error "Unsupported CPU manager policy option ~A" option))
     (unless (equal policy "static") (error "CPU manager policy option ~A requires the static policy" option)))
   (unless (member topology-policy '("none" "single-numa-node") :test #'equal) (error "Unsupported topology manager policy ~A" topology-policy))
   (let* ((topology (or topology (discover-resource-topology)))
