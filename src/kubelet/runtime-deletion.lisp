@@ -53,9 +53,10 @@
             (deletion-job-done job) t
             (deletion-job-cancellers job) nil))))
 
-(defun poll-runtime-pod-deletion (controller runtime pod)
-  "Start or poll POD's shutdown without blocking the reconciliation worker."
-  (let ((uid (pod-uid pod)) (deadline (pod-deletion-deadline pod))
+(defun poll-runtime-pod-deletion (controller runtime pod &optional (deadline (pod-deletion-deadline pod)))
+  "Start or poll POD's shutdown against DEADLINE, by default its deletion's, without blocking
+the reconciliation worker."
+  (let ((uid (pod-uid pod))
         (cancellers nil) (new-job nil) (failure nil) (done nil))
     (bt:with-lock-held ((deletion-controller-lock controller))
       ;; Finished retired threads no longer need lifecycle tracking.

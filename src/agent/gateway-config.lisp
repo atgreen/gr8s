@@ -44,7 +44,7 @@
   (let* ((collection (fset:lookup (gateway-projection-store-index store) resource))
          (object (and collection (fset:lookup collection (list namespace name)))))
     (unless object
-      (gr8s.resources::core-resource-error 404 "NotFound" "~A ~A/~A was not found" resource namespace name))
+      (gr8s.resources::core-resource-not-found resource name))
     (gr8s.resources::copy-core-object object)))
 
 (defmethod gr8s.resources::list-core-resources ((store gateway-projection-store) resource &optional namespace)

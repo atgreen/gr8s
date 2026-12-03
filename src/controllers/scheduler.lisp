@@ -59,10 +59,7 @@
   "Return NAME's node record, or signal a Kubernetes NotFound error."
   (with-store-lock (store)
     (or (get-node-unlocked store name)
-        (error 'kubernetes-error
-               :status-code 404
-               :reason "NotFound"
-               :message (format nil "Node ~A was not found" name)))))
+        (gr8s.model:resource-not-found-error "nodes" name))))
 
 (defun list-nodes (store)
   "Return STORE's nodes sorted by name."
@@ -75,10 +72,7 @@
   "Mark NAME ready and record its HEARTBEAT lease timestamp."
   (with-store-lock (store)
     (let ((node (or (get-node-unlocked store name)
-                    (error 'kubernetes-error
-                           :status-code 404
-                           :reason "NotFound"
-                           :message (format nil "Node ~A was not found" name)))))
+                    (gr8s.model:resource-not-found-error "nodes" name))))
       (let ((updated (copy-node-record node))
             ;; Only the first heartbeat of a lease changes anything clients can see.
             (old (unless (node-record-ready-p node) (node-api-object node))))
@@ -144,10 +138,7 @@ conditions. Only a change republishes the Node, so steady heartbeats are cheap."
   "Mark NAME not ready while preserving its registered identity."
   (with-store-lock (store)
     (let ((node (or (get-node-unlocked store name)
-                    (error 'kubernetes-error
-                           :status-code 404
-                           :reason "NotFound"
-                           :message (format nil "Node ~A was not found" name)))))
+                    (gr8s.model:resource-not-found-error "nodes" name))))
       (persist-node-unavailable store node)
       node)))
 
@@ -1212,8 +1203,7 @@ connecting, which its Node advertises. An agent too old to report them sends the
   "Replace the extended resources NODE-NAME advertises to the scheduler."
   (with-store-lock (store)
     (let* ((node (or (get-node-unlocked store node-name)
-                     (error 'kubernetes-error :status-code 404 :reason "NotFound"
-                                              :message (format nil "Node ~A was not found" node-name))))
+                     (gr8s.model:resource-not-found-error "nodes" node-name)))
            (updated (copy-node-record node))
            (old (node-api-object node)))
       (when merge

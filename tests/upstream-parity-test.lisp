@@ -6,7 +6,12 @@
 ;;;; to: node lifecycle taints, DaemonSet tolerations, the scheduler's weighted scores,
 ;;;; ReplicaSet scale-down victims, node-pressure eviction, activeDeadlineSeconds, the
 ;;;; minimum stop grace, HPA scale-up without behavior, Deployment annotations, the
-;;;; Forbidden message, strategic merge directives and finalizer deletion.
+;;;; Forbidden message, strategic merge directives, finalizer deletion, image pull back-off
+;;;; and pull policy Always, PodReadyToStartContainers, and the deadline and postStart kills.
+
+;;;; Forbidden message, strategic merge directives and finalizer deletion; and in the API,
+;;;; NotFound/AlreadyExists/Invalid wording, create on update, generated names, template probe
+;;;; defaults, label and field selectors, and Pod list paging.
 
 (in-package #:gr8s/tests)
 (def-suite upstream-parity :in gr8s)
@@ -312,3 +317,453 @@
             (gr8s.resources::core-object "phase" "Failed" "reason" "DeadlineExceeded")))
   (is-false (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.resources::core-object "phase" "Failed" "reason" "Evicted")))
   (is-false (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.resources::core-object "phase" "Succeeded"))))
+
+;;; Node runtime: image pulls, PodReadyToStartContainers, deadline and postStart kills
+
+(test image-pull-back-off-doubles-to-five-minutes-and-resets
+  (is (= 10 (gr8s.kubelet::next-image-pull-backoff nil)))
+  (is (= 20 (gr8s.kubelet::next-image-pull-backoff 10)))
+  (is (= 300 (gr8s.kubelet::next-image-pull-backoff 160)))
+  (is (= 300 (gr8s.kubelet::next-image-pull-backoff 300)))
+  (let ((failed (gr8s.kubelet::make-image-pull-job :state :failed :backoff 40 :finished-at 1000)))
+    (is (= 40 (gr8s.kubelet::retried-image-pull-backoff failed 1050)))
+    (is (null (gr8s.kubelet::retried-image-pull-backoff failed 1600)) "an old failure is forgotten")
+    (is (null (gr8s.kubelet::retried-image-pull-backoff
+               (gr8s.kubelet::make-image-pull-job :state :done :finished-at 1000) 1050))
+        "a success resets the back-off")
+    (is (null (gr8s.kubelet::retried-image-pull-backoff nil 1050))))
+  (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+         (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
+         (failing t))
+    (with-replaced-functions ((gr8s.runtime.containerd::cri-image-present-p (constantly nil))
+                              (gr8s.kubelet::pull-image-with-credentials
+                               (lambda (&rest arguments) (declare (ignore arguments))
+                                 (when failing (error "manifest unknown")))))
+      (flet ((attempt ()
+               (handler-case (progn (gr8s.kubelet::ensure-container-image runtime "app:1" "Always"
+                                                                          (constantly nil) '("uid" "main"))
+                                    :ready)
+                 (gr8s.runtime:container-image-pull-backoff () :backoff)
+                 (gr8s.runtime:container-image-pull-error () :error)
+                 (gr8s.runtime:container-image-pending () :pending)))
+             (pulled () (gap-wait-for-pull runtime "app:1")))
+        (is (eq :pending (attempt)))
+        (pulled)
+        (is (eq :error (attempt)))
+        (is (eq :backoff (attempt)))
+        (incf now 11)
+        (is (eq :pending (attempt)) "the first back-off is 10s")
+        (pulled)
+        (is (eq :error (attempt)))
+        (incf now 11)
+        (is (eq :backoff (attempt)) "the second is 20s")
+        (incf now 10)
+        (is (eq :pending (attempt)))
+        (setf failing nil)
+        (pulled)
+        (is (eq :ready (attempt)))
+        (setf failing t)
+        (is (eq :pending (attempt)) "under Always the next start pulls again")
+        (pulled)
+        (is (eq :error (attempt)))
+        (incf now 11)
+        (is (eq :pending (attempt)) "the success reset the back-off to 10s")))))
+
+(test pull-policy-always-pulls-for-every-start
+  (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+         (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
+         (pulls 0))
+    (with-replaced-functions ((gr8s.runtime.containerd::cri-image-present-p (constantly t))
+                              (gr8s.kubelet::pull-image-with-credentials
+                               (lambda (&rest arguments) (declare (ignore arguments)) (incf pulls))))
+      (flet ((attempt (container)
+               (handler-case (progn (gr8s.kubelet::ensure-container-image runtime "app:latest" "Always"
+                                                                          (constantly nil) (list "uid" container))
+                                    :ready)
+                 (gr8s.runtime:container-image-pending () :pending))))
+        (is (eq :pending (attempt "main")))
+        (is (eq :pending (attempt "side")) "a sibling waits for the same pull")
+        (gap-wait-for-pull runtime "app:latest")
+        (is (= 1 pulls))
+        (is (eq :ready (attempt "main")) "the pull serves the starts that waited for it")
+        (is (eq :ready (attempt "side")))
+        (is (eq :pending (attempt "main")) "a later start, even at once, re-resolves the tag")
+        (gap-wait-for-pull runtime "app:latest")
+        (is (= 2 pulls))))))
+
+(test pod-ready-to-start-containers-follows-the-sandbox
+  (flet ((sandbox (state) (gr8s.runtime.containerd::make-cri-pod-sandbox-info :id "s" :state state))
+         (status-of (condition) (gethash "status" condition)))
+    (is (equal "True" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition
+                                  (sandbox gr8s.cri.v1::+podsandboxstate-sandbox_ready+) #("10.0.0.5")))))
+    (is (equal "False" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition
+                                   (sandbox gr8s.cri.v1::+podsandboxstate-sandbox_ready+) #())))
+        "a sandbox is not ready until it is networked")
+    (is (equal "False" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition
+                                   (sandbox gr8s.cri.v1::+podsandboxstate-sandbox_notready+) #("10.0.0.5")))))
+    (is (equal "False" (status-of (gr8s.runtime.containerd::pod-sandbox-ready-condition nil #("10.0.0.5"))))))
+  (with-temporary-store (store path)
+    (declare (ignorable path))
+    (let* ((now 4000000000) (gr8s.kubelet::*pod-condition-clock* (lambda () now))
+           (pod (create-pod store (grace-pod)))
+           (pending (gr8s.kubelet::add-pod-status-conditions store pod (gr8s.kubelet::pod-status "Pending")))
+           (condition (aref (gethash "conditions" pending) 1)))
+      (is (equal "PodScheduled" (gethash "type" (aref (gethash "conditions" pending) 0))))
+      (is (equal "PodReadyToStartContainers" (gethash "type" condition)) "listed right after PodScheduled")
+      (is (equal "False" (gethash "status" condition)))
+      (incf now 5)
+      (let* ((running (gr8s.kubelet::add-pod-status-conditions
+                       store pod (gr8s.resources::core-object
+                                  "phase" "Pending" "podIP" "10.0.0.5"
+                                  "conditions" (vector (gr8s.resources::core-object
+                                                        "type" "PodReadyToStartContainers" "status" "True")))))
+             (ready (condition-status-for-test running "PodReadyToStartContainers")))
+        (is (equal "True" (gethash "status" ready)))
+        (is (not (equal (gethash "lastTransitionTime" condition) (gethash "lastTransitionTime" ready)))))))
+  (is (equal "True" (gr8s.kubelet::pod-ready-to-start-containers-status
+                     (gr8s.resources::core-object "phase" "Running" "podIP" "10.0.0.5")))
+      "a report without the condition counts an unfinished Pod with an IP as networked")
+  (is (equal "False" (gr8s.kubelet::pod-ready-to-start-containers-status
+                      (gr8s.resources::core-object "phase" "Running" "podIP" "10.0.0.5"
+                                                   "conditions" (vector (gr8s.resources::core-object
+                                                                         "type" "PodReadyToStartContainers"
+                                                                         "status" "False")))))))
+
+(test a-pod-past-its-deadline-is-killed-with-its-grace-period
+  (let ((deadlines nil) (gr8s.kubelet::*pod-deletion-clock* (lambda () 1000)))
+    (with-replaced-functions ((gr8s.kubelet::stop-pod-past-deadline
+                               (lambda (runtime pod deadline) (declare (ignore runtime pod)) (push deadline deadlines))))
+      (let ((status (gr8s.kubelet::fail-pod-past-deadline nil (grace-pod 45))))
+        (is (equal "DeadlineExceeded" (gethash "reason" status)))
+        (is (gr8s.kubelet::pod-failed-past-deadline-p status)))
+      (gr8s.kubelet::fail-pod-past-deadline nil (parse-pod *valid-pod-json*))
+      (is (equal '(1030 1045) deadlines) "the Pod's terminationGracePeriodSeconds, 30 by default")))
+  (is (not (gr8s.kubelet::pod-failed-past-deadline-p (gr8s.kubelet::pod-status "Failed" :reason "Evicted"))))
+  (let ((runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/")))
+    (with-replaced-functions ((gr8s.kubelet::containerd-owned-sandbox (constantly nil))
+                              (gr8s.kubelet::poll-runtime-pod-deletion
+                               (lambda (&rest arguments) (declare (ignore arguments)) (error "nothing left to stop"))))
+      (finishes (gr8s.kubelet::stop-pod-past-deadline runtime (grace-pod) 2000)))))
+
+(test a-failed-post-start-hook-kills-its-container-through-pre-stop
+  (let* ((pod (parse-pod "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"p\",\"uid\":\"u1\"},\"spec\":{\"terminationGracePeriodSeconds\":45,\"containers\":[{\"name\":\"c\",\"image\":\"a:1\",\"lifecycle\":{\"postStart\":{\"exec\":{\"command\":[\"false\"]}},\"preStop\":{\"exec\":{\"command\":[\"true\"]}}}}]}}"))
+         (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
+         (stops nil))
+    (with-replaced-functions ((gr8s.kubelet::containerd-sandbox-address (constantly "10.0.0.5"))
+                              (gr8s.kubelet::run-container-hook (lambda (&rest arguments) (declare (ignore arguments))
+                                                                  (values nil "exit 1")))
+                              (gr8s.kubelet::record-container-lifecycle-event (constantly nil))
+                              (gr8s.kubelet::cri-container-status
+                               (lambda (socket id &rest options) (declare (ignore socket options))
+                                 (gr8s.runtime.containerd::make-cri-container-info :id id :name "c")))
+                              (gr8s.kubelet::stop-container-with-pre-stop
+                               (lambda (runtime pod info deadline address)
+                                 (declare (ignore runtime pod))
+                                 (push (list (gr8s.runtime.containerd::cri-container-info-id info)
+                                             (- deadline (get-universal-time)) address)
+                                       stops))))
+      (gr8s.kubelet::start-container-post-start-hook runtime pod (aref (pod-containers pod) 0) "cid" "sid")
+      (loop repeat 200 while (gr8s.kubelet::container-post-start-pending-p runtime "cid") do (sleep 0.01))
+      (is (= 1 (length stops)))
+      (when stops
+        (destructuring-bind (id grace address) (first stops)
+          (is (equal "cid" id))
+          (is (<= 43 grace 45) "the Pod's grace period")
+          (is (equal "10.0.0.5" address)))))))
+
+(test a-rolling-update-never-scales-its-new-replicaset-down-to-make-room
+  ;; NewRSNewReplicas: at or over desired + maxSurge the new set keeps its replicas.
+  (is (= 3 (gr8s.controllers::deployment-new-set-replicas 3 6 4 1)) "the old sets shrink first")
+  (is (= 1 (gr8s.controllers::deployment-new-set-replicas 0 4 4 1)))
+  (is (= 4 (gr8s.controllers::deployment-new-set-replicas 1 3 4 2)) "grows by the room, at most to desired")
+  (is (= 4 (gr8s.controllers::deployment-new-set-replicas 6 6 4 1)) "above desired it is scaled to desired"))
+
+(test deployment-progress-is-tested-as-upstream-tests-it
+  (flet ((status (replicas updated ready available)
+           (gr8s.resources::core-object "replicas" replicas "updatedReplicas" updated
+                                        "readyReplicas" ready "availableReplicas" available)))
+    (let ((prior (status 4 2 3 3)))
+      (is (not (gr8s.controllers::deployment-progress-p prior (status 4 2 3 3))) "a generation alone is no progress")
+      (is (gr8s.controllers::deployment-progress-p prior (status 4 3 3 3)) "more updated")
+      (is (gr8s.controllers::deployment-progress-p prior (status 3 2 3 3)) "fewer old")
+      (is (gr8s.controllers::deployment-progress-p prior (status 4 2 4 3)) "more ready")
+      (is (gr8s.controllers::deployment-progress-p prior (status 4 2 3 4)) "more available")
+      (is (not (gr8s.controllers::deployment-progress-p prior (status 5 2 2 2))) "more old, fewer ready"))))
+
+(test deployment-progressing-reasons-are-upstreams
+  (let* ((now 3900000000)
+         (gr8s.controllers::*workload-clock* (lambda () now))
+         (zero (gr8s.resources::core-object "replicas" 0 "updatedReplicas" 0)))
+    (flet ((progressing (previous &rest keys)
+             ;; The caller's keys come first: of repeated keywords the first wins.
+             (apply #'gr8s.controllers::deployment-progressing-condition
+                    (coerce previous 'vector) zero zero (append keys (list :name "web" :deadline 600 :now now))))
+           (old (reason status &optional (time now))
+             (gr8s.resources::core-object "type" "Progressing" "status" status "reason" reason "message" "m"
+                                          "lastUpdateTime" (gr8s.store::current-timestamp time)
+                                          "lastTransitionTime" (gr8s.store::current-timestamp time))))
+      (let ((created (progressing nil :created t :set-name "web-abc")))
+        (is (equal "NewReplicaSetCreated" (gethash "reason" created)))
+        (is (equal "Created new replica set \"web-abc\"" (gethash "message" created))))
+      (let ((found (progressing nil :set-name "web-abc")))
+        (is (equal "FoundNewReplicaSet" (gethash "reason" found)))
+        (is (equal "Found new replica set \"web-abc\"" (gethash "message" found))))
+      (is (equal "ReplicaSetUpdated" (gethash "reason" (progressing (list (old "ReplicaSetUpdated" "True")) :set-name "web-abc")))
+          "without progress the condition is kept")
+      (let ((paused (progressing (list (old "ReplicaSetUpdated" "True")) :paused t :set-name "web-abc")))
+        (is (equal '("Unknown" "DeploymentPaused") (list (gethash "status" paused) (gethash "reason" paused)))))
+      (let ((resumed (progressing (list (old "DeploymentPaused" "Unknown")) :set-name "web-abc")))
+        (is (equal '("Unknown" "DeploymentResumed" "Deployment is resumed")
+                   (list (gethash "status" resumed) (gethash "reason" resumed) (gethash "message" resumed)))))
+      (let ((late (progressing (list (old "ReplicaSetUpdated" "True" (- now 601))) :set-name "web-abc")))
+        (is (equal '("False" "ProgressDeadlineExceeded") (list (gethash "status" late) (gethash "reason" late)))))
+      (is (equal "ProgressDeadlineExceeded"
+                 (gethash "reason" (progressing (list (old "ProgressDeadlineExceeded" "False")) :paused t)))
+          "a timed-out rollout is not marked paused")
+      (is (null (progressing nil :set-name "web-abc" :deadline 2147483647)) "no deadline, no condition"))))
+
+(test statefulset-scale-down-hands-claims-to-condemned-pods-only
+  (flet ((stateful-set (when-deleted)
+           (gr8s.resources::core-object
+            "apiVersion" "apps/v1" "kind" "StatefulSet"
+            "metadata" (gr8s.resources::core-object "name" "web" "uid" "set-uid")
+            "spec" (gr8s.resources::core-object
+                    "volumeClaimTemplates" (vector (gr8s.resources::core-object
+                                                    "metadata" (gr8s.resources::core-object "name" "data")))
+                    "persistentVolumeClaimRetentionPolicy"
+                    (gr8s.resources::core-object "whenScaled" "Delete" "whenDeleted" when-deleted))))
+         (owners (references)
+           (map 'list (lambda (reference) (list (gethash "kind" reference) (gethash "name" reference))) references)))
+    (is (= 3 (gr8s.controllers::statefulset-claim-ordinal (stateful-set "Retain") "data-web-3")))
+    (is (null (gr8s.controllers::statefulset-claim-ordinal (stateful-set "Retain") "other-web-3")))
+    (let* ((retain (stateful-set "Retain"))
+           (handed (gr8s.controllers::statefulset-scaled-claim-references #() retain "web-2" "pod-uid" t)))
+      (is (equal '(("Pod" "web-2")) (owners handed)))
+      (is (null (gr8s.controllers::statefulset-scaled-claim-references handed retain "web-2" "pod-uid" t)) "already handed")
+      (is (equalp #() (gr8s.controllers::statefulset-scaled-claim-references handed retain "web-2" "pod-uid" nil))
+          "a Pod back in range gives its claim up"))
+    (let* ((delete (stateful-set "Delete"))
+           (owned (vector (gr8s.resources::core-object "apiVersion" "apps/v1" "kind" "StatefulSet" "name" "web" "uid" "set-uid"))))
+      (is (equal '(("Pod" "web-2")) (owners (gr8s.controllers::statefulset-scaled-claim-references owned delete "web-2" "pod-uid" t)))
+          "the set lets go of a condemned Pod's claim")
+      (is (null (gr8s.controllers::statefulset-scaled-claim-references owned delete "web-1" "pod-uid" nil))))))
+
+(test cronjob-missed-start-times-are-counted-as-upstream-counts-them
+  (let ((schedule (gr8s.controllers::parse-cron "* * * * *")) (earliest 3900000000))
+    (is (= 0 (gr8s.controllers::cronjob-missed-count schedule earliest (+ earliest 30) nil)))
+    (is (= 1 (gr8s.controllers::cronjob-missed-count schedule earliest (+ earliest 90) nil)))
+    (is (= 150 (gr8s.controllers::cronjob-missed-count schedule earliest (+ earliest (* 150 60)) nil)))))
+
+(test unschedulable-messages-carry-upstreams-preemption-part-and-filter-order
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (register-capacity-node store "worker-a" "node-a" "10.64.0.0/20" "2" "1Gi")
+    (let ((first (create-pod store (capacity-test-pod "first" :cpu "1500m")))
+          (second (create-pod store (capacity-test-pod "second" :cpu "1"))))
+      (is (gr8s.controllers::schedule-pod store first))
+      (is-false (gr8s.controllers::schedule-pod store second))
+      (flet ((message () (gr8s.store::with-store-lock (store) (gr8s.resources::pod-unschedulable-message store second))))
+        (is (equal "0/1 nodes are available: 1 Insufficient cpu. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.."
+                   (message)))
+        ;; NodeUnschedulable runs before NodeResourcesFit, so a cordon is the reason given.
+        (setf (gr8s.model::node-record-unschedulable
+               (gr8s.store::with-store-lock (store) (gethash "worker-a" (gr8s.store::pod-store-nodes store))))
+              t)
+        (is (equal "0/1 nodes are available: 1 node(s) were unschedulable. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.."
+                   (message)))
+        ;; A Pod that may not preempt is told so instead.
+        (setf (gethash "preemptionPolicy" (gethash "spec" (gr8s.model::pod-to-object second))) "Never")
+        (is (equal "0/1 nodes are available: 1 node(s) were unschedulable. preemption: not eligible due to preemptionPolicy=Never."
+                   (message)))))))
+
+(defun parity-labelled-pod (name &key (labels (gr8s.resources::core-object "app" "web")) (priority 0) (namespace "default"))
+  "Return a Pod record called NAME with LABELS and PRIORITY."
+  (gr8s.model::make-pod :name name :namespace namespace :uid name
+                        :object (gr8s.resources::core-object
+                                 "metadata" (gr8s.resources::core-object "name" name "namespace" namespace "labels" labels)
+                                 "spec" (gr8s.resources::core-object "priority" priority))))
+
+(test preemption-counts-disruption-budget-violations-as-upstream
+  (flet ((budget (allowed &key (selector (gr8s.resources::core-object "matchLabels" (gr8s.resources::core-object "app" "web")))
+                                (namespace "default") disrupted)
+           (gr8s.resources::core-object
+            "metadata" (gr8s.resources::core-object "name" "b" "namespace" namespace)
+            "spec" (gr8s.resources::core-object "selector" selector)
+            "status" (gr8s.resources::core-object "disruptionsAllowed" allowed
+                                                  "disruptedPods" (or disrupted (gr8s.resources::core-object)))))
+         (names (pods) (mapcar #'pod-name pods)))
+    (let ((pods (list (parity-labelled-pod "a") (parity-labelled-pod "b") (parity-labelled-pod "c")
+                      (parity-labelled-pod "d" :labels (gr8s.resources::core-object)))))
+      (is (equal '("b" "c") (names (gr8s.resources::pdb-violating-pods pods (list (budget 1))))))
+      (is (equal '("c") (names (gr8s.resources::pdb-violating-pods
+                                 pods (list (budget 1 :disrupted (gr8s.resources::core-object "a" "2026-12-02T00:00:00Z"))))))
+          "a Pod the budget already counts as disrupted spends nothing")
+      (is (null (gr8s.resources::pdb-violating-pods pods (list (budget 0 :selector (gr8s.resources::core-object)))))
+          "an empty selector matches nothing")
+      (is (null (gr8s.resources::pdb-violating-pods pods (list (budget 0 :namespace "other"))))))
+    ;; The fewest violations wins before the victims' priorities are compared.
+    (let ((cheap (list* 1 (parity-node :name "a") (list (parity-labelled-pod "low" :priority 0))))
+          (dear (list* 0 (parity-node :name "b") (list (parity-labelled-pod "high" :priority 100)))))
+      (is (gr8s.resources::preemption-plan-better-p dear cheap))
+      (is (not (gr8s.resources::preemption-plan-better-p cheap dear))))))
+
+(defun parity-error (function)
+  "Return the kubernetes-error FUNCTION signals, or NIL."
+  (handler-case (progn (funcall function) nil)
+    (gr8s.model:kubernetes-error (condition) condition)))
+
+(test not-found-and-already-exists-are-worded-as-upstream
+  (let ((missing (parity-error (lambda () (gr8s.resources::core-resource-not-found "configmaps" "x")))))
+    (is (= 404 (gr8s.model:kubernetes-error-status-code missing)))
+    (is (equal "configmaps \"x\" not found" (gr8s.model:kubernetes-error-message missing)))
+    (let ((details (gr8s.model:kubernetes-error-details missing)))
+      (is (equal "x" (gethash "name" details)))
+      (is (equal "configmaps" (gethash "kind" details)))
+      (is (null (nth-value 1 (gethash "group" details))) "the core group is omitted")))
+  (let ((taken (parity-error (lambda () (gr8s.resources::core-resource-already-exists "deployments" "web")))))
+    (is (= 409 (gr8s.model:kubernetes-error-status-code taken)))
+    (is (equal "deployments.apps \"web\" already exists" (gr8s.model:kubernetes-error-message taken)))
+    (is (equal "apps" (gethash "group" (gr8s.model:kubernetes-error-details taken)))))
+  (is (equal '("widgets" "example.com")
+             (multiple-value-list (gr8s.resources::core-resource-group-resource "custom:example.com/widgets"))))
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (is (equal "configmaps \"absent\" not found"
+               (gr8s.model:kubernetes-error-message
+                (parity-error (lambda () (gr8s.resources::get-core-resource store "configmaps" "default" "absent"))))))))
+
+(test an-invalid-error-names-the-object-and-carries-a-cause
+  (let* ((bare (make-condition 'gr8s.model:kubernetes-error :status-code 422 :reason "Invalid"
+                                                           :message "spec.replicas must be a nonnegative int32"))
+         (worded (gr8s.apiserver::invalid-error-with-details bare "Deployment" "apps" "bad"))
+         (details (gr8s.model:kubernetes-error-details worded))
+         (cause (aref (gethash "causes" details) 0)))
+    (is (equal "Deployment.apps \"bad\" is invalid: spec.replicas must be a nonnegative int32"
+               (gr8s.model:kubernetes-error-message worded)))
+    (is (equal '("bad" "apps" "Deployment")
+               (list (gethash "name" details) (gethash "group" details) (gethash "kind" details))))
+    (is (equal "FieldValueInvalid" (gethash "reason" cause)))
+    (is (equal "spec.replicas" (gethash "field" cause)))
+    (is (equal "spec.replicas must be a nonnegative int32" (gethash "message" cause))))
+  (is (null (gr8s.apiserver::invalid-message-field "data and binaryData overlap")))
+  (is (equal "metadata.generateName" (gr8s.apiserver::invalid-message-field "metadata.generateName is invalid")))
+  ;; A validator's bare 422 gets the details at the request boundary; a webhook's denial does not.
+  (flet ((through (message)
+           (parity-error (lambda ()
+                           (gr8s.apiserver::call-with-invalid-details
+                            "configmaps" (lambda () "cm")
+                            (lambda () (gr8s.resources::core-resource-error 422 "Invalid" message)))))))
+    (is (equal "ConfigMap \"cm\" is invalid: data is too big" (gr8s.model:kubernetes-error-message (through "data is too big"))))
+    (is (null (gr8s.model:kubernetes-error-details (through "admission webhook \"w\" denied the request: no"))))))
+
+(test generated-names-cut-the-prefix-and-use-upstreams-alphabet
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (let* ((prefix (make-string 70 :initial-element #\a))
+           (created (gr8s.resources::create-core-resource
+                     store "configmaps"
+                     (gr8s.resources::core-object "apiVersion" "v1" "kind" "ConfigMap"
+                                                  "metadata" (gr8s.resources::core-object "generateName" prefix))
+                     "default"))
+           (name (gethash "name" (gethash "metadata" created))))
+      (is (= 63 (length name)))
+      (is (equal (subseq prefix 0 58) (subseq name 0 58)))
+      (is (every (lambda (character) (find character "bcdfghjklmnpqrstvwxz2456789")) (subseq name 58))))))
+
+(test a-put-to-a-missing-object-creates-only-where-upstream-allows-it
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (dolist (resource '("roles" "rolebindings" "clusterroles" "clusterrolebindings" "serviceaccounts"
+                        "endpoints" "endpointslices" "limitranges" "leases" "events"))
+      (is-true (gr8s.apiserver::core-resource-put-creates-p store resource "default" "absent") "~A" resource))
+    (dolist (resource '("configmaps" "secrets" "deployments" "namespaces"))
+      (is (null (gr8s.apiserver::core-resource-put-creates-p store resource "default" "absent")) "~A" resource))
+    (setf (gethash (gr8s.resources::core-resource-key "roles" "default" "present") (gr8s.store::pod-store-resources store))
+          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "present" "namespace" "default")))
+    (is (null (gr8s.apiserver::core-resource-put-creates-p store "roles" "default" "present")))))
+
+(test pod-templates-get-the-probe-defaults-pods-get
+  (let* ((probe (lambda () (gr8s.resources::core-object "httpGet" (gr8s.resources::core-object "port" 80))))
+         (spec (gr8s.resources::core-object
+                "containers" (vector (gr8s.resources::core-object "name" "c" "image" "i:1"
+                                                                  "livenessProbe" (funcall probe)
+                                                                  "readinessProbe" (gr8s.resources::core-object
+                                                                                    "tcpSocket" (gr8s.resources::core-object "port" 80)
+                                                                                    "periodSeconds" 5)))
+                "initContainers" (vector (gr8s.resources::core-object "name" "i" "image" "i:1" "startupProbe" (funcall probe)))))
+         (template (gr8s.resources::core-object "metadata" (gr8s.resources::core-object) "spec" spec))
+         (defaulted (gr8s.resources::defaulted-pod-template template)))
+    (gr8s.resources::default-pod-template-spec-object spec)
+    (let* ((container (aref (gethash "containers" spec) 0))
+           (liveness (gethash "livenessProbe" container)))
+      (is (equal '(1 10 1 3) (mapcar (lambda (field) (gethash field liveness))
+                                     '("timeoutSeconds" "periodSeconds" "successThreshold" "failureThreshold"))))
+      (is (equal "HTTP" (gethash "scheme" (gethash "httpGet" liveness))))
+      (is (= 5 (gethash "periodSeconds" (gethash "readinessProbe" container))) "a set value stays")
+      (is (= 3 (gethash "failureThreshold" (gethash "startupProbe" (aref (gethash "initContainers" spec) 0))))))
+    ;; A template stored before these defaults compares equal to one stored since.
+    (is (equalp defaulted (gr8s.resources::defaulted-pod-template template)))))
+
+(test label-selectors-parse-as-upstreams-do
+  (flet ((matches (selector labels)
+           (funcall (gr8s.apiserver::core-selector-predicate selector)
+                    (gr8s.resources::core-object "metadata" (gr8s.resources::core-object
+                                                             "labels" (apply #'gr8s.resources::core-object labels))))))
+    (is-true (matches "env in(a,b)" '("env" "a")))
+    (is-true (matches "env notin (a, b)" '("env" "c")))
+    (is (not (matches "env notin(a,b)" '("env" "b"))))
+    (is-true (matches "tier,env in (a),!gone" '("env" "a" "tier" "x")))
+    (is-true (matches "n>5" '("n" "6")))
+    (is (not (matches "n > 5" '("n" "5"))))
+    (is-true (matches "n<5" '("n" "-1")))
+    (is (not (matches "n<5" '("n" "x"))) "a label that isn't an integer never matches")
+    (is (not (matches "n<5" '())))
+    (is-true (matches "a = b" '("a" "b")))
+    (is-true (matches "a==" '("a" ""))))
+  (is (= 400 (gr8s.model:kubernetes-error-status-code
+              (parity-error (lambda () (gr8s.apiserver::core-selector-predicate "n>five"))))))
+  (is (= 400 (gr8s.model:kubernetes-error-status-code
+              (parity-error (lambda () (gr8s.apiserver::core-selector-predicate "env in a")))))))
+
+(test field-selectors-read-upstreams-selectable-fields
+  (flet ((matches (selector object &optional paths)
+           (funcall (gr8s.apiserver::core-selector-predicate
+                     selector :fields t :field-paths (or paths (gr8s.apiserver::pod-selector-field-paths)))
+                    object)))
+    (let ((pod (gr8s.resources::core-object "kind" "Pod" "metadata" (gr8s.resources::core-object "name" "p")
+                                            "spec" (gr8s.resources::core-object "schedulerName" "custom")
+                                            "status" (gr8s.resources::core-object "nominatedNodeName" "n1"))))
+      (is-true (matches "spec.hostNetwork=false" pod))
+      (is-true (matches "spec.schedulerName=custom,status.nominatedNodeName=n1" pod)))
+    (let ((job (gr8s.resources::core-object "kind" "Job" "metadata" (gr8s.resources::core-object "name" "j")
+                                            "status" (gr8s.resources::core-object "succeeded" 2))))
+      (is-true (matches "status.successful=2" job (gr8s.resources::core-resource-field-paths "jobs")))
+      (is-true (matches "status.successful=0" (gr8s.resources::core-object "kind" "Job" "metadata" (gr8s.resources::core-object))
+                        (gr8s.resources::core-resource-field-paths "jobs"))))
+    (is-true (matches "status.phase=Active"
+                      (gr8s.resources::core-object "kind" "Namespace" "metadata" (gr8s.resources::core-object)
+                                                   "status" (gr8s.resources::core-object "phase" "Active"))
+                      (gr8s.resources::core-resource-field-paths "namespaces")))))
+
+(test a-pod-list-continues-from-its-token
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    ;; The first core write chooses the key tokens are signed with.
+    (gr8s.resources::create-core-resource
+     store "configmaps" (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "key")) "default")
+    (is (equal (list (gr8s.store::with-store-lock (store) (gr8s.store::pod-store-pod-revision store)) nil)
+               (multiple-value-list (gr8s.apiserver::pod-list-continuation store nil "" "" nil))))
+    (let ((token (gr8s.resources::encode-template-token store nil "app=web" "" 0 "default/a" "pods")))
+      (multiple-value-bind (revision last-key expired) (gr8s.apiserver::pod-list-continuation store nil "app=web" "" token)
+        (is (= 0 revision))
+        (is (equal "default/a" last-key))
+        (is (null expired)))
+      (is (= 400 (gr8s.model:kubernetes-error-status-code
+                  (parity-error (lambda () (gr8s.apiserver::pod-list-continuation store nil "app=db" "" token)))))
+          "a token is bound to its selectors"))))
+
+(test service-addresses-and-node-ports-come-from-above-the-static-band
+  (is (= 256 (gr8s.controllers::service-range-static-band (expt 2 20) 16 16 256)) "a /12 leaves its first 256 addresses")
+  (is (= 16 (gr8s.controllers::service-range-static-band 256 16 16 256)) "a /24 at least 16")
+  (is (= 0 (gr8s.controllers::service-range-static-band 16 16 16 256)) "a range too small has none")
+  (is (= 86 (gr8s.controllers::service-range-static-band 2768 32 16 128)) "30000-32767 leaves 30000-30085 to users"))

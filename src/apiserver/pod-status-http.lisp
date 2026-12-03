@@ -11,7 +11,7 @@
 (in-package #:gr8s.apiserver)
 
 (defparameter *pod-system-condition-types*
-  '("PodScheduled" "Initialized" "ContainersReady" "Ready" "PodResizeInProgress")
+  '("PodScheduled" "PodReadyToStartContainers" "Initialized" "ContainersReady" "Ready" "PodResizeInProgress")
   "Conditions recomputed from actual observations on every reconciliation.")
 
 (defvar *local-primary-ipv4* nil "This host's primary IPv4 address, once discovered.")

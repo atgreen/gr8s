@@ -8,8 +8,10 @@
 
 (defun pod-selector-field-paths ()
   "Return the Pod fields clients may name in field selectors."
+  ;; Upstream's pod ToSelectableFields.
   '("metadata.name" "metadata.namespace" "spec.nodeName" "spec.serviceAccountName"
-    "spec.restartPolicy" "status.phase" "status.podIP"))
+    "spec.restartPolicy" "spec.schedulerName" "spec.hostNetwork" "status.phase" "status.podIP"
+    "status.nominatedNodeName"))
 
 (defun check-pod-watch-revision-unlocked (store revision)
   "Reject REVISION when its later events are gone or have not yet been issued."

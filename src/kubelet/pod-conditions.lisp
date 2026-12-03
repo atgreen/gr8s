@@ -97,6 +97,19 @@ list as 'nothing is running': Sonobuoy's worker takes it to mean all containers 
       (when (and unreported (plusp (length reported))) (setf (gethash "phase" status) "Pending")))))
   status)
 
+(defun pod-ready-to-start-containers-status (status)
+  "Return PodReadyToStartContainers' status for an assigned Pod's STATUS: True once its sandbox is
+created and networked, else False, as generatePodReadyToStartContainersCondition decides. The
+node's runtime reports the condition from its sandbox; a report without it, such as one from
+before the node reported it, counts the sandbox networked while the Pod has an IP and is unfinished."
+  (let ((reported (find-pod-condition (gethash "conditions" status) "PodReadyToStartContainers")))
+    (cond ((and reported (member (gethash "status" reported) '("True" "False") :test #'equal))
+           (gethash "status" reported))
+          ((and (stringp (gethash "podIP" status)) (plusp (length (gethash "podIP" status)))
+                (member (gethash "phase" status) '("Pending" "Running") :test #'equal))
+           "True")
+          (t "False"))))
+
 (defun add-pod-status-conditions (store pod status)
   "Attach truthful conditions and checkpoint their history without acknowledging a revision."
   (add-declared-container-statuses pod status)
@@ -135,6 +148,8 @@ list as 'nothing is running': Sonobuoy's worker takes it to mean all containers 
                       (gethash "generation" (gethash "metadata" (pod-to-object pod)) 1))))
             ;; Until a node has the Pod, scheduling is the only thing known about it, as upstream reports.
             (when scheduled
+              ;; As the kubelet reports it (on by default since v1.29), listed after PodScheduled.
+              (condition "PodReadyToStartContainers" (pod-ready-to-start-containers-status status))
               (let ((initialized (pod-initialization-complete-p pod status))
                     (incomplete (unless (pod-initialization-complete-p pod status)
                                   (loop for spec across (pod-init-containers pod)

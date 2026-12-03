@@ -76,6 +76,85 @@ meaning to.
   retry it as a conflict.
 - A watch without `timeoutSeconds` lasts 30 to 60 minutes, as upstream's does, not 5.
   Any positive `timeoutSeconds` is accepted; values over 3600 were refused.
+- A failing image pull backs off as the kubelet's does: 10 seconds, doubling with each
+  failure in a row to 5 minutes, and back to 10 seconds after a pull succeeds. It
+  retried every 10 seconds however long the registry kept refusing.
+- Under pull policy Always each container start pulls the image again, as the kubelet
+  re-resolves the tag on every start. Only the containers that waited for a pull start
+  on it; a pull finished within the last minute satisfied any start.
+- Pods carry the `PodReadyToStartContainers` condition, after `PodScheduled`: False
+  until the node has made the Pod's sandbox and given it a network, then True, as the
+  kubelet has reported since v1.29.
+- A Pod past its `activeDeadlineSeconds` is stopped as a deleted Pod is: preStop hooks
+  run and its containers get its `terminationGracePeriodSeconds`. They were killed at
+  once. It stays Failed with reason DeadlineExceeded and is not started again.
+- A container whose postStart hook fails is stopped as upstream's killContainer stops
+  it: its preStop hook runs and it gets the Pod's grace period, at least 2 seconds.
+  The hook was skipped.
+- A rolling update never scales its new ReplicaSet down to make room under `maxSurge`;
+  as upstream's NewRSNewReplicas does, it waits for the old ReplicaSets to shrink. When
+  the old ones held more than the surge allowed, the new ReplicaSet lost ready Pods.
+- A Deployment's Progressing condition takes upstream's reasons: NewReplicaSetCreated
+  (`Created new replica set "x"`) when the controller makes the ReplicaSet,
+  FoundNewReplicaSet when it adopts one and has no condition yet, DeploymentPaused and
+  DeploymentResumed (status Unknown), ReplicaSetUpdated, NewReplicaSetAvailable and
+  ProgressDeadlineExceeded. Progress means more updated, ready or available replicas, or
+  fewer old ones, as upstream tests it. A changed generation, or fewer replicas of any
+  kind, no longer restarts the progress deadline. A Deployment without a progress deadline
+  has no Progressing condition.
+- A StatefulSet with `whenScaled: Delete` deletes only the claims of Pods it scaled away.
+  As upstream does, it hands a condemned Pod's claims to that Pod with an owner
+  reference, dropping its own, and they go when the Pod has gone. A Pod back in range
+  takes its claim back. Before this, every claim named for an ordinal out of range was
+  deleted, including ones made beforehand for ordinals the set never ran.
+- A CronJob that missed more than 100 start times records a Warning
+  TooManyMissedTimes event, as upstream does, and still starts the latest.
+- An unschedulable Pod that may preempt is told why preemption didn't help, as
+  upstream's scheduler tells it: `0/3 nodes are available: 3 Insufficient cpu.
+  preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.`
+  A node refused for a reason no eviction resolves is reported as `Preemption is not
+  helpful for scheduling.` Each node reports only the first filter refusing it, in
+  upstream's order (NodeUnschedulable, TaintToleration, NodeAffinity, NodePorts,
+  NodeResourcesFit, then volumes, topology spread and inter-Pod affinity). A cordoned,
+  full node was reported as full.
+- Preemption honours PodDisruptionBudgets as upstream's does. On each node it tries
+  hardest to keep the Pods whose eviction would take a budget below zero, and it picks
+  the node with the fewest budget violations before comparing the victims' priorities.
+  Budgets were ignored.
+- NotFound and AlreadyExists are worded as upstream's: `configmaps "x" not found` and
+  `deployments.apps "web" already exists`, with details naming the object, its group
+  and its resource. They read `ConfigMap ns/x was not found`. Pods and Nodes say
+  `pods "x" not found` and `nodes "x" not found` too.
+- A 422 Invalid from creating, replacing or patching an object names it as upstream's
+  does, `Deployment.apps "bad" is invalid: <reason>`, and carries details with a
+  FieldValueInvalid cause, so clients that show causes have one to show.
+- A PUT to an object that doesn't exist creates it, answering 201, for the kinds whose
+  upstream strategy allows it: Roles, ClusterRoles and their bindings, ServiceAccounts,
+  Services, Endpoints, EndpointSlices, LimitRanges, Leases and Events. It needs create
+  permission as well as update. Other kinds still answer 404.
+- A generated name keeps at most 58 characters of `generateName` and adds five from
+  upstream's alphabet (`bcdfghjklmnpqrstvwxz2456789`), so it fits a DNS label. The
+  generic path added five hex characters to the whole prefix.
+- Probes in a Pod template, as in a Deployment, StatefulSet, DaemonSet, Job, CronJob,
+  ReplicationController or PodTemplate, get upstream's defaults: `timeoutSeconds` 1,
+  `periodSeconds` 10, `successThreshold` 1 and `failureThreshold` 3. Only Pods got them.
+  A template stored without them is compared defaulted, so gaining them rolls nothing.
+- Label selectors take upstream's grammar: `key>5` and `key<5` compare integer labels,
+  and `in`/`notin` need no space before the parenthesis (`env in(a,b)`).
+- Field selectors take upstream's selectable fields: for Pods `spec.schedulerName`,
+  `spec.hostNetwork` and `status.nominatedNodeName`; `status.phase` for Namespaces;
+  `status.successful` for Jobs; and `status.replicas` for ReplicaSets and
+  ReplicationControllers.
+- A Pod list honours `limit` and `continue`, with the tokens other lists use and 410
+  Expired once its revision is gone. It returned every Pod. Each page shows the Pods as
+  they are when it is read, resuming after the last one returned.
+- A Service's ClusterIP and NodePort are allocated as upstream allocates them
+  (KEP-3070, KEP-3668): from above a static band at the start of the range, and only
+  then from the band. The band is size/16 addresses (16 to 256), or size/32 ports (16
+  to 128, so 30000-30085). Allocation started from the bottom, so a chart asking for
+  `nodePort: 30000` or a low fixed clusterIP often found it taken. gr8s takes the
+  lowest free value in a band where upstream picks at random, so allocation stays
+  reproducible.
 
 ### Fixed
 

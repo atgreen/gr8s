@@ -163,6 +163,10 @@ An HA member does nothing here: its Events leave when a transaction is applied
           ;; pkg/apis/core/v1 Secret field label conversion; controllers (e.g. the
           ;; prometheus-operator) watch secrets by type!=kubernetes.io/dockercfg.
           (when (equal resource "secrets") '("type"))
+          ;; Upstream's namespace, Job and replica-set ToSelectableFields.
+          (when (equal resource "namespaces") '("status.phase"))
+          (when (equal resource "jobs") '("status.successful"))
+          (when (member resource '("replicasets" "replicationcontrollers") :test #'equal) '("status.replicas"))
           ;; pkg/apis/certificates/v1 field label conversions; signers watch by signerName.
           (when (equal resource "podcertificaterequests") '("spec.signerName" "spec.podName" "spec.nodeName"))
           (when (equal resource "events")

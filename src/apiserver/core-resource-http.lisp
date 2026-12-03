@@ -91,8 +91,27 @@
     (push (string-trim " " (subseq selector start)) terms)
     (nreverse terms)))
 
-(defun core-selector-field-value (object path)
-  "Read a supported scalar field path using Kubernetes selector string values."
+(defparameter +core-selector-field-renames+
+  '(("Pod" "spec.hostNetwork" "spec.hostNetwork" "false")
+    ("Node" "spec.unschedulable" "spec.unschedulable" "false")
+    ("Job" "status.successful" "status.succeeded" "0")
+    ("ReplicaSet" "status.replicas" "status.replicas" "0")
+    ("ReplicationController" "status.replicas" "status.replicas" "0"))
+  "(kind selector-path object-path default) for selectable fields upstream reads from
+   a typed field: a bool or int32 that reads false or 0 when the JSON omits it, and a
+   Job's status.successful, which upstream's ToSelectableFields reads from
+   status.succeeded.")
+
+(defun core-selector-field-value (object path &optional renamed)
+  "Read a supported scalar field path using Kubernetes selector string values.
+   RENAMED is true when PATH is already a +core-selector-field-renames+ object path."
+  (let ((rename (and (not renamed)
+                     (find-if (lambda (entry)
+                                (and (equal path (second entry)) (equal (gethash "kind" object) (first entry))))
+                              +core-selector-field-renames+))))
+    (when rename
+      (let ((value (core-selector-field-value object (third rename) t)))
+        (return-from core-selector-field-value (if (equal value "") (fourth rename) value)))))
   (when (equal "Event" (gethash "kind" object))
     (cond ((equal path "source")
            (return-from core-selector-field-value
@@ -111,41 +130,101 @@
     (cond ((stringp value) value) ((eq value t) "true") ((null value) "false")
           ((eq value 'null) "") ((numberp value) (write-to-string value)) (t ""))))
 
+(defun core-label-selector-tokens (term)
+  "Lex label selector TERM as upstream's labels lexer does: an identifier runs until
+   whitespace or one of !=<>(), and the operators are !, =, ==, !=, <, >, (, ) and the
+   comma. Return identifiers as strings and operators as keywords, so `env in(a,b)`
+   lexes the same as `env in (a, b)`."
+  (let ((tokens nil) (index 0) (end (length term)))
+    (flet ((separator-p (character)
+             (or (find character "!=<>(),") (member character '(#\Space #\Tab #\Return #\Newline)))))
+      (loop
+        (loop while (and (< index end) (member (char term index) '(#\Space #\Tab #\Return #\Newline)))
+              do (incf index))
+        (when (>= index end) (return (nreverse tokens)))
+        (let ((character (char term index)))
+          (if (find character "!=<>(),")
+              (let ((double (and (find character "!=") (< (1+ index) end) (char= #\= (char term (1+ index))))))
+                (push (if double
+                          (if (char= character #\!) :not-equal :equal)
+                          (ecase character
+                            (#\! :bang) (#\= :equal) (#\< :lt) (#\> :gt)
+                            (#\( :open) (#\) :close) (#\, :comma)))
+                      tokens)
+                (incf index (if double 2 1)))
+              (let ((stop (or (position-if #'separator-p term :start index) end)))
+                (push (subseq term index stop) tokens)
+                (setf index stop))))))))
+
+(defun core-label-selector-term (term)
+  "Parse one label selector TERM as upstream's k8s.io/apimachinery labels parser does,
+   returning (values KEY OPERATION VALUES). OPERATION is :present, :absent, :equal,
+   :not-equal, :in, :not-in, :gt or :lt; VALUES is a list of strings, or the integer
+   bound for :gt and :lt. Signals a 400 on a malformed term."
+  (let ((tokens (core-label-selector-tokens term)))
+    (flet ((invalid () (core-resource-error 400 "BadRequest" "Unsupported selector ~S" term)))
+      (when (eq :bang (first tokens))
+        (unless (and (stringp (second tokens)) (null (cddr tokens))) (invalid))
+        (return-from core-label-selector-term (values (second tokens) :absent nil)))
+      (let ((key (pop tokens)) (operator (pop tokens)))
+        (unless (stringp key) (invalid))
+        (cond ((null operator) (values key :present nil))
+              ((member operator '(:equal :not-equal))
+               ;; One value, or none: `key=` selects the empty value.
+               (unless (or (null tokens) (and (stringp (first tokens)) (null (rest tokens)))) (invalid))
+               (values key operator (list (or (first tokens) ""))))
+              ((member operator '(:gt :lt))
+               (let* ((text (first tokens))
+                      (bound (and (stringp text) (null (rest tokens))
+                                  (ignore-errors (parse-integer text)))))
+                 (unless bound
+                   (core-resource-error 400 "BadRequest" "for 'Gt', 'Lt' operators, the value must be an integer"))
+                 (values key operator bound)))
+              ((member operator '("in" "notin") :test #'equal)
+               (unless (and (eq :open (first tokens)) (eq :close (car (last tokens)))
+                            (notany (lambda (token) (member token '(:open :close)))
+                                    (butlast (rest tokens))))
+                 (core-resource-error 400 "BadRequest" "Invalid set selector"))
+               ;; The comma-separated identifiers inside the parentheses; an empty one is "".
+               (let ((values nil) (current nil))
+                 (dolist (token (append (butlast (rest tokens)) (list :comma)))
+                   (cond ((eq token :comma) (push (or current "") values) (setf current nil))
+                         ((and (stringp token) (null current)) (setf current token))
+                         (t (invalid))))
+                 (values key (if (equal operator "in") :in :not-in) (nreverse values))))
+              (t (invalid)))))))
+
+(defun core-field-selector-term (term)
+  "Parse one field selector TERM, returning (values KEY OPERATION VALUES) as
+   CORE-LABEL-SELECTOR-TERM does; the caller accepts only :equal and :not-equal."
+  (let* ((not-in (search " notin " term)) (in (search " in " term))
+         (not-equal (search "!=" term)) (equal-sign (position #\= term))
+         (set-position (or not-in in))
+         (key (string-trim " " (cond (set-position (subseq term 0 set-position))
+                                     (not-equal (subseq term 0 not-equal))
+                                     (equal-sign (subseq term 0 equal-sign))
+                                     ((and (plusp (length term)) (char= #\! (char term 0))) (subseq term 1))
+                                     (t term))))
+         (operation (cond (set-position :in) (not-equal :not-equal)
+                          (equal-sign :equal) (t :present)))
+         (values (when (and (not set-position) (or not-equal equal-sign))
+                   (list (subseq term (+ (or not-equal equal-sign)
+                                         (if (or not-equal (search "==" term)) 2 1)))))))
+    (values key operation values)))
+
 (defun core-selector-predicate (selector &key fields (field-paths '("metadata.name" "metadata.namespace")))
   "Compile a label SELECTOR (or, with FIELDS true, a field selector over
    FIELD-PATHS) into a predicate of one object that is true when every term
-   matches. Supports =, ==, !=, set-based in/notin, and presence/absence; a
-   field selector allows only =/!= on the whitelisted FIELD-PATHS. Signals a 400
-   on an empty key or an unsupported term or operator. A NIL or empty selector
-   yields a predicate that is always true."
+   matches. A label selector takes upstream's grammar: =, ==, !=, set-based
+   in/notin, presence/absence and the integer comparisons > and <. A field
+   selector allows only =/!= on the whitelisted FIELD-PATHS. Signals a 400 on an
+   empty key or an unsupported term or operator. A NIL or empty selector yields a
+   predicate that is always true."
   (let ((predicates nil))
     (unless (or (null selector) (string= "" selector))
       (dolist (term (core-selector-terms selector))
-        (let* ((not-in (search " notin " term)) (in (search " in " term))
-               (not-equal (search "!=" term)) (equal-sign (position #\= term))
-               (set-position (or not-in in))
-               (key (string-trim " " (cond (set-position (subseq term 0 set-position))
-                                           (not-equal (subseq term 0 not-equal))
-                                           (equal-sign (subseq term 0 equal-sign))
-                                           ((and (plusp (length term)) (char= #\! (char term 0))) (subseq term 1))
-                                           (t term))))
-               (operation (cond (not-in :not-in) (in :in) (not-equal :not-equal)
-                                (equal-sign :equal) ((and (plusp (length term)) (char= #\! (char term 0))) :absent)
-                                (t :present)))
-               (values
-                 (cond
-                   (set-position
-                    (let* ((offset (+ set-position (if not-in 7 4)))
-                           (value (string-trim " " (subseq term offset))))
-                      (unless (and (>= (length value) 2) (char= #\( (char value 0))
-                                   (char= #\) (char value (1- (length value)))))
-                        (core-resource-error 400 "BadRequest" "Invalid set selector"))
-                      (mapcar (lambda (item) (string-trim " " item))
-                              (uiop:split-string (subseq value 1 (1- (length value))) :separator '(#\,)))))
-                   ((or not-equal equal-sign)
-                    (list (subseq term (+ (or not-equal equal-sign)
-                                         (if (or not-equal (search "==" term)) 2 1)))))
-                   (t nil))))
+        (multiple-value-bind (key operation values)
+            (if fields (core-field-selector-term term) (core-label-selector-term term))
           (when (or (zerop (length key))
                     (and fields (or (not (member key field-paths :test #'string=))
                                     (not (member operation '(:equal :not-equal))))))
@@ -156,13 +235,18 @@
                            (labels (gethash "labels" metadata))
                            (value (if fields
                                       (core-selector-field-value object key)
-                                      (and labels (gethash key labels))))
-                           (matches (and value (member value values :test #'string=))))
+                                      (and labels (gethash key labels)))))
                       (case operation
-                        ((:equal :in) matches)
-                        ((:not-equal :not-in) (not matches))
+                        ((:equal :in) (and value (member value values :test #'string=)))
+                        ((:not-equal :not-in) (not (and value (member value values :test #'string=))))
                         (:present (not (null value)))
-                        (:absent (null value)))))) predicates))))
+                        (:absent (null value))
+                        ;; Upstream compares a label that parses as a 64-bit integer; any other never matches.
+                        ((:gt :lt)
+                         (let ((number (and (stringp value) (every (lambda (c) (or (digit-char-p c) (find c "+-"))) value)
+                                            (ignore-errors (parse-integer value)))))
+                           (and number (if (eq operation :gt) (> number values) (< number values)))))))))
+                predicates))))
     (lambda (object) (every (lambda (predicate) (funcall predicate object)) predicates))))
 
 (defun core-resource-list-response (store resource namespace)
@@ -397,6 +481,97 @@ JSON merge replaced each list whole, dropping its other entries' fields."
                              (subseq group 0 (or (position #\. group) (length group))) version (second type))))
           (ignore-errors (gr8s.resources::template-schema name)))))))
 
+(defun invalid-message-field (message)
+  "Return the field path MESSAGE starts with, such as metadata.generateName in
+   \"metadata.generateName is invalid\", or NIL when it starts with none."
+  (let* ((end (or (position-if (lambda (character) (member character '(#\Space #\:))) message)
+                  (length message)))
+         (word (subseq message 0 end)))
+    (when (and (plusp (length word)) (lower-case-p (char word 0)) (find #\. word)
+               (every (lambda (character) (or (alphanumericp character) (find character ".[]-_/"))) word)
+               (not (char= #\. (char word (1- (length word))))))
+      word)))
+
+(defun invalid-error-with-details (condition kind group name)
+  "Return CONDITION, a 422 Invalid without details, anew as upstream's NewInvalid words it:
+   `Deployment.apps \"bad\" is invalid: <message>`, with details naming the object (its
+   Kind, as upstream's Invalid does) and one FieldValueInvalid cause carrying the
+   original message and, when it starts with one, the field. A message that already
+   says \"... is invalid: \" is kept, and its cause is what follows."
+  (let* ((message (kubernetes-error-message condition))
+         (prefix (format nil "~A ~S is invalid: " (gr8s.model:qualified-resource-name kind group) (or name "")))
+         ;; A validator that already names the object, as CRD rules do, keeps its wording.
+         (marker (search " is invalid: " message))
+         (body (if marker (subseq message (+ marker (length " is invalid: "))) message))
+         (cause (core-object "reason" "FieldValueInvalid" "message" body))
+         (field (invalid-message-field body))
+         (details (gr8s.model:resource-status-details kind group name)))
+    (when field (setf (gethash "field" cause) field))
+    (setf (gethash "causes" details) (vector cause))
+    (make-condition 'kubernetes-error :status-code 422 :reason "Invalid"
+                                      :message (if marker message (concatenate 'string prefix body))
+                                      :details details)))
+
+(defun call-with-invalid-details (resource name thunk)
+  "Call THUNK, giving a 422 Invalid it signals without details upstream's message and
+   details for NAME (a function returning the object's name) in RESOURCE. Most
+   validators signal a bare message; this is the one place that names the object.
+   Admission denials, which upstream words its own way, pass unchanged."
+  (multiple-value-bind (kind group)
+      (ignore-errors (values (core-resource-kind resource)
+                             (nth-value 1 (gr8s.resources::core-resource-group-resource resource))))
+    (if (null kind)
+        (funcall thunk)
+        (handler-bind ((kubernetes-error
+                         (lambda (condition)
+                           (let ((message (kubernetes-error-message condition)))
+                             (when (and (eql 422 (kubernetes-error-status-code condition))
+                                        (equal "Invalid" (kubernetes-error-reason condition))
+                                        (null (kubernetes-error-details condition))
+                                        (stringp message)
+                                        (not (uiop:string-prefix-p "admission webhook " message))
+                                        (not (search " is forbidden: " message)))
+                               (error (invalid-error-with-details condition kind group (funcall name))))))))
+          (funcall thunk)))))
+
+(defparameter +create-on-update-resources+
+  '("roles" "clusterroles" "rolebindings" "clusterrolebindings" "serviceaccounts" "services"
+    "endpoints" "endpointslices" "limitranges" "leases" "events")
+  "Collections whose upstream update strategy answers true to AllowCreateOnUpdate: a PUT to
+   an object that doesn't exist creates it. Every other kind answers 404.")
+
+(defun core-resource-put-creates-p (store resource namespace name)
+  "Return whether a PUT of NAME should create it: RESOURCE allows create on update and
+   nothing by that name exists."
+  (and (member resource +create-on-update-resources+ :test #'equal)
+       (handler-case (progn (get-core-resource store resource namespace name) nil)
+         (kubernetes-error (condition)
+           (if (eql 404 (kubernetes-error-status-code condition)) t (error condition))))))
+
+(defun core-resource-put-create (store resource namespace name replacement path dry-run)
+  "Create REPLACEMENT, PUT to missing NAME, as upstream's Store.Update does for a kind that
+   allows create on update, and answer 201. As upstream does, the body's name must match
+   the URL's, the caller needs create permission as well as update, and a resourceVersion
+   the client sent is not kept."
+  (let ((metadata (or (gethash "metadata" replacement)
+                      (setf (gethash "metadata" replacement) (core-object)))))
+    (unless (hash-table-p metadata) (core-resource-error 400 "BadRequest" "metadata must be an object"))
+    (let ((body-name (gethash "name" metadata)))
+      (cond ((member body-name '(nil null "") :test #'equal) (setf (gethash "name" metadata) name))
+            ((not (equal body-name name))
+             (core-resource-error 400 "BadRequest" "the name of the object (~A) does not match the name on the URL (~A)"
+                                  body-name name))))
+    (remhash "resourceVersion" metadata)
+    (when *authenticated-api-identity*
+      (multiple-value-bind (plural group) (gr8s.resources::core-resource-group-resource resource)
+        (unless (service-account-authorized-p store *authenticated-api-identity* "create" group plural name namespace path)
+          (forbidden-request-error (api-identity-username *authenticated-api-identity*)
+                                   "create" group plural name namespace path))))
+    (json-response
+     (complete-created-bootstrap-resource
+      store resource (admitted-create-core-resource store resource replacement namespace :dry-run dry-run) dry-run)
+     201)))
+
 (defun dispatch-core-resource-request (store path method)
   "Route and serve one core-resource request. Resolves PATH to (resource
    namespace name), validates the namespace and name for the resource kind,
@@ -429,19 +604,37 @@ JSON merge replaced each list whole, dropping its other entries' fields."
         ((and writable-scope name (eq method :get))
          (let ((object (get-core-resource store resource namespace name)))
            (unless (gr8s.resources::gr8-user-may-see-p store resource object *authenticated-api-identity*)
-             (core-resource-error 404 "NotFound" "~A ~S not found" resource name))
+             (gr8s.resources::core-resource-not-found resource name))
            (json-response object)))
         ((and writable-scope (null name) (eq method :post))
-         (json-response
-          (complete-created-bootstrap-resource
-           store resource
-           (admitted-create-core-resource store resource (core-resource-request-object (core-resource-kind resource)) namespace :dry-run dry-run)
-           dry-run) 201))
+         (let ((input nil))
+           (call-with-invalid-details
+            resource (lambda () (let ((metadata (and (hash-table-p input) (gethash "metadata" input))))
+                                  (and (hash-table-p metadata) (stringp (gethash "name" metadata)) (gethash "name" metadata))))
+            (lambda ()
+              (setf input (core-resource-request-object (core-resource-kind resource)))
+              (json-response
+               (complete-created-bootstrap-resource
+                store resource (admitted-create-core-resource store resource input namespace :dry-run dry-run) dry-run)
+               201)))))
         ((and writable-scope name (eq method :put))
-         (let ((replacement (core-resource-request-object (core-resource-kind resource))))
-           (json-response (admitted-update-core-resource store resource namespace name
-                                                        (lambda (old) (declare (ignore old)) replacement) :dry-run dry-run))))
-        ((and writable-scope name (eq method :patch)) (core-resource-patch-response store resource namespace name dry-run))
+         (call-with-invalid-details
+          resource (lambda () name)
+          (lambda ()
+            (let ((replacement (core-resource-request-object (core-resource-kind resource))))
+              (flet ((update ()
+                       (json-response (admitted-update-core-resource store resource namespace name
+                                                                    (lambda (old) (declare (ignore old)) replacement)
+                                                                    :dry-run dry-run))))
+                (if (core-resource-put-creates-p store resource namespace name)
+                    ;; Another writer may create it first; the PUT then updates what it made.
+                    (handler-case (core-resource-put-create store resource namespace name replacement path dry-run)
+                      (kubernetes-error (condition)
+                        (if (equal "AlreadyExists" (kubernetes-error-reason condition)) (update) (error condition))))
+                    (update)))))))
+        ((and writable-scope name (eq method :patch))
+         (call-with-invalid-details resource (lambda () name)
+                                    (lambda () (core-resource-patch-response store resource namespace name dry-run))))
         ((and writable-scope (null name)
               (core-resource-delete-collection-p resource)
               (eq method :delete))

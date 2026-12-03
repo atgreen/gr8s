@@ -18,7 +18,7 @@
                    "EVALUATE-CEL-CONDITION")
                   ("CL-CRONEXPR"
                    "+UNIX-EPOCH-UNIVERSAL+" "FORMAT-CRON-TIME" "INVALID-CRON-SCHEDULE"
-                   "LOAD-CRON-ZONE" "MOST-RECENT-CRON-TIME" "PARSE-CRON")
+                   "LOAD-CRON-ZONE" "MOST-RECENT-CRON-TIME" "NEXT-CRON-TIME" "PARSE-CRON")
                   ("CL-RTNETLINK"
                    "NETLINK-READ-INTEGER" "NETWORK-ADDRESS-WIRE-VALUES")
                   ("GR8S.APISERVER"

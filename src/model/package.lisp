@@ -25,6 +25,10 @@
    #:kubernetes-error-message
    #:kubernetes-error-reason
    #:kubernetes-error-status-code
+   #:qualified-resource-name
+   #:resource-already-exists-error
+   #:resource-not-found-error
+   #:resource-status-details
    #:make-container-spec
    #:make-node-record
    #:make-pod

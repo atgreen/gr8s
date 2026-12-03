@@ -35,6 +35,14 @@
   (default-json-field action "path" "/")
   (default-json-field action "scheme" "HTTP"))
 
+(defun default-probe-object (probe)
+  "SetDefaults_Probe: a zero or missing timeoutSeconds, periodSeconds, successThreshold or
+failureThreshold takes 1, 10, 1 or 3. A Pod's probes got these when it was parsed; a template's
+probes now get them too, so a Deployment's or Job's template reads back as upstream's does."
+  (loop for (field default) in '(("timeoutSeconds" 1) ("periodSeconds" 10) ("successThreshold" 1) ("failureThreshold" 3))
+        when (member (gethash field probe) '(nil null 0))
+          do (setf (gethash field probe) default)))
+
 (defun default-container-object (container)
   "Default one container, init container or ephemeral container object."
   (when (stringp (gethash "image" container))
@@ -50,6 +58,7 @@
   (dolist (kind '("livenessProbe" "readinessProbe" "startupProbe"))
     (let ((probe (json-child container kind)))
       (when probe
+        (default-probe-object probe)
         (default-http-get-action (json-child probe "httpGet"))
         (default-json-pointer-field (json-child probe "grpc") "service" ""))))
   (let ((lifecycle (json-child container "lifecycle")))

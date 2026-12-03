@@ -155,6 +155,16 @@ IPAddress object that isn't a stale one of the allocator's. NIL when it is free.
                    (not (equal (ip-address-parent-service claim) (list namespace name))))
           (format nil "IPAddress ~A" address)))))
 
+(defun service-range-static-band (size divisor minimum maximum)
+  "Return how many of a range's SIZE values, from its start, form its static band, as
+upstream's allocators split a range (KEP-3070 for Service IPs, KEP-3668 for NodePorts):
+SIZE/DIVISOR (16 for IPs, 32 for ports) clamped to MINIMUM..MAXIMUM, none for a range too small.
+An address or port picked for a Service is taken from above that band while any is free,
+leaving the band to those a user chooses, so a chart's fixed nodePort or clusterIP rarely
+finds one an earlier Service was given. Upstream picks at random within a band; gr8s takes
+the lowest free value there, so that allocation stays reproducible."
+  (if (< size (* 2 minimum)) 0 (min maximum (max minimum (floor size divisor)))))
+
 (defun allocate-service-ip-unlocked (store family)
   "Choose a free service IP from STORE's ServiceCIDRs while the caller holds the durable store
 transaction lock: the default range first, from offset 10 as before, then the others in name order.
@@ -169,12 +179,17 @@ An address is taken by a Service or by an IPAddress object that isn't a stale on
     (loop for (name range-family network prefix) in (service-cidr-prefixes store)
           for bits = (if (equal range-family "IPv6") 128 32)
           for size = (ash 1 (- bits prefix))
+          for first = (if (equal name +default-service-cidr-name+) (min 10 (max 1 (- size 2))) 1)
+          for end = (if (<= size 2) size (1- size))
+          for static = (max first (min end (service-range-static-band size 16 16 256)))
           when (equal family range-family)
-          do (loop for offset from (if (equal name +default-service-cidr-name+) (min 10 (max 1 (- size 2))) 1)
-                   below (if (<= size 2) size (1- size))
-                   for value = (+ network offset)
-                   for address = (format-service-address family value)
-                   unless (gethash address used) do (return-from allocate-service-ip-unlocked address)))
+          do (flet ((try (from below)
+                      (loop for offset from from below below
+                            for address = (format-service-address family (+ network offset))
+                            unless (gethash address used) do (return-from allocate-service-ip-unlocked address))))
+               ;; The dynamic band above the static one first, then the static band.
+               (try static end)
+               (try first static)))
     (core-resource-error 503 "ServiceUnavailable" "~A Service address pool is exhausted" family)))
 
 (defun service-ip-address-object (address namespace name)
@@ -341,10 +356,16 @@ An address someone else's IPAddress already names is left alone."
                      (remhash "nodePort" port)))
         (loop for port across ports
               unless (or (not allocate) (gethash "nodePort" port))
-                do (let ((number (loop for candidate from +node-port-minimum+ to +node-port-maximum+
-                                       unless (or (gethash candidate used) (find candidate mine :key #'car))
-                                         return candidate
-                                       finally (core-resource-error 503 "ServiceUnavailable" "NodePort range is exhausted"))))
+                do (let* ((static (+ +node-port-minimum+
+                                     (service-range-static-band (1+ (- +node-port-maximum+ +node-port-minimum+)) 32 16 128)))
+                          (number (flet ((free (from to)
+                                           (loop for candidate from from to to
+                                                 unless (or (gethash candidate used) (find candidate mine :key #'car))
+                                                   return candidate)))
+                                    ;; The dynamic band above the static one first, then the static band.
+                                    (or (free static +node-port-maximum+)
+                                        (free +node-port-minimum+ (1- static))
+                                        (core-resource-error 503 "ServiceUnavailable" "NodePort range is exhausted")))))
                      (push (cons number (gethash "protocol" port)) mine)
                      (setf (gethash "nodePort" port) number)))))
     spec))

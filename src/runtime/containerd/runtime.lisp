@@ -259,9 +259,21 @@ exiting mid-call still abandon it."
           :phase (container-lifecycle-phase statuses (and sandbox (= gr8s.cri.v1::+podsandboxstate-sandbox_ready+
                                                                          (cri-pod-sandbox-info-state sandbox))))
           :container-details details
-          :status (let ((status (core-object "containerStatuses" statuses)))
+          :status (let ((status (core-object "containerStatuses" statuses
+                                             "conditions" (vector (pod-sandbox-ready-condition sandbox pod-ips)))))
                     (when (plusp (length ephemeral)) (setf (gethash "ephemeralContainerStatuses" status) ephemeral))
                     status))) state))))))
+
+(defun pod-sandbox-ready-condition (sandbox pod-ips)
+  "Return the PodReadyToStartContainers condition the kubelet reports for SANDBOX, as
+generatePodReadyToStartContainersCondition does: True once the Pod's sandbox is ready and
+networked (has POD-IPS; a hostNetwork Pod has the node's), False while one must still be made.
+The control plane keeps its transition time."
+  (core-object "type" "PodReadyToStartContainers"
+               "status" (if (and sandbox
+                                 (= gr8s.cri.v1::+podsandboxstate-sandbox_ready+ (cri-pod-sandbox-info-state sandbox))
+                                 (plusp (length pod-ips)))
+                            "True" "False")))
 
 (defun containerd-replace-uid (runtime uid)
   "Remove UID's sandbox for recreation under the same Pod, keeping its volumes."

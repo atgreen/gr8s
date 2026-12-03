@@ -59,7 +59,7 @@ unless it is a DRY-RUN, which checks everything and binds nothing (podster-g4nm.
           (when (pod-scheduling-gated-p pod)
             (core-resource-error 409 "Conflict" "pod ~A/~A has non-empty .spec.schedulingGates" namespace name))
           (unless (get-node-unlocked store (gethash "name" target))
-            (core-resource-error 404 "NotFound" "Node ~S was not found" (gethash "name" target)))
+            (gr8s.model:resource-not-found-error "nodes" (gethash "name" target)))
           (unless dry-run
             (persist-pod-assignment store pod (gethash "name" target))))))
     (json-response (core-object "kind" "Status" "apiVersion" "v1" "metadata" (core-object)

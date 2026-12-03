@@ -283,7 +283,7 @@
     ;; A missing claim is reported as the scheduler reports it.
     (let ((pod (create-pod store (storage-test-pod "orphan" "missing"))))
       (is (null (gr8s.controllers::schedule-pod store pod)))
-      (is (equal "0/1 nodes are available: 1 persistentvolumeclaim \"missing\" not found."
+      (is (equal "0/1 nodes are available: 1 persistentvolumeclaim \"missing\" not found. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.."
                  (gr8s.store::with-store-lock (store) (gr8s.resources::pod-unschedulable-message store pod)))))))
 
 

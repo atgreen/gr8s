@@ -445,7 +445,7 @@ stream in both directions."
   "Answer the kubelet reads clients make through the Node proxy. The Pod list and health come from
 the control plane's own view; anything else goes to the node's kubelet endpoint, on PORT if given."
   (unless (with-store-lock (store) (gethash name (pod-store-nodes store)))
-    (core-resource-error 404 "NotFound" "Node ~A was not found" name))
+    (gr8s.model:resource-not-found-error "nodes" name))
   (unless (member method '(:get :head))
     (core-resource-error 405 "MethodNotAllowed" "The Node proxy serves only kubelet reads"))
   (cond

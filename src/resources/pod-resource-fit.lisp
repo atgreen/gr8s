@@ -186,8 +186,43 @@ reported a resource is neutral for it (podster-ooc4)."
            (string< (gethash "creationTimestamp" (gethash "metadata" (pod-to-object left)) "")
                     (gethash "creationTimestamp" (gethash "metadata" (pod-to-object right)) "")))))
 
-(defun node-preemption-victims-unlocked (store pod node)
-  "Return the fewest lower-priority Pods to remove so POD fits NODE; second value is success."
+(defun preemption-budgets-unlocked (store)
+  "Return every PodDisruptionBudget, read in place: victims may be in any namespace.
+Call with STORE's lock held."
+  (loop for key being the hash-keys of (pod-store-resources store) using (hash-value budget)
+        when (equal "poddisruptionbudgets" (first key))
+          collect budget))
+
+(defun pdb-violating-pods (pods budgets)
+  "Return those of PODS, taken in order, whose removal takes a budget among BUDGETS below zero,
+as upstream's filterPodsWithPDBViolation counts: each Pod a budget selects spends one of its
+disruptionsAllowed, unless the budget already lists it in disruptedPods. A Pod without labels,
+a budget of another namespace and one with an empty selector match nothing."
+  (let ((allowed (make-hash-table :test #'eq)))
+    (dolist (budget budgets)
+      (setf (gethash budget allowed) (gethash "disruptionsAllowed" (gethash "status" budget (core-object)) 0)))
+    (loop for pod in pods
+          for labels = (gethash "labels" (gethash "metadata" (pod-to-object pod)))
+          when (and (hash-table-p labels) (plusp (hash-table-count labels))
+                    (let ((violated nil))
+                      (dolist (budget budgets violated)
+                        (let* ((selector (gethash "selector" (gethash "spec" budget)))
+                               (status (gethash "status" budget (core-object)))
+                               (disrupted (gethash "disruptedPods" status)))
+                          (when (and (equal (pod-namespace pod) (gethash "namespace" (gethash "metadata" budget)))
+                                     (hash-table-p selector)
+                                     (or (plusp (hash-table-count (gethash "matchLabels" selector (core-object))))
+                                         (plusp (length (gethash "matchExpressions" selector #()))))
+                                     (workload-selector-matches-p selector labels)
+                                     (not (and (hash-table-p disrupted) (nth-value 1 (gethash (pod-name pod) disrupted)))))
+                            (when (minusp (decf (gethash budget allowed)))
+                              (setf violated t)))))))
+            collect pod)))
+
+(defun node-preemption-victims-unlocked (store pod node &key budgets)
+  "Return the fewest lower-priority Pods to remove so POD fits NODE; second value is success.
+As upstream's SelectVictimsOnNode, Pods whose removal would violate one of BUDGETS, the
+PodDisruptionBudgets, are reprieved first, and the third value counts those still victims."
   (let* ((priority (pod-spec-priority pod))
          (requests (pod-requests-table pod))
          (allocatable (node-allocatable-table node))
@@ -205,23 +240,29 @@ reported a resource is neutral for it (podster-ooc4)."
                        (nominated-pods-unlocked store (node-record-name node) pod))))
     (unless (resource-fit-p requests allocatable kept)
       (return-from node-preemption-victims-unlocked (values nil nil)))
-    (let ((victims nil))
-      (dolist (candidate removable)
-        (if (resource-fit-p requests allocatable (cons candidate kept))
-            (push candidate kept)
-            (push candidate victims)))
-      (values (nreverse victims) t))))
+    (let* ((victims nil)
+           (violating (pdb-violating-pods removable budgets))
+           (violations 0))
+      (dolist (candidate (append violating (remove-if (lambda (pod) (member pod violating :test #'eq)) removable)))
+        (cond ((resource-fit-p requests allocatable (cons candidate kept))
+               (push candidate kept))
+              (t (push candidate victims)
+                 (when (member candidate violating :test #'eq) (incf violations)))))
+      (values (nreverse victims) t violations))))
 
 (defun preemption-plan-better-p (left right)
-  "Prefer sacrificing the lowest priorities, then the fewest Pods, then a stable node name."
+  "Prefer the fewest PodDisruptionBudget violations, as upstream's pickOneNodeForPreemption
+first does, then sacrificing the lowest priorities, then the fewest Pods, then a stable node name.
+A plan is (violations node . victims)."
   (flet ((score (plan)
-           (let ((victims (cdr plan)))
-             (list (if victims (reduce #'max (mapcar #'pod-spec-priority victims)) most-negative-fixnum)
+           (let ((victims (cddr plan)))
+             (list (car plan)
+                   (if victims (reduce #'max (mapcar #'pod-spec-priority victims)) most-negative-fixnum)
                    (reduce #'+ (mapcar #'pod-spec-priority victims))
                    (length victims)))))
     (loop for a in (score left) for b in (score right)
           do (cond ((< a b) (return t)) ((> a b) (return nil)))
-          finally (return (string< (node-record-name (car left)) (node-record-name (car right)))))))
+          finally (return (string< (node-record-name (cadr left)) (node-record-name (cadr right)))))))
 
 (defun pod-awaiting-preemption-p (store pod)
   "Return whether POD already preempted on its nominated node and its victims are still terminating."
@@ -234,10 +275,12 @@ reported a resource is neutral for it (podster-ooc4)."
 (defun choose-preemption-unlocked (store pod nodes)
   "Return the best (node . victims) plan for POD over the placeable NODES, or NIL."
   (when (and (pod-preemption-allowed-p pod) (not (pod-awaiting-preemption-p store pod)))
-    (let ((plans (loop for node in nodes
-                       for (victims possible) = (multiple-value-list (node-preemption-victims-unlocked store pod node))
-                       when (and possible victims) collect (cons node victims))))
-      (when plans (first (sort plans #'preemption-plan-better-p))))))
+    (let* ((budgets (preemption-budgets-unlocked store))
+           (plans (loop for node in nodes
+                        for (victims possible violations)
+                          = (multiple-value-list (node-preemption-victims-unlocked store pod node :budgets budgets))
+                        when (and possible victims) collect (list* violations node victims))))
+      (when plans (cdr (first (sort plans #'preemption-plan-better-p)))))))
 
 (defun preempt-pod (store victim)
   "Record why VICTIM is being removed, then begin its ordinary graceful deletion."
