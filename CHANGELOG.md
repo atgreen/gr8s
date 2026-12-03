@@ -182,6 +182,10 @@ meaning to.
   printable ASCII other than `=` (KEP-4369). Any non-empty name was accepted, so a
   `=` in a name corrupted the runtime's `NAME=value` entry, and control and
   non-ASCII characters got through.
+- A lifecycle `sleep` may not be longer than the Pod's
+  `terminationGracePeriodSeconds`, as upstream refuses (KEP-3960). Any int64 was
+  accepted, so an abandoned hook could keep a node thread sleeping for as long as it
+  asked.
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the
