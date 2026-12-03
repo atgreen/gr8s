@@ -161,6 +161,12 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- A Node an agent registered can be deleted through the API, as upstream allows;
+  gr8s answered 409 before. Its certificates are revoked first, its agent's session
+  is closed, its Pod CIDR is freed, and Pod garbage collection removes the Pods
+  bound to it. The agent can't bring the Node back; it can enroll again with a new
+  join token. Containers it was running keep running on that machine until it is
+  stopped or deleted.
 - In HA, a worker can enroll through any control-plane member, not only the one
   `gr8s join-token` ran on. Each member publishes the worker tokens made on it to
   the replicated store within about a second, and enrollment spends a token there,

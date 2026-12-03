@@ -145,3 +145,10 @@ Document the next older release not yet reviewed.
   adds a core write to that path needs `:core-delta` added there
   (`gr8s.resources::install-core-state-delta`). Grep `tests/` for
   `consensus-commit-fn` next to the code you touched.
+- The `gr8s.apiserver` package doesn't import every store accessor
+  (`pod-store-lock`, `pod-store-nodes`): qualify them as `gr8s.store::`. An
+  undefined function only shows as a compile note and then fails at run time,
+  often in a background thread, so grep the build log for "undefined function"
+  before trusting a test run.
+- Stop a test run by its PID, not `pkill -f` on its script name: the pattern also
+  matches the shell running the `pkill`.

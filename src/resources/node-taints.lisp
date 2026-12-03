@@ -265,11 +265,27 @@ as one zone. A one-node cluster whose agent is gone therefore keeps its Pods."
               node))
            201)))))
 
-(defun delete-node-response (store name)
-  "Delete an API-registered Node; a node an agent runs on leaves by stopping that agent."
-  (let ((node (get-node store name)))
+(defun revoke-deleted-agent-nodes (store nodes)
+  "Before NODES are deleted, revoke the certificates of those an agent registered,
+   so the agent can neither keep nor reopen a session, nor re-register the Node.
+   Revocation comes first: if the deletion then fails, the node is merely shut
+   out until a retried delete removes it. Called without the store lock: in HA a
+   revocation is its own consensus write."
+  (dolist (node nodes)
     (unless (node-record-api-only node)
-      (core-resource-error 409 "Conflict" "Node ~A is registered by its agent and cannot be deleted through the API" name))
+      (revoke-node-certificates store (node-record-name node)))))
+
+(defun delete-node-response (store name)
+  "Delete a Node. One an agent registered has its certificates revoked first, and
+   its session is closed by the node server's monitor once the Node is gone; Pods
+   bound to it are then removed by Pod garbage collection, as upstream does. Its
+   Pod CIDR is free once the record is: allocation takes the first block no Node
+   holds."
+  (let ((node (get-node store name)))
     (unless (core-resource-dry-run-p)
-      (with-store-lock (store) (remove-node-unlocked store node)))
+      (revoke-deleted-agent-nodes store (list node))
+      (with-store-lock (store)
+        (let ((current (gethash name (pod-store-nodes store))))
+          (when (and current (equal (node-record-id current) (node-record-id node)))
+            (remove-node-unlocked store current)))))
     (json-response (node-api-object node))))

@@ -1994,6 +1994,25 @@ socket are released rather than leaked. Safe to call more than once."
       ;; Closing connections can run stream cleanup; never do it under the lock.
       (dolist (session sessions) (close-node-agent-session session)))))
 
+(defun evict-deleted-node-sessions (server)
+  "Close the sessions of Nodes that no longer exist: a Node deleted through the
+   API (its certificates revoked first) loses its agent's session within one
+   monitor tick, and the agent can't open another."
+  (let* ((store (node-grpc-server-store server))
+         (sessions (bt:with-lock-held ((node-grpc-server-lock server))
+                     (loop for node-name being the hash-keys of (node-grpc-server-sessions server)
+                             using (hash-value session)
+                           unless (node-agent-session-evicted-p session)
+                             collect (cons node-name session))))
+         (deleted (and store sessions
+                       (bt:with-lock-held ((gr8s.store::pod-store-lock store))
+                         (remove-if (lambda (entry) (gethash (car entry) (gr8s.store::pod-store-nodes store)))
+                                    sessions)))))
+    ;; Closing connections can run stream cleanup; never do it under a lock.
+    (loop for (node-name . session) in deleted
+          do (format *error-output* "~&gr8s: node ~A was deleted; closing its session~%" node-name)
+             (close-node-agent-session session))))
+
 (defun evict-silent-node-sessions (server now)
   "Close sessions whose peer or handler has gone quiet, so a live agent reconnects."
   ;; An agent can keep sending into a connection whose handler is stuck, and
@@ -2134,6 +2153,7 @@ socket are released rather than leaked. Safe to call more than once."
         with tokens-pruned-at = (get-universal-time)
         until (node-grpc-server-stopping-p server)
         do (evict-inadmissible-node-sessions server)
+           (evict-deleted-node-sessions server)
            (let ((now (get-universal-time)))
              (when (>= (- now tokens-published-at) +join-token-publish-interval+)
                (setf tokens-published-at now)
