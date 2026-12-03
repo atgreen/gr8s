@@ -248,6 +248,34 @@ a PersistentVolume's reference, passed with NAMESPACE NIL, may name another (pod
         (loop for key being the hash-keys of data using (hash-value value)
               collect (cons key (trivial-utf-8:utf-8-bytes-to-string (core-base64-bytes value "CSI secret"))))))))
 
+(defun csi-driver-tokens (store pod driver)
+  "Return the csi.storage.k8s.io/serviceAccount.tokens JSON the control plane minted for POD's
+use of DRIVER, or signal until it has arrived."
+  (let* ((secret (handler-case (get-core-resource store "secrets" (pod-namespace pod) (gr8s.resources::projected-token-secret-name pod))
+                   (kubernetes-error () nil)))
+         (encoded (and secret (gethash (gr8s.resources::csi-token-data-key driver) (gethash "data" secret (core-object))))))
+    (unless encoded
+      (error 'runtime-error :message (format nil "The control plane has not delivered CSI driver ~A's tokens" driver)))
+    (trivial-utf-8:utf-8-bytes-to-string (ag-grpc:base64-decode encoded))))
+
+(defun csi-driver-request-fields (store pod driver-object ephemeral)
+  "Return (values attributes secrets) a CSIDriver asks the kubelet to add to a publish, as
+upstream's does: Pod details only with podInfoOnMount (KEP-596 and the CSIDriver contract),
+and with tokenRequests a token per audience, in the volume context or, under
+serviceAccountTokenInSecrets, in the secrets (KEP-1855, KEP-5538)."
+  (let* ((spec (and driver-object (gethash "spec" driver-object)))
+         (attributes (when (and spec (eq t (gethash "podInfoOnMount" spec)))
+                       (append (csi-pod-context pod)
+                               (list (cons "csi.storage.k8s.io/ephemeral" (if ephemeral "true" "false"))))))
+         (secrets nil))
+    (when (and spec (vectorp (gethash "tokenRequests" spec)) (plusp (length (gethash "tokenRequests" spec))))
+      (let ((entry (cons "csi.storage.k8s.io/serviceAccount.tokens"
+                         (csi-driver-tokens store pod (gethash "name" (gethash "metadata" driver-object))))))
+        (if (eq t (gethash "serviceAccountTokenInSecrets" spec))
+            (push entry secrets)
+            (setf attributes (append attributes (list entry))))))
+    (values attributes secrets)))
+
 (defun csi-pod-context (pod)
   "Describe the consuming Pod, as a kubelet does for drivers that ask."
   (list (cons "csi.storage.k8s.io/pod.name" (pod-name pod))
@@ -305,19 +333,19 @@ a PersistentVolume's reference, passed with NAMESPACE NIL, may name another (pod
          (status (and attachment (gethash "status" attachment))))
     (when (and attach-required (not (and status (eq t (gethash "attached" status)))))
       (error 'runtime-error :message (format nil "CSI volume ~A is not attached to this node yet" handle)))
-    (let ((readonly (eq t (gethash "readOnly" source))))
-      (values
-       (publish-csi-volume
-        pod name :driver driver :handle handle :fs-type (gethash "fsType" source)
-        :mount-flags (gethash "mountOptions" spec)
-        :access-mode (csi-access-mode (gethash "accessModes" spec))
-        :attributes (append (csi-hash-alist (gethash "volumeAttributes" source)) (csi-pod-context pod)
-                            (list (cons "csi.storage.k8s.io/ephemeral" "false")))
-        :publish-context (and status (csi-hash-alist (gethash "attachmentMetadata" status)))
-        :stage-secrets (csi-secret-data store (gethash "nodeStageSecretRef" source) nil)
-        :publish-secrets (csi-secret-data store (gethash "nodePublishSecretRef" source) nil)
-        :readonly readonly)
-       readonly))))
+    (multiple-value-bind (extra-attributes extra-secrets) (csi-driver-request-fields store pod driver-object nil)
+      (let ((readonly (eq t (gethash "readOnly" source))))
+        (values
+         (publish-csi-volume
+          pod name :driver driver :handle handle :fs-type (gethash "fsType" source)
+          :mount-flags (gethash "mountOptions" spec)
+          :access-mode (csi-access-mode (gethash "accessModes" spec))
+          :attributes (append (csi-hash-alist (gethash "volumeAttributes" source)) extra-attributes)
+          :publish-context (and status (csi-hash-alist (gethash "attachmentMetadata" status)))
+          :stage-secrets (csi-secret-data store (gethash "nodeStageSecretRef" source) nil)
+          :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) nil) extra-secrets)
+          :readonly readonly)
+         readonly)))))
 
 (defun materialize-inline-csi-volume (store pod volume)
   "Publish a Pod's inline volume, which lives exactly as long as that Pod."
@@ -328,22 +356,23 @@ a PersistentVolume's reference, passed with NAMESPACE NIL, may name another (pod
                             (error 'runtime-error :message (format nil "CSIDriver ~A does not exist" driver))))))
     (unless (find "Ephemeral" (gethash "volumeLifecycleModes" (gethash "spec" driver-object) #()) :test #'equal)
       (error 'runtime-error :message (format nil "CSIDriver ~A does not support inline volumes" driver)))
-    (let ((readonly (eq t (gethash "readOnly" source))))
-      (values
-       (publish-csi-volume
-        pod name :driver driver
-        :handle (format nil "csi-~A"
-                        (string-downcase
-                         (octets-to-hex
-                          (ironclad:digest-sequence
-                           :sha256 (trivial-utf-8:string-to-utf-8-bytes
-                                    (format nil "~A~A" (pod-uid pod) name))))))
-        :fs-type (gethash "fsType" source) :access-mode 1
-        :attributes (append (csi-hash-alist (gethash "volumeAttributes" source)) (csi-pod-context pod)
-                            (list (cons "csi.storage.k8s.io/ephemeral" "true")))
-        :publish-secrets (csi-secret-data store (gethash "nodePublishSecretRef" source) (pod-namespace pod))
-        :readonly readonly)
-       readonly))))
+    (multiple-value-bind (extra-attributes extra-secrets) (csi-driver-request-fields store pod driver-object t)
+      (let ((readonly (eq t (gethash "readOnly" source))))
+        (values
+         (publish-csi-volume
+          pod name :driver driver
+          :handle (format nil "csi-~A"
+                          (string-downcase
+                           (octets-to-hex
+                            (ironclad:digest-sequence
+                             :sha256 (trivial-utf-8:string-to-utf-8-bytes
+                                      (format nil "~A~A" (pod-uid pod) name))))))
+          :fs-type (gethash "fsType" source) :access-mode 1
+          :attributes (append (csi-hash-alist (gethash "volumeAttributes" source)) extra-attributes)
+          :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) (pod-namespace pod))
+                                   extra-secrets)
+          :readonly readonly)
+         readonly)))))
 
 (defun csi-volume-records ()
   "Return (DIRECTORY . RECORD) for every volume this node has published, across all Pods."

@@ -541,6 +541,33 @@
       (is (equal '("ns" "sa") (multiple-value-list (gr8s.resources::service-account-username-parts "system:serviceaccount:ns:sa"))))
       (is (null (gr8s.resources::service-account-username-parts "alice"))))))
 
+(test csi-drivers-that-ask-get-a-token-per-audience
+  ;; KEP-1855: a CSIDriver's tokenRequests get the Pod's tokens, delivered as upstream's JSON.
+  (with-typed-http (store)
+    (typed-namespace "projected")
+    (typed-check 201 "/api/v1/namespaces/projected/serviceaccounts" :method :post
+      :object (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "robot")))
+    (gr8s.resources::create-core-resource
+     store "csidrivers"
+     (gr8s.resources::core-object "apiVersion" "storage.k8s.io/v1" "kind" "CSIDriver"
+                                  "metadata" (gr8s.resources::core-object "name" "secrets.example.test")
+                                  "spec" (gr8s.resources::core-object
+                                          "volumeLifecycleModes" #("Ephemeral")
+                                          "tokenRequests" (vector (gr8s.resources::core-object "audience" "vault" "expirationSeconds" 3600))))
+     nil)
+    (let* ((pod (gr8s.store::create-pod
+                 store
+                 (parse-pod "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"holder\",\"namespace\":\"projected\"},\"spec\":{\"serviceAccountName\":\"robot\",\"containers\":[{\"name\":\"c\",\"image\":\"example\"}],\"volumes\":[{\"name\":\"s\",\"csi\":{\"driver\":\"secrets.example.test\"}}]}}")))
+           (delivery (gr8s.resources::pod-projected-token-object store pod))
+           (encoded (gethash (gr8s.resources::csi-token-data-key "secrets.example.test") (gethash "data" delivery)))
+           (tokens (com.inuoe.jzon:parse (trivial-utf-8:utf-8-bytes-to-string (ag-grpc:base64-decode encoded))))
+           (entry (gethash "vault" tokens)))
+      (is (stringp (gethash "expirationTimestamp" entry)))
+      (multiple-value-bind (identity audiences)
+          (gr8s.resources::verify-service-account-jwt store (gethash "token" entry) '("vault"))
+        (is (equal "system:serviceaccount:projected:robot" (gr8s.resources::api-identity-username identity)))
+        (is (equal '("vault") audiences))))))
+
 (test projected-tokens-are-bound-to-their-pod-and-renewed-when-due
   (with-typed-http (store)
     (typed-namespace "projected")

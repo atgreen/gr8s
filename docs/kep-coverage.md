@@ -88,7 +88,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W15 | [361](https://kep.k8s.io/361) | Ephemeral storage: count container logs; evict on disk pressure | `src/kubelet/reconciler.lisp` | M | open |
 | W16 | [4369](https://kep.k8s.io/4369) | Environment variable names: upstream's rule for `env[].name` and `envFrom.prefix` | `src/model/parsing.lisp`, `pod-runtime-model.lisp` | S | done |
 | W17 | [3960](https://kep.k8s.io/3960) | Sleep action bounded by `terminationGracePeriodSeconds`, and interruptible | `src/kubelet/container-hooks.lisp` | S | done (bounded; an abandoned sleep now ends within the grace period) |
-| W18 | [1855](https://kep.k8s.io/1855) | CSI `tokenRequests` and `serviceAccountTokenInSecrets` (5538); send Pod info only with `podInfoOnMount` | `src/kubelet/csi-node.lisp` | M | open |
+| W18 | [1855](https://kep.k8s.io/1855) | CSI `tokenRequests` and `serviceAccountTokenInSecrets` (5538); send Pod info only with `podInfoOnMount` | `src/kubelet/csi-node.lisp` | M | done |
 | W19 | [2625](https://kep.k8s.io/2625) | CPU manager allocates whole cores; `full-pcpus-only` option | `src/kubelet/resource-manager.lisp` | M | open |
 | W20 | [4317](https://kep.k8s.io/4317) | Pod certificates rotate at `beginRefreshAt` | `src/kubelet/pod-volume-projection.lisp` | M | open |
 | W21 | [24](https://kep.k8s.io/24) | AppArmor really applied by the managed containerd (needs an AppArmor host to test) | `src/kubelet/managed-containerd.lisp` | M | open |

@@ -158,6 +158,11 @@ meaning to.
 
 ### Fixed
 
+- A CSIDriver's `tokenRequests` are honoured (KEP-1855): each publish gets the Pod's
+  service account tokens for those audiences as `csi.storage.k8s.io/serviceAccount.tokens`,
+  in the secrets under `serviceAccountTokenInSecrets` (KEP-5538). Drivers that rely on
+  workload identity got no token. Pod details now go only to a driver that sets
+  `podInfoOnMount`; every driver got them before.
 - A Service's `status.loadBalancer.ingress` is validated and defaulted as upstream
   does (KEP-1860): `ipMode` is `VIP` or `Proxy` and needs an `ip`, and an `ip` without
   one gets `VIP`. Any value was accepted, and anything not exactly `Proxy` was taken

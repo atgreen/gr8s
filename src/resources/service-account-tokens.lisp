@@ -467,17 +467,69 @@ Returns the identity and the audiences it is valid for, intersected with REQUIRE
                                           :node (pod-token-node-claim store pod))
             (bt:with-lock-held ((pod-store-credential-lock store))
               (setf (gethash key cache)
-                    (list :token token :pod (pod-uid pod) :refresh (- expiry (ceiling seconds 5)))))
-            token)))))
+                    (list :token token :pod (pod-uid pod) :refresh (- expiry (ceiling seconds 5)) :expiry expiry)))
+            (values token expiry))))))
+
+(defun cached-projected-token-expiry (store pod source)
+  "Return when the cached token for projection SOURCE expires, as a Unix time."
+  (getf (bt:with-lock-held ((pod-store-credential-lock store))
+          (gethash (list (pod-uid pod) (projected-token-data-key source)) (pod-store-projected-tokens store)))
+        :expiry))
+
+(defun csi-token-data-key (driver)
+  "Name the entry holding the service account tokens CSI DRIVER asks for."
+  (format nil "csi-~A"
+          (string-downcase (octets-to-hex (ironclad:digest-sequence :sha256 (trivial-utf-8:string-to-utf-8-bytes driver))))))
+
+(defun pod-csi-drivers (store pod)
+  "List the CSI drivers POD's volumes use, inline or through a bound PersistentVolume."
+  (let ((drivers nil))
+    (loop for volume across (gethash "volumes" (gethash "spec" (pod-to-object pod)) #())
+          do (let ((inline (gethash "csi" volume))
+                   (claim (gethash "persistentVolumeClaim" volume)))
+               (cond (inline (pushnew (gethash "driver" inline) drivers :test #'equal))
+                     (claim
+                      (let* ((pvc (ignore-errors (get-core-resource store "persistentvolumeclaims" (pod-namespace pod)
+                                                                    (gethash "claimName" claim))))
+                             (name (and pvc (gethash "volumeName" (gethash "spec" pvc))))
+                             (pv (and (stringp name) (plusp (length name))
+                                      (ignore-errors (get-core-resource store "persistentvolumes" nil name))))
+                             (csi (and pv (gethash "csi" (gethash "spec" pv)))))
+                        (when csi (pushnew (gethash "driver" csi) drivers :test #'equal)))))))
+    (remove-if-not #'stringp drivers)))
+
+(defun pod-csi-token-entries (store pod)
+  "Return (driver . json) for each CSI driver POD uses whose CSIDriver asks for tokenRequests:
+the csi.storage.k8s.io/serviceAccount.tokens value upstream's kubelet passes (KEP-1855)."
+  (loop for driver in (pod-csi-drivers store pod)
+        for object = (ignore-errors (get-core-resource store "csidrivers" nil driver))
+        for requests = (and object (gethash "tokenRequests" (gethash "spec" object)))
+        when (and (vectorp requests) (plusp (length requests)))
+          collect (let ((tokens (core-object)))
+                    (loop for request across requests
+                          for source = (core-object "audience" (gethash "audience" request "")
+                                                    "expirationSeconds" (gethash "expirationSeconds" request
+                                                                                 +service-account-token-default-seconds+))
+                          do (let ((token (cached-projected-token store pod source))
+                                   (expiry (cached-projected-token-expiry store pod source)))
+                               (setf (gethash (gethash "audience" source) tokens)
+                                     (core-object "token" token
+                                                  "expirationTimestamp" (rfc3339-from-unix expiry)))))
+                    (cons driver (com.inuoe.jzon:stringify tokens)))))
 
 (defun pod-projected-token-object (store pod)
-  "Return the transient Secret delivering POD's minted tokens to its agent, or NIL if it projects none."
-  (let ((sources (pod-projected-token-sources pod)))
-    (when sources
+  "Return the transient Secret delivering POD's minted tokens to its agent, or NIL if it projects
+none: its serviceAccountToken projections, and the tokens its CSI drivers ask for."
+  (let ((sources (pod-projected-token-sources pod))
+        (csi (pod-csi-token-entries store pod)))
+    (when (or sources csi)
       (let ((data (core-object)))
         (dolist (source sources)
           (setf (gethash (projected-token-data-key source) data)
                 (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes (cached-projected-token store pod source)))))
+        (loop for (driver . json) in csi
+              do (setf (gethash (csi-token-data-key driver) data)
+                       (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes json))))
         (core-object "apiVersion" "v1" "kind" "Secret" "type" "Opaque"
                      "metadata" (core-object "name" (projected-token-secret-name pod) "namespace" (pod-namespace pod))
                      "data" data)))))
