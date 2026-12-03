@@ -285,6 +285,26 @@
     (typed-check 422 "/apis/authorization.k8s.io/v1/subjectaccessreviews" :method :post
       :object (gr8s.resources::core-object "spec" (gr8s.resources::core-object "resourceAttributes" (gr8s.resources::core-object "verb" "list"))))))
 
+(test subject-access-review-selectors-are-validated
+  ;; KEP-4601: a review's selectors are checked as upstream checks them.
+  (with-typed-http (store)
+    (values store)
+    (flet ((review (field-selector)
+             (gr8s.resources::core-object "spec" (gr8s.resources::core-object
+                                                  "user" "alice"
+                                                  "resourceAttributes" (gr8s.resources::core-object
+                                                                        "namespace" "default" "verb" "list" "resource" "pods"
+                                                                        "fieldSelector" field-selector)))))
+      (typed-check 201 "/apis/authorization.k8s.io/v1/subjectaccessreviews" :method :post
+        :object (review (gr8s.resources::core-object "requirements"
+                                                     (vector (gr8s.resources::core-object "key" "spec.nodeName" "operator" "In" "values" #("n1"))))))
+      (dolist (bad (list (gr8s.resources::core-object "rawSelector" "spec.nodeName=n1"
+                                                      "requirements" (vector (gr8s.resources::core-object "key" "a" "operator" "Exists")))
+                         (gr8s.resources::core-object "requirements" (vector (gr8s.resources::core-object "key" "a" "operator" "In")))
+                         (gr8s.resources::core-object "requirements" (vector (gr8s.resources::core-object "key" "a" "operator" "Exists" "values" #("x"))))
+                         (gr8s.resources::core-object "requirements" (vector (gr8s.resources::core-object "key" "a" "operator" "Equals" "values" #("x"))))))
+        (typed-check 422 "/apis/authorization.k8s.io/v1/subjectaccessreviews" :method :post :object (review bad))))))
+
 (test self-subject-rules-reviews-answer-as-kubectl-asks
   (with-typed-http (store)
     ;; kubectl auth can-i --list sends the empty status that Go renders with null lists.
