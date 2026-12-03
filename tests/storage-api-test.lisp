@@ -109,6 +109,40 @@
       (is (equal "Bound" (storage-phase store "persistentvolumeclaims" "default" "plain")))
       (is (equal "Pending" (storage-phase store "persistentvolumeclaims" "default" "silver"))))))
 
+;; KEP-4876: the scheduler honours a CSINode's per-driver allocatable volume count.
+(test csi-volume-limits-keep-a-node-within-its-allocatable-count
+  (with-temporary-store (store path)
+    (flet ((csi-volume (name handle)
+             (let ((volume (storage-test-volume name (merge-pathnames (format nil "~A/" name) path))))
+               (remhash "hostPath" (gethash "spec" volume))
+               (setf (gethash "csi" (gethash "spec" volume))
+                     (gr8s.resources::core-object "driver" "disk.example.test" "volumeHandle" handle))
+               (gr8s.resources::create-core-resource store "persistentvolumes" volume nil)))
+           (failure (pod)
+             (gr8s.store::with-store-lock (store)
+               (gr8s.resources::pod-node-storage-failure store pod (gr8s.controllers::get-node store "worker")))))
+      (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "worker" :name "worker" :pod-cidr "10.88.0.0/24"))
+      (gr8s.resources::create-core-resource
+       store "csinodes"
+       (gr8s.resources::core-object
+        "metadata" (gr8s.resources::core-object "name" "worker")
+        "spec" (gr8s.resources::core-object
+                "drivers" (vector (gr8s.resources::core-object "name" "disk.example.test" "nodeID" "worker"
+                                                               "allocatable" (gr8s.resources::core-object "count" 1)))))
+       nil)
+      (csi-volume "first-volume" "handle-1")
+      (gr8s.resources::create-core-resource store "persistentvolumeclaims" (storage-test-claim "first") "default")
+      (gr8s.resources::reconcile-storage-bindings store)
+      (csi-volume "second-volume" "handle-2")
+      (gr8s.resources::create-core-resource store "persistentvolumeclaims" (storage-test-claim "second") "default")
+      (gr8s.resources::reconcile-storage-bindings store)
+      (create-pod store (storage-test-pod "holder" "first" "worker"))
+      ;; The driver's one volume is in use: another volume doesn't fit, the same one does.
+      (is (equal "node(s) exceed max volume count" (failure (storage-test-pod "another" "second"))))
+      (is (null (failure (storage-test-pod "sharer" "first"))))
+      ;; Claim checks still come first, with their own reasons.
+      (is (search "not found" (failure (storage-test-pod "missing" "absent")))))))
+
 (test storage-protection-preserves-in-use-claims-and-retained-data
   (with-temporary-store (store path)
     (let ((backing (merge-pathnames "provided/" path)))

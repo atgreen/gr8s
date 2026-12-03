@@ -225,7 +225,8 @@ pair as given, without comparing class, size or modes, as e2epv's pre-bound pair
   "Return why POD's claims rule out NODE, in the scheduler's VolumeBinding and VolumeRestrictions
 wording, or NIL when they allow it. Call with STORE locked."
   (let ((index (pod-store-resources store)) (used nil))
-    (dolist (name (storage-pod-claim-names pod) nil)
+    (or
+     (dolist (name (storage-pod-claim-names pod) nil)
       (let* ((claim (gethash (core-resource-key "persistentvolumeclaims" (pod-namespace pod) name) index))
              (delayed (and claim (storage-claim-delayed-p index claim)))
              (requested (and claim (gethash "volumeName" (gethash "spec" claim))))
@@ -256,7 +257,57 @@ wording, or NIL when they allow it. Call with STORE locked."
           (when (and (find "ReadWriteOnce" modes :test #'equal)
                      (some (lambda (other) (and (pod-node-name other) (not (equal (pod-node-name other) (node-record-name node))))) others))
             (return "node(s) unavailable due to a ReadWriteOnce PersistentVolumeClaim in use on another node")))
-        (when candidate (push (storage-resource-name candidate) used))))))
+        (when candidate (push (storage-resource-name candidate) used))))
+     (csi-volume-limit-failure store pod node))))
+
+(defun pod-csi-volume-keys (index pod)
+  "Return POD's CSI volumes as (driver . identity) pairs, as upstream's CSILimits plugin counts them:
+a bound PV by its driver and volume handle, an unbound claim once for its StorageClass's
+provisioner, and an inline CSI volume once for its Pod."
+  (let ((keys nil))
+    (dolist (name (storage-pod-claim-names pod))
+      (let* ((claim (gethash (core-resource-key "persistentvolumeclaims" (pod-namespace pod) name) index))
+             (volume (and claim (storage-bound-volume index claim)))
+             (csi (and volume (gethash "csi" (gethash "spec" volume))))
+             (class (and claim (not volume) (storage-claim-class index claim)))
+             (provisioner (and class (gethash "provisioner" class))))
+        (cond ((and (hash-table-p csi) (stringp (gethash "driver" csi)))
+               (pushnew (cons (gethash "driver" csi) (gethash "volumeHandle" csi)) keys :test #'equal))
+              ((stringp provisioner)
+               (pushnew (cons provisioner (format nil "~A/~A" (pod-namespace pod) name)) keys :test #'equal)))))
+    (loop for volume across (gethash "volumes" (gethash "spec" (pod-to-object pod)) #())
+          for csi = (and (hash-table-p volume) (gethash "csi" volume))
+          when (and (hash-table-p csi) (stringp (gethash "driver" csi)))
+            do (pushnew (cons (gethash "driver" csi) (format nil "~A/~A" (pod-uid pod) (gethash "name" volume)))
+                        keys :test #'equal))
+    keys))
+
+(defun csi-node-volume-limit (index node-name driver)
+  "Return the allocatable volume count NODE-NAME's CSINode reports for DRIVER, or NIL when unlimited."
+  (let* ((csinode (gethash (core-resource-key "csinodes" nil node-name) index))
+         (entry (and csinode (find driver (gethash "drivers" (gethash "spec" csinode) #())
+                                   :test #'equal :key (lambda (entry) (and (hash-table-p entry) (gethash "name" entry))))))
+         (count (and entry (gethash "count" (gethash "allocatable" entry (core-object))))))
+    (and (integerp count) count)))
+
+(defun csi-volume-limit-failure (store pod node)
+  "Return upstream's NodeVolumeLimits reason when POD's new CSI volumes would take a driver on NODE past
+its CSINode allocatable count (KEP-4876), counting the distinct volumes Pods already on NODE use."
+  (let* ((index (pod-store-resources store))
+         (new (pod-csi-volume-keys index pod)))
+    (when new
+      (let ((attached nil))
+        (dolist (other (node-charged-pods-unlocked store (node-record-name node)))
+          (unless (equal (pod-uid other) (pod-uid pod))
+            (dolist (key (pod-csi-volume-keys index other)) (pushnew key attached :test #'equal))))
+        (let ((fresh (set-difference new attached :test #'equal)))
+          (dolist (driver (remove-duplicates (mapcar #'car fresh) :test #'equal) nil)
+            (let ((limit (csi-node-volume-limit index (node-record-name node) driver)))
+              (when (and limit
+                         (> (+ (count driver attached :key #'car :test #'equal)
+                               (count driver fresh :key #'car :test #'equal))
+                            limit))
+                (return "node(s) exceed max volume count")))))))))
 
 (defun pod-node-storage-compatible-p (store pod node)
   "Filter scheduler candidates using real claim/PV state while STORE is locked."
