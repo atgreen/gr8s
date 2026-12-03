@@ -84,7 +84,6 @@
 
 (test bootstrap-data-installs-a-checked-release-and-keeps-the-token-in-a-private-file
   (with-temporary-pki (pki path)
-    (assert path)
     (let* ((token (gr8s.security::create-join-token pki "machine-0"))
            (pin (gr8s.security::cluster-pki-ca-fingerprint pki))
            (data (gr8s.controllers::render-bootstrap-data
@@ -115,9 +114,14 @@
       (is (equal "external" (argument-after words "--cloud-provider")))
       (is (equal "node.cluster.x-k8s.io/uninitialized:NoSchedule" (argument-after words "--register-with-taints")))
       (is (equal "10250" (argument-after words "--kubelet-port")))
-      (is (zerop (nth-value 2 (uiop:run-program '("sh" "-n") :input (make-string-input-stream script)
-                                                             :ignore-error-status t)))
-          "the script is valid sh"))))
+      ;; Checked from a file, as the suite's other subprocesses are fed: no Lisp
+      ;; stream is copied to the child's stdin.
+      (let ((file (merge-pathnames "bootstrap-script.sh" path)))
+        (with-open-file (out file :direction :output :if-exists :supersede)
+          (write-string script out))
+        (is (zerop (nth-value 2 (uiop:run-program (list "sh" "-n" (namestring file))
+                                                  :ignore-error-status t)))
+            "the script is valid sh")))))
 
 (defun count-matches (needle haystack)
   (loop with start = 0 for found = (search needle haystack :start2 start)
