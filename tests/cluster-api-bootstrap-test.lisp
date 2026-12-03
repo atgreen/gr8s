@@ -185,3 +185,102 @@
               (merge-pathnames "ca.crt" directory))
              (is (gr8s.controllers::get-node store "machine-0")))
         (gr8s.apiserver::stop-node-grpc-server server)))))
+
+(defun post-gr8s-config (name &key (machine name) spec annotations)
+  (check-core-status 201 +gr8sconfigs-path+ :method :post
+    :object (gr8s.resources::core-object
+             "apiVersion" "bootstrap.cluster.x-k8s.io/v1alpha1" "kind" "GR8sConfig"
+             "metadata" (let ((metadata (gr8s.resources::core-object
+                                         "name" name
+                                         "labels" (gr8s.resources::core-object "cluster.x-k8s.io/cluster-name" "prod"))))
+                          (when machine
+                            (setf (gethash "ownerReferences" metadata)
+                                  (vector (gr8s.resources::core-object
+                                           "apiVersion" "cluster.x-k8s.io/v1beta2" "kind" "Machine"
+                                           "name" machine "uid" (format nil "uid-~A" machine)))))
+                          (when annotations (setf (gethash "annotations" metadata) annotations))
+                          metadata)
+             "spec" (or spec (test-bootstrap-spec)))))
+
+(defun gr8s-config-status (name)
+  (gethash "status" (check-core-status 200 (format nil "~A/~A" +gr8sconfigs-path+ name)) (gr8s.resources::core-object)))
+
+(defun gr8s-config-condition-reason (name)
+  (let ((conditions (gethash "conditions" (gr8s-config-status name))))
+    (and conditions (plusp (length conditions)) (gethash "reason" (aref conditions 0)))))
+
+(defun token-files (pki)
+  (directory (merge-pathnames "*.json" (gr8s.security::cluster-pki-token-directory pki))))
+
+(test the-bootstrap-controller-writes-a-machines-data-secret-once
+  (with-core-api (store directory)
+    (let ((pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki/" directory)))
+          (endpoints (lambda () '("10.0.0.10:7443"))))
+      (gr8s.controllers::ensure-cluster-api-bootstrap-resources store)
+      (assert (poll-until (lambda () (eql 200 (nth-value 1 (core-api-request +gr8sconfigs-path+)))) :timeout 10))
+      (post-gr8s-config "machine-0")
+      (gr8s.controllers::reconcile-gr8s-configs store pki endpoints)
+      (let* ((secret (check-core-status 200 "/api/v1/namespaces/default/secrets/machine-0"))
+             (metadata (gethash "metadata" secret))
+             (data (gethash "data" secret))
+             (value (trivial-utf-8:utf-8-bytes-to-string (ag-grpc:base64-decode (gethash "value" data))))
+             (owner (aref (gethash "ownerReferences" metadata) 0))
+             (identifier (gethash "bootstrap.gr8s.io/join-token-id" (gethash "annotations" metadata)))
+             (record (gr8s.security::load-token-record pki identifier))
+             (status (gr8s-config-status "machine-0")))
+        (is (equal "cluster.x-k8s.io/secret" (gethash "type" secret)))
+        (is (equal "prod" (gethash "cluster.x-k8s.io/cluster-name" (gethash "labels" metadata))))
+        (is (equal "GR8sConfig" (gethash "kind" owner)))
+        (is (eq t (gethash "controller" owner)))
+        (is (equal "cloud-config" (trivial-utf-8:utf-8-bytes-to-string
+                                   (ag-grpc:base64-decode (gethash "format" data)))))
+        (is (uiop:string-prefix-p "#cloud-config" value))
+        (is (search "--node-name machine-0" value))
+        (is (search "10.0.0.10:7443" value))
+        (is (equal "machine-0" (gethash "nodeName" record)) "the token is the Machine's")
+        (is (integerp (gethash "expiresAt" record)))
+        (is (equal "machine-0" (gethash "dataSecretName" status)))
+        (is (eq t (gethash "dataSecretCreated" (gethash "initialization" status))))
+        (is (eq t (gethash "ready" status)) "the v1beta1 contract's signal too")
+        (is (equal "Ready" (gr8s-config-condition-reason "machine-0")))
+        (is (null (search identifier (com.inuoe.jzon:stringify status))) "no token in status"))
+      (gr8s.controllers::reconcile-gr8s-configs store pki endpoints)
+      (is (= 1 (length (token-files pki))) "a second pass issues no second token"))))
+
+(test the-bootstrap-controller-issues-no-token-it-cannot-deliver
+  (with-core-api (store directory)
+    (let ((pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki/" directory)))
+          (endpoints (lambda () '("10.0.0.10:7443"))))
+      (gr8s.controllers::ensure-cluster-api-bootstrap-resources store)
+      (assert (poll-until (lambda () (eql 200 (nth-value 1 (core-api-request +gr8sconfigs-path+)))) :timeout 10))
+      (post-gr8s-config "paused" :annotations (gr8s.resources::core-object "cluster.x-k8s.io/paused" ""))
+      (post-gr8s-config "unowned" :machine nil)
+      (post-gr8s-config "invalid" :spec (test-bootstrap-spec "version" "v"))
+      (gr8s.controllers::reconcile-gr8s-configs store pki endpoints)
+      (is (equal "InvalidSpec" (gr8s-config-condition-reason "invalid")))
+      (dolist (name '("paused" "unowned" "invalid"))
+        (is (= 404 (nth-value 1 (core-api-request (format nil "/api/v1/namespaces/default/secrets/~A" name))))
+            "~A gets no Secret" name))
+      (is (null (token-files pki)) "no token was issued for any of them")
+      ;; No endpoint machines can reach.
+      (post-gr8s-config "unreachable")
+      (gr8s.controllers::reconcile-gr8s-configs store pki (lambda () nil))
+      (is (equal "NoControlPlaneEndpoint" (gr8s-config-condition-reason "unreachable")))
+      (is (null (token-files pki)))
+      ;; Someone else's Secret by the same name is never overwritten.
+      (check-core-status 201 "/api/v1/namespaces/default/secrets" :method :post
+        :object (gr8s.resources::core-object
+                 "apiVersion" "v1" "kind" "Secret"
+                 "metadata" (gr8s.resources::core-object "name" "taken")
+                 "stringData" (gr8s.resources::core-object "mine" "keep")))
+      (post-gr8s-config "taken")
+      (gr8s.controllers::reconcile-gr8s-configs store pki (lambda () '("10.0.0.10:7443")))
+      (is (equal "SecretConflict" (gr8s-config-condition-reason "taken")))
+      (is (equal '("mine")
+                 (alexandria:hash-table-keys
+                  (gethash "data" (check-core-status 200 "/api/v1/namespaces/default/secrets/taken")))))
+      ;; (Now there are endpoints, "unreachable" got its token too.)
+      (let ((records (remove "taken" (mapcar #'com.inuoe.jzon:parse (token-files pki))
+                             :key (lambda (record) (gethash "nodeName" record)) :test-not #'equal)))
+        (is (= 1 (length records)))
+        (is (equal "revoked" (gethash "state" (first records))) "the token issued for it was revoked")))))

@@ -215,3 +215,157 @@ touch ~A
                                             "owner" "root:root" "content" token))
          "runcmd" (vector (vector "sh" "-c" script))))
        (string #\Newline)))))
+
+;;; The bootstrap controller (C11a)
+;;;
+;;; On the leader, every pass: for each GR8sConfig a Cluster API Machine owns that
+;;; has no data Secret yet, issue a join token for the Machine's name (the name its
+;;; Node will have), render the data, and write the Secret the contract asks for --
+;;; named after the GR8sConfig, labelled with its cluster, owned by it, type
+;;; cluster.x-k8s.io/secret, with the data under `value' and its `format' -- then
+;;; report it in status. The token is in that Secret and nowhere else: not in
+;;; status, conditions, events or logs. A spec or endpoint problem is a condition,
+;;; found before any token is issued. Token refresh and revocation are C11b.
+
+(defparameter +gr8s-config-resource+ "custom:bootstrap.cluster.x-k8s.io/gr8sconfigs")
+(defparameter +bootstrap-token-ttl+ (* 2 60 60)
+  "How long a machine's join token works: long enough for an instance to be
+   created and boot, short enough that one never used soon stops working.")
+(defparameter +bootstrap-token-annotation+ "bootstrap.gr8s.io/join-token-id"
+  "On the data Secret: the public identifier of the token in it, to revoke it by.")
+
+(defun gr8s-config-machine-name (config)
+  "The name of the Cluster API Machine that owns CONFIG, or NIL."
+  (let ((owner (find-if (lambda (reference)
+                          (and (equal "Machine" (gethash "kind" reference))
+                               (uiop:string-prefix-p "cluster.x-k8s.io/" (gethash "apiVersion" reference ""))))
+                        (gethash "ownerReferences" (gethash "metadata" config) #()))))
+    (and owner (gethash "name" owner))))
+
+(defun gr8s-config-paused-p (config)
+  (let ((annotations (gethash "annotations" (gethash "metadata" config))))
+    (and (hash-table-p annotations) (nth-value 1 (gethash "cluster.x-k8s.io/paused" annotations)))))
+
+(defun gr8s-config-status-patch (store namespace name status)
+  "Merge STATUS's fields into the GR8sConfig's status, through its status
+   subresource (an ordinary update keeps the stored status, as upstream's does)."
+  (let ((gr8s.resources::*crd-status-write* t))
+    (update-core-resource store +gr8s-config-resource+ namespace name
+      (lambda (config)
+        (let ((current (gethash "status" config)))
+          (unless (hash-table-p current)
+            (setf current (core-object) (gethash "status" config) current))
+          (maphash (lambda (key value) (setf (gethash key current) value)) status))
+        config))))
+
+(defun gr8s-config-condition (status reason message)
+  "The DataSecretAvailable condition, as Cluster API's v1beta2 conditions are written."
+  (core-object "conditions"
+               (vector (core-object "type" "DataSecretAvailable" "status" status "reason" reason
+                                    "message" message
+                                    "lastTransitionTime" (cm-rfc3339 (get-universal-time))))))
+
+(defun bootstrap-secret (config data token-identifier)
+  "The data Secret for CONFIG holding DATA, as the bootstrap contract asks."
+  (let* ((metadata (gethash "metadata" config))
+         (labels (gethash "labels" metadata))
+         (cluster (and (hash-table-p labels) (gethash "cluster.x-k8s.io/cluster-name" labels))))
+    (core-object
+     "apiVersion" "v1" "kind" "Secret"
+     "metadata" (core-object
+                 "name" (gethash "name" metadata) "namespace" (gethash "namespace" metadata)
+                 "labels" (if cluster (core-object "cluster.x-k8s.io/cluster-name" cluster) (core-object))
+                 "annotations" (core-object +bootstrap-token-annotation+ token-identifier)
+                 "ownerReferences" (vector (core-object
+                                            "apiVersion" (format nil "~A/~A" +cluster-api-bootstrap-group+
+                                                                 +cluster-api-bootstrap-version+)
+                                            "kind" "GR8sConfig" "name" (gethash "name" metadata)
+                                            "uid" (gethash "uid" metadata) "controller" t)))
+     "type" "cluster.x-k8s.io/secret"
+     "data" (core-object
+             "value" (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes data))
+             "format" (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes "cloud-config"))))))
+
+(defun reconcile-gr8s-config (store pki endpoints config)
+  "Give CONFIG its data Secret if it is a Machine's, unpaused, and has none yet."
+  (let* ((metadata (gethash "metadata" config))
+         (namespace (gethash "namespace" metadata))
+         (name (gethash "name" metadata))
+         (machine (gr8s-config-machine-name config))
+         (status (gethash "status" config))
+         (written (and (hash-table-p status) (gethash "dataSecretName" status))))
+    (when (or (gethash "deletionTimestamp" metadata) (gr8s-config-paused-p config) (null machine)
+              (and written (ignore-errors (get-core-resource store "secrets" namespace written))))
+      (return-from reconcile-gr8s-config nil))
+    (unless endpoints
+      (gr8s-config-status-patch
+       store namespace name
+       (gr8s-config-condition "False" "NoControlPlaneEndpoint"
+                              "gr8s knows no control-plane endpoint machines can reach; set serve --cluster-api-endpoint or --node-address"))
+      (return-from reconcile-gr8s-config nil))
+    ;; Check the spec with a placeholder token, so a bad spec costs no real one.
+    (handler-case
+        (render-bootstrap-data (gethash "spec" config (core-object))
+                               :node-name machine :servers endpoints
+                               :ca-pin (gr8s.security::cluster-pki-ca-fingerprint pki)
+                               :token (format nil "~A.~A" (make-string 24 :initial-element #\0)
+                                              (make-string 64 :initial-element #\0)))
+      (kubernetes-error (condition)
+        (gr8s-config-status-patch store namespace name
+                                  (gr8s-config-condition "False" "InvalidSpec"
+                                                         (gr8s.model::kubernetes-error-message condition)))
+        (return-from reconcile-gr8s-config nil)))
+    (let* ((token (gr8s.security::create-join-token pki machine :ttl +bootstrap-token-ttl+))
+           (data (render-bootstrap-data (gethash "spec" config (core-object))
+                                        :node-name machine :token token :servers endpoints
+                                        :ca-pin (gr8s.security::cluster-pki-ca-fingerprint pki)))
+           (secret (bootstrap-secret config data (gr8s.security::join-token-identifier token))))
+      (handler-case (create-core-resource store "secrets" secret namespace)
+        (kubernetes-error (condition)
+          (unless (= 409 (kubernetes-error-status-code condition)) (error condition))
+          (let ((existing (get-core-resource store "secrets" namespace name)))
+            (unless (find (gethash "uid" metadata)
+                          (gethash "ownerReferences" (gethash "metadata" existing) #())
+                          :key (lambda (reference) (gethash "uid" reference)) :test #'equal)
+              ;; Someone else's Secret: never overwrite it, and spend no token on it.
+              (gr8s.security::revoke-join-token pki (gr8s.security::join-token-identifier token))
+              (gr8s-config-status-patch
+               store namespace name
+               (gr8s-config-condition "False" "SecretConflict"
+                                      (format nil "Secret ~A/~A exists and this GR8sConfig doesn't own it"
+                                              namespace name)))
+              (return-from reconcile-gr8s-config nil))
+            ;; This GR8sConfig's own Secret, which status lost: replace its data.
+            (update-core-resource store "secrets" namespace name
+              (lambda (mine)
+                (setf (gethash "data" mine) (gethash "data" secret)
+                      (gethash "type" mine) (gethash "type" secret)
+                      (gethash "annotations" (gethash "metadata" mine))
+                      (gethash "annotations" (gethash "metadata" secret)))
+                mine)))))
+      ;; In HA, publish the token now the Secret holds it, so whichever member
+      ;; the machine reaches knows it (the monitor would within a second anyway).
+      (when (pod-store-consensus-commit-fn store)
+        (gr8s.resources::publish-local-join-tokens store pki))
+      (let ((done (gr8s-config-condition "True" "Ready" "The bootstrap data Secret has been created")))
+        (setf (gethash "dataSecretName" done) name
+              (gethash "initialization" done) (core-object "dataSecretCreated" t)
+              ;; The deprecated v1beta1 contract's signal, kept until Cluster API drops it.
+              (gethash "ready" done) t)
+        (gr8s-config-status-patch store namespace name done))
+      t)))
+
+(defun reconcile-gr8s-configs (store pki endpoints-function)
+  "Control-plane pass: give every GR8sConfig a Machine owns its data Secret.
+   ENDPOINTS-FUNCTION returns the host:port endpoints machines are told to reach.
+   Does nothing until the GR8sConfig CRD exists. Fail-soft per GR8sConfig."
+  (let* ((types (gr8s.resources::crd-resource-types store))
+         (*stored-resource-types* (append *stored-resource-types* types)))
+    (when (find +gr8s-config-resource+ types :key #'first :test #'equal)
+      (let ((endpoints (funcall endpoints-function)))
+        (dolist (config (list-core-resources store +gr8s-config-resource+))
+          (let ((metadata (gethash "metadata" config)))
+            (handler-case (reconcile-gr8s-config store pki endpoints config)
+              (error (condition)
+                (format *error-output* "~&gr8s: GR8sConfig ~A/~A: ~A~%"
+                        (gethash "namespace" metadata) (gethash "name" metadata) condition)))))))))
