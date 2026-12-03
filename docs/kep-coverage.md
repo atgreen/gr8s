@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, v1.23 on 2026-12-03 against v1.23.17, v1.22 on 2026-12-03 against v1.22.17, and v1.21 on 2026-12-03 against v1.21.14.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, v1.23 on 2026-12-03 against v1.23.17, v1.22 on 2026-12-03 against v1.22.17, v1.21 on 2026-12-03 against v1.21.14, and v1.20 on 2026-12-03 against v1.20.15.
 
 ## Summary
 
@@ -40,6 +40,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.23](#v123) | 11 | 7 | 3 | 4 | 0 | 4 |
 | [v1.22](#v122) | 14 | 9 | 6 | 2 | 1 | 5 |
 | [v1.21](#v121) | 12 | 8 | 4 | 4 | 0 | 4 |
+| [v1.20](#v120) | 12 | 6 | 3 | 3 | 0 | 6 |
 
 Older releases are not reviewed yet.
 
@@ -940,3 +941,43 @@ later; they are under later releases. Several KEPs here don't list their gates i
 - **213:** the sandbox's own security context gets no `run_as_group`.
 - **752:** EndpointSlice `nodeName` (gate `EndpointSliceNodeName`, GA here) is set;
   no test checks it.
+
+## v1.20
+
+Not counted here: 1205's first gates went GA in v1.20. Startup probes (gate
+`StartupProbe`) went GA here with no KEP of their own: implemented
+(`container-probe-manager.lisp` `probe-target-started-p`; test
+`container-probe-manager-test.lisp`
+`startup-suppresses-other-probes-and-stops-executing-after-success`).
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [585](https://kep.k8s.io/585) | RuntimeClass | `src/resources/policy-resources.lisp` `normalize-runtime-class`; `pod-admission-policy.lisp` `admit-pod-runtime-class` copies overhead and merges scheduling; the handler reaches CRI `RunPodSandbox`. **Tests:** `policy-api-test.lisp` `runtime-class-admission-resolves-handler-overhead-and-scheduling`. |
+| [1507](https://kep.k8s.io/1507) | `appProtocol` | Validated on Services and EndpointSlices and copied to slices and Endpoints. No dedicated test. |
+| [1972](https://kep.k8s.io/1972) | Exec probe timeouts | `container-probe-transport.lisp` `execute-container-probe` passes `timeoutSeconds` to CRI `ExecSync`. **Tests:** `container-probe-test.lisp` `exec-probes-distinguish-real-cri-status-from-command-results`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [177](https://kep.k8s.io/177) | Volume snapshots (in-tree part) | A claim's `dataSource` is accepted, immutable, and left to the CSI provisioner (`storage-claim-provisionable-p`, `annotate-claim-for-external-provisioner`). **Test:** `csi-test.lisp` `claims-of-a-csi-class-are-handed-to-its-external-provisioner` (without a data source). | `dataSource` isn't checked (kind and name required, core kinds only `PersistentVolumeClaim`); see 1495 under [v1.33](#v133). |
+| [614](https://kep.k8s.io/614) | SCTP | Accepted for Services, container ports and NetworkPolicy; ClusterIPs by TC NAT (`service-sctp-nat.lisp`), NodePorts and host ports by a relay, policy compiled for protocol 132. **Tests:** `service-lb-test.lisp` `sctp-nat-compiles-forward-and-reverse-classifiers`; `networking-test.lisp` `sctp-port-forwarder-relays-an-association`. | A Service whose `targetPort` differs from `port` silently drops SCTP; ClusterIP NAT is IPv4 only. No test of SCTP policy enforcement. |
+| [757](https://kep.k8s.io/757) | PID limiting | Nodes report `PIDPressure` and get the `pid-pressure` taint (`agent-node-pid-pressure-p`). | No Pod PID limit (`pids.max`) and no `podPidsLimit`, so one Pod can exhaust the node's PIDs (security). No PID reservation, and PID pressure evicts nothing. Not listed as a difference. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [1001](https://kep.k8s.io/1001) | containerd on Windows | No Windows nodes. |
+| [1020](https://kep.k8s.io/1020) | kubectl code to staging | Upstream's layout. |
+| [1611](https://kep.k8s.io/1611) | NetworkPolicy test DSL | Upstream's tests. |
+| [1900](https://kep.k8s.io/1900) | CSI snapshot webhook | Out of tree. |
+| [1929](https://kep.k8s.io/1929) | Declarative defaults | How upstream writes its defaults. |
+| [2261](https://kep.k8s.io/2261) | Mount library to staging | Upstream's layout. |
+
+### Smaller differences noticed
+
+- **614:** [the API reference](kubernetes-surface.md) says SCTP host ports aren't
+  relayed; [networking](networking.md) and the code say they are.
