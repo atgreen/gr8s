@@ -38,7 +38,8 @@ Design notes record the decisions behind the implementation:
 standalone CNI and Gateway, validated by the
 [Gateway conformance harness](../deploy/conformance/README.md)),
 [ListenerSets](design-listenersets.md),
-[selector-scoped kernel tracing](design-gr8s-trace.md), and
-[browser nodes](design-browser-nodes.md).
+[selector-scoped kernel tracing](design-gr8s-trace.md),
+[browser nodes](design-browser-nodes.md), and
+[cloud node provisioning](design-cloud-node-provisioning.md) (proposed).
 The [Service identity envelope](service-wire-protocol.md) is an archived
 experiment, kept for the record.
