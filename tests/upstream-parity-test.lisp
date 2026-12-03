@@ -107,6 +107,23 @@
                               (gr8s.store::get-pod store (pod-namespace pod) (pod-name pod)))
                  (gr8s.model:kubernetes-error (condition) (= 404 (gr8s.model:kubernetes-error-status-code condition))))))))
 
+(test disruptions-carry-the-disruption-target-condition
+  ;; KEP-3329: taint eviction, Pod garbage collection and kubelet eviction record why a Pod
+  ;; goes, so a Job's podFailurePolicy can ignore disruptions.
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (let* ((runtime (gr8s.runtime::make-fake-runtime))
+           (reconciler (gr8s.kubelet::make-reconciler store runtime))
+           (pod (create-pod store (parse-pod (gap-pod-object)))))
+      (flet ((condition-of (status)
+               (find "DisruptionTarget" (gethash "conditions" status #()) :key (lambda (c) (gethash "type" c)) :test #'equal)))
+        (gr8s.resources::record-pod-disruption-target store pod "DeletionByPodGC" "PodGC: node no longer exists" :fail t)
+        (let ((client (gr8s.store::with-store-lock (store) (gethash (pod-uid pod) (gr8s.store::pod-store-pod-client-statuses store)))))
+          (is (equal "DeletionByPodGC" (gethash "reason" (condition-of client))))
+          (is (equal "Failed" (gethash "phase" client))))
+        (let ((status (gr8s.kubelet::evict-pod-for-storage reconciler pod "The node was low on resource: ephemeral-storage.")))
+          (is (equal "TerminationByKubelet" (gethash "reason" (condition-of status)))))))))
+
 (test daemon-pods-get-upstreams-tolerations-and-outlast-no-schedule-taints
   (let* ((spec (gr8s.controllers::daemon-pod-spec
                 (gr8s.resources::core-object

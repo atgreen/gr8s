@@ -335,6 +335,13 @@ and their preStop hooks run; they were killed at once, without preStop."
   (gr8s.runtime:runtime-record-pod-event (reconciler-runtime reconciler) (pod-uid pod) "Evicted" message "Warning")
   (runtime-delete (reconciler-runtime reconciler) (pod-uid pod))
   (let ((status (pod-status "Failed" :reason "Evicted" :message message)))
+    ;; As upstream's eviction manager, so Job podFailurePolicy rules can match it (KEP-3329).
+    (setf (gethash "conditions" status)
+          (concatenate 'vector (remove "DisruptionTarget" (gethash "conditions" status #())
+                                       :key (lambda (condition) (gethash "type" condition)) :test #'equal)
+                       (vector (core-object "type" "DisruptionTarget" "status" "True"
+                                            "reason" "TerminationByKubelet" "message" message
+                                            "lastTransitionTime" (current-timestamp)))))
     (save-pod-observation (reconciler-store reconciler) pod status)
     status))
 
