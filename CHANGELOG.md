@@ -173,6 +173,10 @@ meaning to.
   carries upstream's `resource.kubernetes.io/delete-protection` finalizer, so it can't
   be deleted, and its devices handed to another Pod, while a Pod still holds it, and
   a claim being deleted takes no new Pods.
+- Publishing a ClusterTrustBundle for a signer takes `attest` on that signer
+  (`signers/<signerName>` or `<domain>/*`), as upstream's ClusterTrustBundleAttest
+  admission requires (KEP-3257). Anyone who could write bundles could publish trust
+  anchors for any signer.
 - Pod Security checks Pod-level settings on their own, as upstream does, so a
   container's override no longer hides them: Pod-level seccomp `Unconfined`,
   `windowsOptions.hostProcess` and AppArmor `Unconfined` violate baseline, and
