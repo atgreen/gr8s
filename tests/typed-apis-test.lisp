@@ -570,6 +570,17 @@
       (is-true (allowed "seen"))
       (is-false (allowed "unseen")))))
 
+;; KEP-3325: SelfSubjectReview reports every identity's extra, not only a service account's.
+(test user-info-reports-every-identitys-extra
+  (let* ((extra (gr8s.resources::core-object "authentication.kubernetes.io/credential-id" (vector "X509SHA256=abc")))
+         (user (gr8s.resources::make-api-user-identity :username "alice" :groups (vector "system:authenticated")
+                                                       :extra extra))
+         (bare (gr8s.resources::make-api-user-identity :username "bob" :groups (vector "system:authenticated"))))
+    (is (equalp #("X509SHA256=abc")
+                (gethash "authentication.kubernetes.io/credential-id"
+                         (gethash "extra" (gr8s.resources::user-info-object user)))))
+    (is (null (nth-value 1 (gethash "extra" (gr8s.resources::user-info-object bare)))))))
+
 (test impersonation-names-the-identity-only-when-authorized
   (with-typed-http (store)
     (let ((admin (gr8s.resources::make-api-user-identity :username "admin" :groups (vector "system:masters")))

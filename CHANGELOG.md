@@ -162,6 +162,9 @@ meaning to.
 
 ### Fixed
 
+- SelfSubjectReview (and TokenReview) report `extra` for every identity, as upstream
+  (KEP-3325): a certificate user's `authentication.kubernetes.io/credential-id` and an
+  impersonated user's `Impersonate-Extra-*` values. Only service accounts' were shown.
 - The static CPU manager takes `--cpu-manager-policy-options strict-cpu-reservation`,
   as upstream's (KEP-4540): the reserved CPUs leave the shared pool too, so Burstable
   and BestEffort containers don't run on them. Only `full-pcpus-only` was accepted.

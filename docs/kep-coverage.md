@@ -163,7 +163,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 
 | Id | KEP | Goal | Where | Size | Status |
 |---|---|---|---|---|---|
-| W77 | [3325](https://kep.k8s.io/3325) | SelfSubjectReview returns `extra` for every identity | `src/resources/auth-reviews.lisp` | S | open |
+| W77 | [3325](https://kep.k8s.io/3325) | SelfSubjectReview returns `extra` for every identity | `src/resources/auth-reviews.lisp` | S | done |
 | W78 | [1748](https://kep.k8s.io/1748) | `/metrics/resources` on the scheduler | `src/controllers/scheduler-metrics.lisp` | S | open |
 | W79 | [3466](https://kep.k8s.io/3466) | `/metrics/slis` | `src/apiserver/` | S | open |
 | W80 | [4205](https://kep.k8s.io/4205) | PSI in the Summary API | `src/kubelet/kubelet-stats.lisp` | S | open |
@@ -749,12 +749,12 @@ alpha.
 | [2238](https://kep.k8s.io/2238) | Probe-level `terminationGracePeriodSeconds` | `src/kubelet/container-probe-spec.lisp` `validate-container-probe`; `container-probe-manager.lisp` `checkpoint-container-probes` uses it for the kill, persisting the deadline. **Tests:** `container-probe-manager-test.lisp` `failed-probe-stop-reuses-absolute-deadline-after-runtime-reconstruction`. |
 | [2595](https://kep.k8s.io/2595) | Expanded DNS configuration | `src/kubelet/pod-dns-config.lisp` `validate-pod-dns-spec` (32 searches, 2048 characters); `pod-dns-fit-limits` trims the merged list. **Test:** `pod-dns-config-test.lisp` `pod-dns-config-validates-literal-addresses-searches-and-required-none-servers`. |
 | [3333](https://kep.k8s.io/3333) | Retroactive default StorageClass | `src/resources/storage-controller.lisp` `reconcile-storage-bindings` gives unbound claims with no class the current default; `""` opts out. **Test:** `storage-api-test.lisp` `retroactive-default-class-respects-explicit-opt-out`. |
+| [3325](https://kep.k8s.io/3325) | SelfSubjectReview | `src/resources/auth-reviews.lisp` answers `selfsubjectreviews` with the caller's user info, `extra` included for every identity: a service account's, a certificate user's `credential-id`, an impersonated user's (`user-info-object`); every authenticated user may ask. **Test:** `typed-apis-test.lisp` `user-info-reports-every-identitys-extra`. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [3325](https://kep.k8s.io/3325) | SelfSubjectReview | `src/resources/auth-reviews.lisp` answers `selfsubjectreviews` with the caller's user info; every authenticated user may ask. | `extra` is returned only for service accounts, not for certificate users (`credential-id`) or impersonated ones (`user-info-object`). No behaviour test. |
 
 ### Missing
 

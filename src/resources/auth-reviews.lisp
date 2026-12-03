@@ -187,8 +187,13 @@ exactly when the operator takes them."
                  (api-user-identity (api-user-identity-uid identity))
                  (api-service-account-identity (api-service-account-identity-uid identity)))))
       (when uid (setf (gethash "uid" user) uid)))
-    (when (and (api-service-account-identity-p identity) (api-service-account-identity-extra identity))
-      (setf (gethash "extra" user) (api-service-account-identity-extra identity)))
+    ;; Every identity's extra, as upstream (KEP-3325): a certificate user's credential-id and an
+    ;; impersonated user's Impersonate-Extra-* values too, not only a service account's.
+    (let ((extra (etypecase identity
+                   (api-user-identity (api-user-identity-extra identity))
+                   (api-service-account-identity (api-service-account-identity-extra identity)))))
+      (when (and (hash-table-p extra) (plusp (hash-table-count extra)))
+        (setf (gethash "extra" user) extra)))
     user))
 
 (defun token-review-status (store spec)
