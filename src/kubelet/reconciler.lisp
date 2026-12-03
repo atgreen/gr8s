@@ -470,9 +470,36 @@ edge. Above that margin (or with no reading) the timers reset."
        (setf (reconciler-memory-eviction-active-threshold reconciler) nil)
        nil))))
 
+(defun pod-ephemeral-request-bytes (pod)
+  "The ephemeral-storage POD requests in bytes, 0 when it requests none."
+  (let ((request (gethash "ephemeral-storage" (pod-spec-resource-totals (gethash "spec" (pod-to-object pod))))))
+    (if request (policy-value request) 0)))
+
+(defun pod-ephemeral-usage-bytes (reconciler pod)
+  "The ephemeral storage POD uses now, layers and logs and disk-backed emptyDirs, or 0 unmeasured."
+  (or (ignore-errors
+        (multiple-value-bind (layers volume-bytes) (runtime-ephemeral-usage (reconciler-runtime reconciler) pod)
+          (when volume-bytes (+ volume-bytes (reduce #'+ layers :key #'cdr)))))
+      0))
+
+(defun select-disk-eviction-pod (pods usage-of)
+  "Choose the Pod to evict first for disk pressure, as the kubelet ranks them: those using more
+ephemeral storage than they request, then the lower priority, then the larger user. USAGE-OF
+gives a Pod's usage in bytes. Critical Pods (priority 2e9 and above) are never chosen."
+  (let ((ranked (loop for pod in pods
+                      unless (>= (pod-spec-priority pod) 2000000000)
+                        collect (let* ((usage (funcall usage-of pod))
+                                       (over (- usage (pod-ephemeral-request-bytes pod))))
+                                  (list pod (if (plusp over) 0 1) (pod-spec-priority pod) (- over))))))
+    (first (first (stable-sort ranked (lambda (a b)
+                                        (cond ((/= (second a) (second b)) (< (second a) (second b)))
+                                              ((/= (third a) (third b)) (< (third a) (third b)))
+                                              (t (< (fourth a) (fourth b))))))))))
+
 (defun node-pressure-evict (reconciler)
-  "When free node memory is low, gracefully evict the least-critical local Pod
-(BestEffort/Burstable, lowest priority first), one per pass so pressure is relieved
+  "When free node memory, or node disk, is low, gracefully evict the least-critical local Pod
+(for memory BestEffort/Burstable, lowest priority first; for disk as SELECT-DISK-EVICTION-POD
+ranks), one per pass so pressure is relieved
 incrementally rather than by a mass kill. The hard threshold evicts at once; the
 soft threshold evicts only after memory has stayed below it for the grace period.
 Returns the evicted Pod, or NIL. This replaces relying solely on the kernel OOM
@@ -495,6 +522,23 @@ killer."
              reconciler pod
              (format nil "The node was low on resource: memory. Threshold ~D bytes, ~D available."
                      threshold available))
+            (return-from node-pressure-evict pod)))))
+    ;; Disk pressure evicts too, as the kubelet's eviction manager does for nodefs.available.
+    (let ((available (funcall *node-disk-available-fn*)))
+      (when (and available (< available +disk-eviction-threshold-bytes+))
+        (let ((pod (select-disk-eviction-pod
+                    (remove-if (lambda (pod)
+                                 (or (deletion-requested-p pod)
+                                     (let ((status (pod-observed-status (reconciler-store reconciler) pod)))
+                                       (and (hash-table-p status)
+                                            (member (gethash "phase" status) '("Succeeded" "Failed") :test #'equal)))))
+                               (list-pods (reconciler-store reconciler)))
+                    (lambda (pod) (pod-ephemeral-usage-bytes reconciler pod)))))
+          (when pod
+            (evict-pod-for-storage
+             reconciler pod
+             (format nil "The node was low on resource: ephemeral-storage. Threshold ~D bytes, ~D available."
+                     +disk-eviction-threshold-bytes+ available))
             pod))))))
 
 (defun pod-recorded-eviction (reconciler pod)
