@@ -169,6 +169,10 @@ meaning to.
   counter. Each rule applies when the fields it reads change, as upstream's does.
   Only the status's shape was checked, so an external controller (`managedBy`) could
   write contradictory terminal state that CronJobs and TTL cleanup then acted on.
+- Evicting an unready Pod past its budget (`unhealthyPodEvictionPolicy`) conflicts
+  if the Pod turns ready before it is deleted, as upstream's resourceVersion
+  precondition makes it (KEP-3017); the eviction could otherwise slip a ready Pod
+  past its PodDisruptionBudget.
 - A provisioned volume with `reclaimPolicy: Delete` keeps upstream's
   `kubernetes.io/pv-controller` finalizer until its storage has been deleted
   (KEP-2644). If the PV was deleted before its claim, or while Released, it was

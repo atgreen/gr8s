@@ -314,6 +314,36 @@
     (attempt "AlwaysAllow" nil 201)
     (attempt "AlwaysAllow" t 429)))
 
+(test an-unhealthy-pod-that-turns-ready-before-deletion-conflicts
+  ;; Upstream deletes a Pod let past its budget as unhealthy with a resourceVersion
+  ;; precondition, so one that turns ready meanwhile is not evicted past its budget.
+  (with-budget-api (store runtime reconciler)
+    (gr8s.resources::create-core-resource store "poddisruptionbudgets" (budget-fixture "foo" :max 0 :policy "AlwaysAllow") "alpha")
+    (let ((selected (budget-test-pod store "pod-0")))
+      (reconcile-all reconciler)
+      (let ((observed (gr8s.runtime::runtime-observe runtime (pod-uid selected))))
+        (setf (gr8s.runtime::runtime-pod-status observed)
+              (gr8s.resources::core-object "phase" "Running" "containerStatuses"
+                                           (vector (gr8s.resources::core-object "name" "main" "ready" nil
+                                                                                "state" (gr8s.resources::core-object "running" (gr8s.resources::core-object)))))))
+      (reconcile-all reconciler)
+      (gr8s.controllers::reconcile-workloads reconciler)
+      (let* ((original (fdefinition 'gr8s.controllers::workload-pod-status))
+             (calls 0))
+        (unwind-protect
+             (progn
+               ;; Unready when its budget is checked, ready when it is about to be deleted.
+               (setf (fdefinition 'gr8s.controllers::workload-pod-status)
+                     (lambda (reconciler pod)
+                       (let ((status (gr8s.resources::copy-core-object (funcall original reconciler pod))))
+                         (when (> (incf calls) 1)
+                           (setf (gethash "conditions" status)
+                                 (vector (gr8s.resources::core-object "type" "Ready" "status" "True"))))
+                         status)))
+               (check-core-status 409 "/api/v1/namespaces/alpha/pods/pod-0/eviction" :method :post :object (eviction-body "pod-0")))
+          (setf (fdefinition 'gr8s.controllers::workload-pod-status) original)))
+      (is (get-pod store "alpha" "pod-0")))))
+
 (test eviction-of-a-pod-not-running-skips-the-budget
   (dolist (phase '("Pending" "Failed" "Succeeded"))
     (with-budget-api (store runtime reconciler)

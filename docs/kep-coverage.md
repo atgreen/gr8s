@@ -93,7 +93,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W20 | [4317](https://kep.k8s.io/4317) | Pod certificates rotate at `beginRefreshAt` | `src/kubelet/pod-volume-projection.lisp` | M | open |
 | W21 | [24](https://kep.k8s.io/24) | AppArmor really applied by the managed containerd (needs an AppArmor host to test) | `src/kubelet/managed-containerd.lisp` | M | open |
 | W22 | [2413](https://kep.k8s.io/2413) | `--seccomp-default` (RuntimeDefault for containers without a profile) | `src/kubelet/pod-volumes.lisp`, `src/server/main.lisp` | S | done |
-| W23 | [3017](https://kep.k8s.io/3017) | Unhealthy-Pod eviction deletes with a resourceVersion precondition | `src/apiserver/pod-eviction.lisp` | S | open |
+| W23 | [3017](https://kep.k8s.io/3017) | Unhealthy-Pod eviction deletes with a resourceVersion precondition | `src/apiserver/pod-eviction.lisp` | S | done |
 | W24 | [3756](https://kep.k8s.io/3756) | Detach only once the node stops using a volume (`volumesInUse`); `out-of-service` taint force-deletes and detaches (2268) | `src/resources/csi-api.lisp`, `node-taints.lisp` | M | open |
 | W25 | [3299](https://kep.k8s.io/3299) | KMS: a key per write (or a write-count limit) under one KMS key | `src/resources/secret-encryption.lisp` | M | open |
 | W26 | [1860](https://kep.k8s.io/1860) | Validate and default `status.loadBalancer.ingress[].ipMode` | `src/controllers/services.lisp` | S | open |
@@ -628,8 +628,6 @@ count here.
 
 ### Smaller differences noticed
 
-- **3017:** an unhealthy Pod let past the budget is deleted without a
-  resourceVersion precondition, so one that turned ready meanwhile is still evicted.
 - **4569:** the agent doesn't refuse to start on cgroup v1; it starts and then
   misbehaves (no socket load balancing, wrong stats).
 - **3836:** the health check node port always reports `serviceProxyHealthy: true`.
