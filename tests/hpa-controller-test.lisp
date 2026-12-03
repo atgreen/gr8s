@@ -24,6 +24,21 @@
     ;; A scale-down assumes a silent Pod is at its fallback, keeping the change cautious.
     (is (= 3 (gr8s.controllers::hpa-replica-count 3 2 #'ratio '((a . 25) (b . 25)) '(c) nil (constantly 100))))))
 
+(test hpa-tolerance-comes-from-behavior-in-each-direction
+  ;; KEP-4951: behavior.scaleUp/scaleDown.tolerance replace the default 10% in that direction.
+  (flet ((ratio (entries) (/ (loop for (nil . usage) in entries sum usage) (length entries) 50))
+         (spec (up down)
+           (gr8s.resources::core-object "behavior" (gr8s.resources::core-object
+                                                    "scaleUp" (gr8s.resources::core-object "tolerance" up)
+                                                    "scaleDown" (gr8s.resources::core-object "tolerance" down)))))
+    ;; 5% over the target: inside the default, outside a 1% scale-up tolerance.
+    (is (= 2 (gr8s.controllers::hpa-replica-count 2 2 #'ratio '((a . 105/2) (b . 105/2)) nil nil (constantly 50))))
+    (let ((gr8s.controllers::*hpa-scale-up-tolerance* (gr8s.controllers::hpa-behavior-tolerance (spec "0.01" "0.5") "scaleUp"))
+          (gr8s.controllers::*hpa-scale-down-tolerance* (gr8s.controllers::hpa-behavior-tolerance (spec "0.01" "0.5") "scaleDown")))
+      (is (= 3 (gr8s.controllers::hpa-replica-count 2 2 #'ratio '((a . 105/2) (b . 105/2)) nil nil (constantly 50))))
+      ;; 40% under the target is inside a 50% scale-down tolerance.
+      (is (= 2 (gr8s.controllers::hpa-replica-count 2 2 #'ratio '((a . 30) (b . 30)) nil nil (constantly 50)))))))
+
 (test hpa-stabilization-holds-back-a-flapping-recommendation
   (let ((history '((100 . 5) (90 . 8))))
     ;; Scaling down is held to the highest recent recommendation.

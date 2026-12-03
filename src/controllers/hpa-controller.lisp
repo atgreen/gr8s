@@ -169,6 +169,25 @@ saying why they could not be read. NIL means usage comes from the controller's o
 
 ;;; Replica arithmetic
 
+(defvar *hpa-scale-up-tolerance* nil
+  "This autoscaler's behavior.scaleUp.tolerance, or NIL for the controller's default.")
+
+(defvar *hpa-scale-down-tolerance* nil
+  "This autoscaler's behavior.scaleDown.tolerance, or NIL for the controller's default.")
+
+(defun hpa-within-tolerance-p (ratio)
+  "Whether RATIO is close enough to 1 to leave replicas alone, as upstream's Tolerances.isWithin:
+1 - scaleDown <= RATIO <= 1 + scaleUp, each tolerance the autoscaler's own or 10% (KEP-4951)."
+  (<= (- 1 (or *hpa-scale-down-tolerance* *hpa-tolerance*)) ratio (+ 1 (or *hpa-scale-up-tolerance* *hpa-tolerance*))))
+
+(defun hpa-behavior-tolerance (spec direction)
+  "Return SPEC's behavior DIRECTION tolerance as a number, or NIL when it sets none."
+  (let* ((behavior (gethash "behavior" spec))
+         (rules (and (hash-table-p behavior) (gethash direction behavior)))
+         (value (and (hash-table-p rules) (gethash "tolerance" rules))))
+    (cond ((realp value) value)
+          ((and (stringp value) (plusp (length value))) (ignore-errors (policy-value value))))))
+
 (defun hpa-replica-count (current ready ratio-of-metrics metrics missing unready fallback)
   "Return the replicas a target should have, as the upstream replica calculator decides.
 METRICS is an alist of (pod . usage) for READY Pods. MISSING and UNREADY list other Pods, and
@@ -177,14 +196,14 @@ FALLBACK gives what a missing Pod is assumed to use when scaling down."
          (scale-up-with-unready (and unready (> ratio 1))))
     (when (and (not scale-up-with-unready) (null missing))
       (return-from hpa-replica-count
-        (if (<= (abs (- 1 ratio)) *hpa-tolerance*) current (ceiling (* ratio ready)))))
+        (if (hpa-within-tolerance-p ratio) current (ceiling (* ratio ready)))))
     (let ((adjusted (copy-alist metrics)))
       (cond ((< ratio 1) (dolist (pod missing) (push (cons pod (funcall fallback pod)) adjusted)))
             ((> ratio 1) (dolist (pod missing) (push (cons pod 0) adjusted))))
       (when scale-up-with-unready
         (dolist (pod unready) (push (cons pod 0) adjusted)))
       (let ((new (funcall ratio-of-metrics adjusted)))
-        (if (or (<= (abs (- 1 new)) *hpa-tolerance*)
+        (if (or (hpa-within-tolerance-p new)
                 (and (< ratio 1) (> new 1))
                 (and (> ratio 1) (< new 1)))
             current
@@ -495,7 +514,9 @@ Return its definition, the Scale its paths describe, and the scale paths of the 
 
 (defun sync-horizontal-pod-autoscaler (reconciler state hpa now)
   "Evaluate one autoscaler: read its target, weigh its metrics, scale, and report what happened."
-  (let* ((store (reconciler-store reconciler)) (spec (gethash "spec" hpa)) (metadata (workload-metadata hpa))
+  (let* ((*hpa-scale-up-tolerance* (hpa-behavior-tolerance (gethash "spec" hpa) "scaleUp"))
+         (*hpa-scale-down-tolerance* (hpa-behavior-tolerance (gethash "spec" hpa) "scaleDown"))
+         (store (reconciler-store reconciler)) (spec (gethash "spec" hpa)) (metadata (workload-metadata hpa))
          (namespace (gethash "namespace" metadata)) (key (gethash "uid" metadata))
          (ref (gethash "scaleTargetRef" spec)) (resource (hpa-target-resource ref))
          (minimum (gethash "minReplicas" spec 1)) (maximum (gethash "maxReplicas" spec))

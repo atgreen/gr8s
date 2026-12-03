@@ -190,6 +190,9 @@ meaning to.
   that node still fits, before ranking the others, as upstream does (KEP-1923). It
   ranked every node afresh, so a preemptor could land elsewhere and its victims were
   evicted for nothing.
+- An autoscaler's `behavior.scaleUp.tolerance` and `behavior.scaleDown.tolerance`
+  replace the default 10% in that direction, and a negative tolerance is refused
+  (KEP-4951). They were stored but ignored.
 - The static CPU manager takes exclusive CPUs a whole physical core at a time, as
   upstream's does, and takes `--cpu-manager-policy-options full-pcpus-only`, which
   refuses a request that would split a core (`SMTAlignmentError`) (KEP-2625). It
