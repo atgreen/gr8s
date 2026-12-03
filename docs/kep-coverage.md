@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, v1.23 on 2026-12-03 against v1.23.17, and v1.22 on 2026-12-03 against v1.22.17.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, v1.23 on 2026-12-03 against v1.23.17, v1.22 on 2026-12-03 against v1.22.17, and v1.21 on 2026-12-03 against v1.21.14.
 
 ## Summary
 
@@ -39,6 +39,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.24](#v124) | 20 | 15 | 9 | 4 | 2 | 5 |
 | [v1.23](#v123) | 11 | 7 | 3 | 4 | 0 | 4 |
 | [v1.22](#v122) | 14 | 9 | 6 | 2 | 1 | 5 |
+| [v1.21](#v121) | 12 | 8 | 4 | 4 | 0 | 4 |
 
 Older releases are not reviewed yet.
 
@@ -900,3 +901,42 @@ still alpha. 1539's and 1797's `kep.yaml` name their gates differently
 
 - **752:** mirrored slices aren't split at 100 endpoints, and there is no 1000-address
   cap or `endpoints.kubernetes.io/over-capacity` on Endpoints.
+
+## v1.21
+
+Not counted here: 19, 752, 1205 and 1884 had gates go GA in v1.21 but their last
+later; they are under later releases. Several KEPs here don't list their gates in
+`kep.yaml` (`Sysctls`, `RunAsGroup`, the node-role gates); they are matched by hand.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [85](https://kep.k8s.io/85) | PodDisruptionBudget `policy/v1` | `src/controllers/disruption-controller.lisp` `reconcile-disruption-budget` (status, `DisruptionAllowed`, the v1 empty-selector rule); `src/apiserver/pod-eviction.lisp` spends the budget, 429 with the upstream cause. **Tests:** `disruption-budget-test.lisp` (about 17), e.g. `eviction-spends-the-budget-and-is-refused-with-the-disruption-cause`. |
+| [213](https://kep.k8s.io/213) | `runAsGroup` | `src/kubelet/pod-volumes.lisp` `containerd-pod-security-context` sets CRI `run_as_group` from the Pod or container. **Test:** `pod-volumes-test.lisp` `effective-cri-identity-and-downward-environment-follow-pod-fields`. |
+| [1412](https://kep.k8s.io/1412) | Immutable Secrets and ConfigMaps | `src/resources/core-resources.lisp` `core-resource-immutable-p`: only metadata may change. **Test:** `core-resources-test.lisp` `immutable-core-resources-permit-only-metadata-updates`. |
+| [2200](https://kep.k8s.io/2200) | Block `externalIPs` | Stricter than upstream's default, on purpose: a new external IP needs `create` on `services/externalips` (`src/controllers/services.lisp` `confirm-service-external-ips-authorized`), against CVE-2020-8554; special and colliding addresses are refused. No test of the refusal; not listed in [security deviations](security-deviations.md). |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [34](https://kep.k8s.io/34) | Sysctls | Validated (`pod-host-settings.lisp` `validate-pod-sysctls`) and passed to the sandbox; nodes accept only the safe set (`pod-forbidden-sysctl-failure`). **Tests:** `pod-runtime-gaps-test.lisp` `nodes-refuse-sysctls-beyond-the-safe-set`. | No `--allowed-unsafe-sysctls`, so unsafe ones can never be enabled. IPC sysctls aren't refused for `hostIPC` Pods. |
+| [1143](https://kep.k8s.io/1143) | Node role labels | Role labels have no special meaning; nodes can't write Node objects at all, which is stricter than NodeRestriction. | `node.kubernetes.io/exclude-from-external-load-balancers` is ignored: gr8s's load balancer publishes every ready node (`service-lb-controller.lisp` `service-load-balancer-ingress`). |
+| [1393](https://kep.k8s.io/1393) | Service account issuer discovery | `/.well-known/openid-configuration` and `/openid/v1/jwks` are served (`service-account-tokens.lisp` `openid-configuration-response`); the `system:service-account-issuer-discovery` ClusterRole exists. **Test:** `bootstrap-cluster-roles-grant-oidc-discovery-when-bound`. | No default binding of that role to `system:serviceaccounts`, so a workload verifying service account tokens in-cluster gets 403 on the JWKS unless an administrator binds it. |
+| [2411](https://kep.k8s.io/2411) | CRI container log rotation | `src/runtime/log-files.lisp` `rotate-log-file`, CRI `ReopenContainerLog`. **Test:** `pod-logs-test.lisp` `a-log-past-its-size-is-rotated-and-the-newest-kept`. | 10 MiB and 5 files are fixed; no `containerLogMaxSize` or `containerLogMaxFiles` setting. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [1209](https://kep.k8s.io/1209) | Metrics stability framework | Upstream's metrics framework. |
+| [1295](https://kep.k8s.io/1295) | `insecureSkipTLSVerifyBackend` | Logs come over gr8s's node session, not HTTPS to a kubelet; the parameter is ignored. |
+| [2129](https://kep.k8s.io/2129) | cAdvisor JSON metrics | Removal of an endpoint gr8s never had. |
+| [2155](https://kep.k8s.io/2155) | client-go apply | Client library. |
+
+### Smaller differences noticed
+
+- **213:** the sandbox's own security context gets no `run_as_group`.
+- **752:** EndpointSlice `nodeName` (gate `EndpointSliceNodeName`, GA here) is set;
+  no test checks it.
