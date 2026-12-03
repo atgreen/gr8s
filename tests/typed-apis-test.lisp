@@ -409,6 +409,33 @@
     (typed-check 201 "/api/v1/namespaces/free/configmaps" :method :post :object (typed-configmap "off" "mode" "off"))
     (typed-check 403 "/api/v1/namespaces/policed/configmaps" :method :post :object (typed-configmap "missing"))))
 
+(test validating-admission-policy-reads-custom-resource-parameters
+  ;; Upstream resolves paramKind through the REST mapper, so custom resources serve as
+  ;; parameters, read at the version the policy names.
+  (with-typed-http (store)
+    (values store)
+    (typed-policed-namespaces)
+    (typed-check 201 "/apis/apiextensions.k8s.io/v1/customresourcedefinitions" :method :post
+      :object (crd-fixture :versions '("v1" "v2")))
+    (typed-check 201 "/apis/widgets.example.test/v1/namespaces/policed/widgets" :method :post
+      :object (let ((widget (crd-instance "limit")))
+                (setf (gethash "count" (gethash "spec" widget)) 5)
+                widget))
+    (typed-policy "validatingadmissionpolicies" "bounded" "validatingadmissionpolicybindings"
+                  (gr8s.resources::core-object "validationActions" #("Deny")
+                                               "paramRef" (gr8s.resources::core-object "name" "limit" "parameterNotFoundAction" "Deny"))
+                  "paramKind" (gr8s.resources::core-object "apiVersion" "widgets.example.test/v2" "kind" "Widget")
+                  "validations" (vector (gr8s.resources::core-object
+                                         "expression" "params.apiVersion == 'widgets.example.test/v2' && int(object.data.n) <= params.spec.count"
+                                         "message" "n exceeds the limit")))
+    (typed-check 201 "/api/v1/namespaces/policed/configmaps" :method :post :object (typed-configmap "small" "n" "3"))
+    (let ((denied (typed-check 422 "/api/v1/namespaces/policed/configmaps" :method :post
+                    :object (typed-configmap "large" "n" "9"))))
+      (is-true (search "n exceeds the limit" (gethash "message" denied))))
+    ;; Without the parameter, the binding denies as parameterNotFoundAction says.
+    (typed-check 200 "/apis/widgets.example.test/v1/namespaces/policed/widgets/limit" :method :delete)
+    (typed-check 403 "/api/v1/namespaces/policed/configmaps" :method :post :object (typed-configmap "after" "n" "1"))))
+
 (test validating-admission-policy-honors-failure-policy-and-warn
   (with-typed-http (store)
     (values store)
