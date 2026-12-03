@@ -108,7 +108,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W30 | [1610](https://kep.k8s.io/1610) | HPA `ContainerResource`: a missing container is an error, not zero usage; validate the field | `src/controllers/hpa-controller.lisp` | S | done |
 | W31 | [2485](https://kep.k8s.io/2485) | ReadWriteOncePod: count only scheduled Pods; preempt lower-priority holders | `src/resources/storage-controller.lisp`, `scheduler.lisp` | S | deadlock fixed; preempting holders open |
 | W32 | [3329](https://kep.k8s.io/3329) | `DisruptionTarget` from taint eviction, Pod garbage collection and kubelet eviction (also 3902) | `node-taints.lisp`, `garbage-collection.lisp`, `reconciler.lisp` | S | done |
-| W33 | [4951](https://kep.k8s.io/4951) | HPA tolerance from `behavior` | `src/controllers/hpa-controller.lisp` | S | open |
+| W33 | [4951](https://kep.k8s.io/4951) | HPA tolerance from `behavior` | `src/controllers/hpa-controller.lisp` | S | done |
 | W34 | [1923](https://kep.k8s.io/1923) | Scheduler tries the nominated node first | `src/controllers/scheduler.lisp` | S | done |
 | W35 | [4381](https://kep.k8s.io/4381) | DRA claims shared by several Pods (`reservedFor` up to 256) | `src/controllers/scheduler.lisp` | S | open |
 | W36 | [4265](https://kep.k8s.io/4265) | `procMount: Unmasked` allowed with `hostUsers: false` | `src/kubelet/pod-runtime-model.lisp` | S | open |
@@ -267,7 +267,7 @@ Each entry gives:
 
 | KEP | Title | Notes |
 |---|---|---|
-| [4951](https://kep.k8s.io/4951) | Configurable tolerance for HPA | `spec.behavior.scaleUp/scaleDown.tolerance` is stored but the controller always uses 10% (`src/controllers/hpa-controller.lisp` `*hpa-tolerance*`). A negative tolerance isn't refused. |
+| [4951](https://kep.k8s.io/4951) | Configurable tolerance for HPA | Done since this review: `hpa-within-tolerance-p` uses each direction's `behavior` tolerance, and the API refuses a negative one. **Test:** `hpa-controller-test.lisp` `hpa-tolerance-comes-from-behavior-in-each-direction`. |
 | [5004](https://kep.k8s.io/5004) | DRA Extended Resource | DeviceClass `extendedResourceName` is stored but unused. A Pod requesting an extended resource that only a DRA driver provides stays unschedulable. `pod.status.extendedResourceClaimStatus` is never set. |
 | [5328](https://kep.k8s.io/5328) | Node Declared Features | Nodes don't publish `status.declaredFeatures`, and nothing filters or admits by it. Low impact while every node runs the same gr8s. |
 

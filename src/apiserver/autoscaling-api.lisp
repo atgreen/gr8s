@@ -99,6 +99,17 @@
         (maximum (hpa-replica-bound spec "maxReplicas" 1)))
     (when (and (integerp minimum) (> minimum maximum))
       (core-resource-error 422 "Invalid" "spec.maxReplicas: must be greater than or equal to minReplicas")))
+  ;; A negative tolerance is refused, as upstream validates behavior (KEP-4951).
+  (let ((behavior (gethash "behavior" spec)))
+    (when (hash-table-p behavior)
+      (dolist (direction '("scaleUp" "scaleDown"))
+        (let* ((rules (gethash direction behavior))
+               (tolerance (and (hash-table-p rules) (gethash "tolerance" rules)))
+               (number (cond ((realp tolerance) tolerance)
+                             ((stringp tolerance) (ignore-errors (gr8s.resources::policy-value tolerance))))))
+          (when (and tolerance (not (eq tolerance 'null)) (or (null number) (minusp number)))
+            (core-resource-error 422 "Invalid" "spec.behavior.~A.tolerance: Invalid value: ~S: must be greater than or equal to 0"
+                                 direction tolerance))))))
   (let ((metrics (gethash "metrics" spec)))
     (when metrics
       (unless (and (crd-array-p metrics) (every #'hash-table-p metrics))
