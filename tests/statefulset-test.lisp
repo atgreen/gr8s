@@ -407,6 +407,31 @@
     (is (null (gr8s.resources::list-core-resources store "persistentvolumeclaims" "alpha")))
     (is (null (stateful-pod-names store)))))
 
+(test statefulset-retention-changes-reach-existing-claims
+  ;; Upstream sets claim owner references from the policy on every sync, so turning
+  ;; whenDeleted from Delete to Retain protects claims that already exist.
+  (with-budget-cluster (store runtime reconciler)
+    (gr8s.resources::create-core-resource store "statefulsets"
+                                (stateful-fixture "web" :replicas 1 :retention (gr8s.resources::core-object "whenDeleted" "Delete")
+                                                        :claims (vector (stateful-claim-template "data"))) "alpha")
+    (stateful-settle reconciler 3)
+    (flet ((owned-by-set-p ()
+             (let ((claim (gr8s.resources::get-core-resource store "persistentvolumeclaims" "alpha" "data-web-0")))
+               (find "StatefulSet" (gethash "ownerReferences" (gethash "metadata" claim) #())
+                     :test #'equal :key (lambda (reference) (gethash "kind" reference))))))
+      (is-true (owned-by-set-p))
+      (gr8s.resources::update-core-resource store "statefulsets" "alpha" "web"
+        (lambda (object)
+          (setf (gethash "persistentVolumeClaimRetentionPolicy" (gethash "spec" object))
+                (gr8s.resources::core-object "whenDeleted" "Retain" "whenScaled" "Retain"))
+          object))
+      (stateful-settle reconciler 3)
+      (is-false (owned-by-set-p)))
+    (gr8s.controllers::delete-workload-resource store "statefulsets" "alpha" "web")
+    (dotimes (index 3) (run-workload-passes reconciler 1) (gr8s.resources::reconcile-storage-bindings store))
+    (is (find "data-web-0" (gr8s.resources::list-core-resources store "persistentvolumeclaims" "alpha")
+              :test #'equal :key (lambda (claim) (gethash "name" (gethash "metadata" claim)))))))
+
 (test pod-lists-come-back-in-key-order-whatever-the-creation-order
   (with-budget-api (store runtime reconciler)
     (values runtime)
