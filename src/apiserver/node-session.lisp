@@ -2105,18 +2105,42 @@ socket are released rather than leaked. Safe to call more than once."
         (error (condition)
           (format *error-output* "~&gr8s: publishing join tokens: ~A~%" condition))))))
 
+(defparameter +join-token-prune-interval+ 600
+  "Seconds between a member's passes deleting join token records that stopped
+   working more than a day ago.")
+
+(defun prune-member-join-tokens (server)
+  "Delete this member's stale join token files and, in HA, the stale replicated
+   token records. Never signals: a failed pass is retried on the next."
+  (let ((store (node-grpc-server-store server))
+        (pki (node-grpc-server-pki server)))
+    (when pki
+      (handler-case
+          (progn
+            (gr8s.security::prune-local-join-tokens pki)
+            (when (and store (pod-store-consensus-commit-fn store)
+                       (not (gr8s.store::store-access-blocked-p store)))
+              (gr8s.resources::prune-replicated-join-tokens store)))
+        (error (condition)
+          (format *error-output* "~&gr8s: pruning join tokens: ~A~%" condition))))))
+
 (defun monitor-node-heartbeats (server)
   "Until SERVER is stopping, every 50ms expire node leases past the heartbeat
    timeout and evict sessions that have gone silent; every
-   +JOIN-TOKEN-PUBLISH-INTERVAL+ publish this member's new join tokens."
+   +JOIN-TOKEN-PUBLISH-INTERVAL+ publish this member's new join tokens, and every
+   +JOIN-TOKEN-PRUNE-INTERVAL+ delete stale ones."
   (loop with recordable-since = nil
         with tokens-published-at = 0
+        with tokens-pruned-at = (get-universal-time)
         until (node-grpc-server-stopping-p server)
         do (evict-inadmissible-node-sessions server)
            (let ((now (get-universal-time)))
              (when (>= (- now tokens-published-at) +join-token-publish-interval+)
                (setf tokens-published-at now)
-               (publish-member-join-tokens server)))
+               (publish-member-join-tokens server))
+             (when (>= (- now tokens-pruned-at) +join-token-prune-interval+)
+               (setf tokens-pruned-at now)
+               (prune-member-join-tokens server)))
            (let ((now (funcall (node-grpc-server-clock server))))
              (setf recordable-since (node-heartbeats-recordable-since server recordable-since now))
              (handler-case

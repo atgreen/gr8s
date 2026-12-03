@@ -112,3 +112,53 @@
                             s1 pki "worker-a" token fingerprint csr)))
           (is-true (gr8s.security::verify-node-certificate pki certificate "worker-a")))
         (is (equal "used" (replicated-token-state s1 token)))))))
+
+(test join-token-records-are-stale-a-day-after-they-stop-working
+  (let ((day (* 24 60 60)) (now 1000000))
+    (flet ((record (&rest pairs)
+             (let ((table (make-hash-table :test #'equal)))
+               (loop for (key value) on pairs by #'cddr do (setf (gethash key table) value))
+               table))
+           (stale-p (record) (gr8s.security::join-token-record-stale-p record now)))
+      (is (not (stale-p (record "state" "unused"))) "an unused token with no expiry stays")
+      (is (not (stale-p (record "state" "unused" "expiresAt" (- now 10)))) "just expired: kept a day")
+      (is (stale-p (record "state" "unused" "expiresAt" (- now day 1))))
+      (is (not (stale-p (record "state" "used" "changedAt" (- now 10)))))
+      (is (stale-p (record "state" "used" "changedAt" (- now day 1))))
+      (is (stale-p (record "state" "revoked" "changedAt" (- now day 1))))
+      (is (not (stale-p (record "state" "published" "changedAt" (- now 10)))))
+      (is (stale-p (record "state" "used")) "a used record from before changedAt goes"))))
+
+(test stale-local-join-token-files-are-deleted
+  (with-temporary-pki (pki path)
+    (assert path)
+    (let* ((later (+ (get-universal-time) (* 2 24 60 60)))
+           (live (gr8s.security::create-join-token pki "worker-a"))
+           (short (gr8s.security::create-join-token pki "worker-b" :ttl 60))
+           (spent (gr8s.security::create-join-token pki "worker-c")))
+      (enroll-with-token pki path "worker-c" spent)
+      (is (= 0 (gr8s.security::prune-local-join-tokens pki)) "nothing is a day stale yet")
+      (is (= 2 (gr8s.security::prune-local-join-tokens pki :now later)))
+      (is (gr8s.security::load-token-record pki (gr8s.security::join-token-identifier live))
+          "an unused token with no expiry is kept")
+      (dolist (gone (list short spent))
+        (is (string= "invalid-token"
+                     (pki-error-reason-from
+                      (lambda () (gr8s.security::load-token-record
+                                  pki (gr8s.security::join-token-identifier gone))))))))))
+
+(test stale-replicated-join-tokens-are-pruned-on-every-member
+  (with-temporary-pki (pki pki-path)
+    (assert pki-path)
+    (with-ha-member-pair (s1 s2)
+      (let ((later (+ (get-universal-time) (* 2 24 60 60)))
+            (live (gr8s.security::create-join-token pki "worker-a"))
+            (spent (gr8s.security::create-join-token pki "worker-b" :ttl 3600)))
+        (gr8s.resources::publish-local-join-tokens s1 pki)
+        (gr8s.resources::spend-replicated-join-token s1 spent "worker-b")
+        (is (null (gr8s.resources::prune-replicated-join-tokens s2)) "nothing stale, nothing written")
+        (is (poll-until (lambda () (equal "used" (replicated-token-state s2 spent))) :timeout 10))
+        (is (= 1 (gr8s.resources::prune-replicated-join-tokens s2 :now later)))
+        (is (poll-until (lambda () (null (replicated-token-state s1 spent))) :timeout 10)
+            "the pruned record is gone on the other member too")
+        (is (equal "unused" (replicated-token-state s1 live)))))))
