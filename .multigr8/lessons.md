@@ -152,3 +152,16 @@ Document the next older release not yet reviewed.
   before trusting a test run.
 - Stop a test run by its PID, not `pkill -f` on its script name: the pattern also
   matches the shell running the `pkill`.
+
+## openssl for local tests
+The sandbox lacks `openssl`, and Fedora mirrors are blocked, but image pulls from
+registry.fedoraproject.org work. `fedora-toolbox:44` ships openssl matching the sandbox's
+openssl-libs (3.5.9-1.fc44): run it as a non-root Pod in the namespace and
+`kubectl cp POD:/usr/bin/openssl ~/.local/bin/openssl`. CSR and certificate tests then run
+locally. Check `rpm -q openssl-libs` still matches before reusing the copied binary.
+
+## Run `make check-undefined` before pushing
+CI's suite step starts with `make check-undefined`, which fails the job in about three minutes on
+any undefined function or variable (a STYLE-WARNING, so a grep for "caught WARNING" misses it).
+A cross-package call left unqualified is the usual cause, and inside `ignore-errors` it fails
+silently at run time too. Run it locally before every code push.

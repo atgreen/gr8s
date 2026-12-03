@@ -456,8 +456,13 @@ claim controller removes it when it deallocates the claim.")
                  ;; As upstream: a claim being deleted takes no new consumers.
                  (when (and (gethash "deletionTimestamp" (gethash "metadata" claim)) (not mine))
                    (return-from pod-dra-claims-unlocked (values nil nil)))
-                 (when (and (plusp (length reserved)) (not mine))
-                   (return-from pod-dra-claims-unlocked (values nil nil))))
+                 ;; As upstream (KEP-4381): several Pods may share a claim, up to its consumer limit.
+                 (locally
+                     ;; Its defparameter is in a file compiled after this one.
+                     (declare (special gr8s.resources::*resource-claim-reserved-for-max-size*))
+                   (when (and (>= (length reserved) gr8s.resources::*resource-claim-reserved-for-max-size*)
+                              (not mine))
+                     (return-from pod-dra-claims-unlocked (values nil nil)))))
                (push claim claims)))
     (values (nreverse claims) t)))
 

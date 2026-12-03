@@ -226,7 +226,26 @@
     (loop for selector across (typed-api-array (require-object spec "spec") "selectors")
           do (typed-api-require (require-object (gethash "cel" selector) "selector.cel") "expression" "selector.cel"))))
 
+(defparameter *resource-claim-reserved-for-max-size* 256
+  "How many consumers may share one ResourceClaim, as upstream's ResourceClaimReservedForMaxSize.")
+
+(defun validate-resource-claim-reserved-for (object)
+  "Refuse a ResourceClaim status whose reservedFor is too long or names a consumer twice."
+  (let ((reserved (gethash "reservedFor" (gethash "status" object (core-object)) #())))
+    (when (vectorp reserved)
+      (when (> (length reserved) *resource-claim-reserved-for-max-size*)
+        (core-resource-error 422 "Invalid" "status.reservedFor: must have at most ~D items"
+                             *resource-claim-reserved-for-max-size*))
+      (let ((seen (make-hash-table :test #'equal)))
+        (loop for consumer across reserved
+              for uid = (and (hash-table-p consumer) (gethash "uid" consumer))
+              do (when (and uid (gethash uid seen))
+                   (core-resource-error 422 "Invalid" "status.reservedFor: Duplicate value: ~A" uid))
+                 (when uid (setf (gethash uid seen) t)))))))
+
 (defun normalize-resource-claim-spec (resource object)
+  (when (equal resource "resourceclaims")
+    (validate-resource-claim-reserved-for object))
   (let ((spec (gethash "spec" object)))
     (let* ((claim (if (equal resource "resourceclaims") spec (gethash "spec" (require-object spec "spec"))))
            (devices (gethash "devices" (or claim (core-object)))))
