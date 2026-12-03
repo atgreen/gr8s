@@ -128,6 +128,37 @@
           (is (equalp #("right") (gethash "ids" allocation)))
           (is (= (* 4 1024 1024) (gethash "hugepages-2Mi" (gethash "memory" (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager)))))))))))
 
+;; KEP-1769: only Guaranteed Pods are pinned to a NUMA node; others keep device alignment alone.
+(test only-guaranteed-pods-are-pinned-to-a-numa-node
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let* ((devices (gr8s.kubelet::make-device-plugin-manager path))
+           (manager (test-resource-manager path :devices devices :topology-policy "single-numa-node"))
+           (plugin (gr8s.kubelet::make-device-plugin :resource "devices.example.test/kvm" :endpoint "/fixture.sock")))
+      (setf (gr8s.kubelet::device-plugin-devices plugin)
+            (list (plugin-wire "DEVICE" :id "far" :health "Healthy" :topology (plugin-wire "TOPOLOGY-INFO" :nodes (list (plugin-wire "NUMA-NODE" :id 1)))))
+            (gethash "devices.example.test/kvm" (gr8s.kubelet::device-plugin-manager-plugins devices)) plugin)
+      (flet ((plan (pod) (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager))))
+        ;; A BestEffort Pod gets no NUMA node, no reserved memory and no memory affinity.
+        (let* ((container (gr8s.resources::core-object "name" "main" "image" "busybox"))
+               (pod (rm-test-pod "besteffort" (list container))))
+          (gr8s.kubelet::prepare-node-pod-resources manager pod)
+          (is (null (gethash "node" (plan pod))))
+          (is (zerop (hash-table-count (gethash "memory" (plan pod)))))
+          (is (equal "" (gr8s.cri.v1::cpuset-mems (gr8s.kubelet::node-container-resources manager pod container)))))
+        ;; A Burstable Pod with a device is aligned to that device's node, but not confined to it.
+        (let* ((container (gr8s.resources::core-object
+                           "name" "main" "image" "busybox"
+                           "resources" (gr8s.resources::core-object
+                                        "requests" (gr8s.resources::core-object "cpu" "500m" "memory" "16Mi"
+                                                                                "devices.example.test/kvm" "1")
+                                        "limits" (gr8s.resources::core-object "devices.example.test/kvm" "1"))))
+               (pod (rm-test-pod "burstable" (list container))))
+          (gr8s.kubelet::prepare-node-pod-resources manager pod)
+          (is (eql 1 (gethash "node" (plan pod))))
+          (is (zerop (hash-table-count (gethash "memory" (plan pod)))))
+          (is (equal "" (gr8s.cri.v1::cpuset-mems (gr8s.kubelet::node-container-resources manager pod container)))))))))
+
 (test disjoint-provider-hints-are-rejected-without-reservations
   (with-temporary-store (store path)
     (declare (ignore store))

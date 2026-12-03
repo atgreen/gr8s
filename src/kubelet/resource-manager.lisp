@@ -212,6 +212,19 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
                                                            (and device (device-on-numa-node-p device node))))
                                              (gethash "ids" reservation))))))))))
 
+(defun resource-plan-pinned-p (plan)
+  "Whether PLAN confines its Pod's CPUs and memory to its NUMA node. Checkpoints from before the
+flag pinned every Pod with a node, so a missing flag means pinned."
+  (not (eq :false (gethash "pinned" plan t))))
+
+(defun resource-pod-requests-devices-p (manager requests)
+  "Whether REQUESTS, a Pod's resource totals, ask for any device-plugin resource."
+  (let ((devices (node-resource-manager-devices manager)))
+    (and devices
+         (loop for resource being the hash-keys of (device-plugin-manager-plugins devices)
+               thereis (let ((amount (gethash resource requests)))
+                         (and (realp amount) (plusp amount)))))))
+
 (defun resource-node-shared-cpus-fit-p (manager pod node pool pod-pool-p)
   "A NUMA-pinned shared container must retain at least one runnable CPU."
   (or (not (equal "static" (node-resource-manager-policy manager)))
@@ -220,6 +233,7 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
                                    (resource-pod-containers pod)))
                         (loop for plan being the hash-values of (node-resource-manager-allocations manager)
                               thereis (and (eql node (gethash "node" plan))
+                                           (resource-plan-pinned-p plan)
                                            (loop for allocation being the hash-values of (gethash "containers" plan)
                                                  thereis (zerop (length (gethash "cpus" allocation)))))))))
         (or (not needed)
@@ -236,9 +250,15 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
                           (equal "Guaranteed" (pod-spec-qos-class spec)) (integerp pod-cpu) (plusp pod-cpu)))
          (count (if pod-pool-p (max count pod-cpu) count))
          (available (sort (set-difference (resource-shared-cpus manager) (node-resource-manager-reserved manager)) #'<))
-         (strict (equal "single-numa-node" (node-resource-manager-topology-policy manager)))
          (requests (pod-spec-resource-totals spec))
-         (candidates (if strict (topology-node-ids (node-resource-manager-topology manager)) (list nil)))
+         ;; As upstream, the CPU and memory managers pin only Guaranteed Pods to a NUMA node; the
+         ;; device manager still aligns any Pod's plugin devices to one (KEP-1769).
+         (pinned (equal "Guaranteed" (pod-spec-qos-class spec)))
+         (aligned (equal "single-numa-node" (node-resource-manager-topology-policy manager)))
+         (strict (and aligned pinned))
+         (candidates (if (or strict (and aligned (resource-pod-requests-devices-p manager requests)))
+                         (topology-node-ids (node-resource-manager-topology manager))
+                         (list nil)))
          (node nil) (pool nil) (found nil) (containers (core-object)) (memory (core-object)))
     ;; As upstream's full-pcpus-only: a container takes whole physical cores or is refused.
     (when (resource-full-pcpus-only-p manager)
@@ -254,12 +274,15 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
       (let ((local (if strict (intersection available (topology-node-cpus (node-resource-manager-topology manager) candidate)) available)))
         (let ((picked (if (zerop count) nil (resource-pick-cpus manager local count))))
           (when (and (or (zerop count) picked)
-                     (or (not strict) (and (resource-node-memory-fits-p manager candidate requests)
-                                            (resource-device-node-fits-p manager pod candidate)
-                                            (resource-node-shared-cpus-fit-p manager pod candidate picked pod-pool-p))))
+                     (or (null candidate)
+                         (if strict
+                             (and (resource-node-memory-fits-p manager candidate requests)
+                                  (resource-device-node-fits-p manager pod candidate)
+                                  (resource-node-shared-cpus-fit-p manager pod candidate picked pod-pool-p))
+                             (resource-device-node-fits-p manager pod candidate))))
             (setf node candidate pool picked found t)
             (return)))))
-    (unless found (reject-node-resource-admission (if strict "TopologyAffinityError" "OutOfcpu")
+    (unless found (reject-node-resource-admission (if (or strict (car candidates)) "TopologyAffinityError" "OutOfcpu")
                                             "No common CPU, memory, hugepage and device placement is available for ~A/~A"
                                             (pod-namespace pod) (pod-name pod)))
     ;; Init containers may reuse the final application pool; restartable init
@@ -298,6 +321,7 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
                        (when (plusp requested) (setf (gethash resource (gethash "memory" allocation)) requested)))) memory))))
     (core-object "node" node "cpus" (coerce pool 'vector) "memory" memory "containers" containers "requests" (resource-request-snapshot spec)
                  "containerRequests" (resource-container-request-snapshot pod)
+                 "pinned" (if strict t :false)
                  "podLevelMemory" (if (and strict (gethash "memory" (or (pod-level-resource-list spec "requests") (core-object)))) t :false)
                  "podLevel" (if pod-pool-p t :false))))
 
@@ -336,7 +360,8 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
          ;; container or the Pod's existing dedicated pool, never a foreign Pod's CPUs.
          (cpus (or (and allocation (coerce (gethash "cpus" allocation #()) 'list))
                    (and debug plan (coerce (or (and target (gethash "cpus" target)) (gethash "cpus" plan)) 'list))))
-         (node (and plan (gethash "node" plan))))
+         ;; Only a pinned plan confines the container's CPUs and memory to its NUMA node.
+         (node (and plan (resource-plan-pinned-p plan) (gethash "node" plan))))
     (when (equal "static" (node-resource-manager-policy manager))
       (let ((shared (resource-shared-cpus manager)))
         (when node (setf shared (intersection shared (topology-node-cpus (node-resource-manager-topology manager) node))))
