@@ -162,6 +162,13 @@ meaning to.
   `kubernetes.io/pv-controller` finalizer until its storage has been deleted
   (KEP-2644). If the PV was deleted before its claim, or while Released, it was
   removed before reclaim and its directory and data stayed behind.
+- A ResourceClaim is released when its Pods go: Pods that have gone or ended leave
+  `reservedFor`, and a claim no Pod holds is deallocated, as upstream's resource claim
+  controller does (KEP-3063). Only the scheduler wrote these, so a claim not made from
+  a template stayed allocated for good and its devices leaked. An allocated claim
+  carries upstream's `resource.kubernetes.io/delete-protection` finalizer, so it can't
+  be deleted, and its devices handed to another Pod, while a Pod still holds it, and
+  a claim being deleted takes no new Pods.
 - Pod Security checks Pod-level settings on their own, as upstream does, so a
   container's override no longer hides them: Pod-level seccomp `Unconfined`,
   `windowsOptions.hostProcess` and AppArmor `Unconfined` violate baseline, and

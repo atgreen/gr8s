@@ -410,6 +410,11 @@ enrollments receive distinct PodCIDRs without replacing the complete node index.
         (gr8s.store::save-consensus-pod-revision-unlocked store)
         node))))
 
+(defparameter +resource-claim-delete-protection+ "resource.kubernetes.io/delete-protection"
+  "The finalizer upstream's scheduler adds to a claim it allocates, so the claim can't be
+deleted, and its devices handed to another Pod, while a Pod still holds them; the resource
+claim controller removes it when it deallocates the claim.")
+
 (defun terminal-pod-phase-p (phase)
   "Return true when PHASE is a terminal Kubernetes Pod phase."
   (member phase '("Succeeded" "Failed") :test #'string=))
@@ -445,10 +450,13 @@ enrollments receive distinct PodCIDRs without replacing the complete node index.
                                    (pod-store-resources store))))
                (unless claim
                  (return-from pod-dra-claims-unlocked (values nil nil)))
-               (let ((reserved (gethash "reservedFor" (gethash "status" claim (core-object)) #())))
-                 (when (and (plusp (length reserved))
-                            (not (find (pod-uid pod) reserved :test #'equal
-                                      :key (lambda (consumer) (gethash "uid" consumer)))))
+               (let* ((reserved (gethash "reservedFor" (gethash "status" claim (core-object)) #()))
+                      (mine (find (pod-uid pod) reserved :test #'equal
+                                  :key (lambda (consumer) (gethash "uid" consumer)))))
+                 ;; As upstream: a claim being deleted takes no new consumers.
+                 (when (and (gethash "deletionTimestamp" (gethash "metadata" claim)) (not mine))
+                   (return-from pod-dra-claims-unlocked (values nil nil)))
+                 (when (and (plusp (length reserved)) (not mine))
                    (return-from pod-dra-claims-unlocked (values nil nil))))
                (push claim claims)))
     (values (nreverse claims) t)))
@@ -1101,7 +1109,10 @@ Call with STORE's lock held."
                              (setf (gethash "status" object) (core-object))))
                  (reserved (gethash "reservedFor" status #())))
             (unless (gethash "allocation" status)
-              (setf (gethash "allocation" status) (copy-core-object (cdr entry))))
+              (setf (gethash "allocation" status) (copy-core-object (cdr entry)))
+              (unless (find +resource-claim-delete-protection+ (gethash "finalizers" metadata #()) :test #'equal)
+                (setf (gethash "finalizers" metadata)
+                      (concatenate 'vector (gethash "finalizers" metadata #()) (vector +resource-claim-delete-protection+)))))
             (unless (find (pod-uid pod) reserved :test #'equal
                           :key (lambda (consumer) (gethash "uid" consumer)))
               (setf (gethash "reservedFor" status)

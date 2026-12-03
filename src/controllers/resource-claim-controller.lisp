@@ -126,3 +126,47 @@
                  (save-generated-claim-status
                   store pod reference-name (gethash "name" (gethash "metadata" claim))))))
   pod)
+
+;;; Releasing claims, as upstream's resource claim controller does
+
+(defun resource-claim-consumer-live-p (store namespace consumer)
+  "Whether CONSUMER, a reservedFor entry, is a Pod that exists, is the same Pod, and hasn't ended."
+  (or (not (equal "pods" (gethash "resource" consumer)))
+      (let ((pod (handler-case (get-pod store namespace (gethash "name" consumer))
+                   (kubernetes-error () nil))))
+        (and pod (equal (pod-uid pod) (gethash "uid" consumer))
+             (not (terminal-pod-phase-p (gethash (pod-uid pod) (pod-store-pod-observed-phases store))))))))
+
+(defun release-finished-resource-claims (store)
+  "Remove Pods that are gone or have ended from each claim's reservedFor, and deallocate a claim
+no Pod holds any longer, releasing its delete protection, as upstream's controller does."
+  (dolist (claim (list-core-resources store "resourceclaims"))
+    (let* ((metadata (gethash "metadata" claim))
+           (namespace (gethash "namespace" metadata))
+           (status (gethash "status" claim))
+           (reserved (and (hash-table-p status) (gethash "reservedFor" status)))
+           (kept (remove-if-not (lambda (consumer) (resource-claim-consumer-live-p store namespace consumer))
+                                (coerce (if (vectorp reserved) reserved #()) 'list)))
+           (allocated (and (hash-table-p status) (gethash "allocation" status)))
+           (protected (find +resource-claim-delete-protection+ (gethash "finalizers" metadata #()) :test #'equal)))
+      (when (or (/= (length kept) (length (if (vectorp reserved) reserved #())))
+                (and (null kept) (or allocated protected)))
+        (handler-case
+            (update-core-resource store "resourceclaims" namespace (gethash "name" metadata)
+              (lambda (current)
+                (unless (equal (gethash "uid" metadata) (gethash "uid" (gethash "metadata" current)))
+                  (core-resource-error 409 "Conflict" "ResourceClaim identity has changed"))
+                (let ((status (or (gethash "status" current) (setf (gethash "status" current) (core-object)))))
+                  (if kept
+                      (setf (gethash "reservedFor" status) (coerce kept 'vector))
+                      (progn
+                        (remhash "reservedFor" status)
+                        (remhash "allocation" status)
+                        (let ((current-metadata (gethash "metadata" current)))
+                          (setf (gethash "finalizers" current-metadata)
+                                (remove +resource-claim-delete-protection+
+                                        (gethash "finalizers" current-metadata #()) :test #'equal))))))
+                current))
+          (kubernetes-error (condition)
+            (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition))))))))
+
