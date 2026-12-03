@@ -130,6 +130,33 @@ must be numeric, a boolean boolean, and a string accepts any scalar."
             (is (find-if (lambda (error) (search "unknown field \"imagePullPolicyy\"" error)) errors))
             (is (find-if (lambda (error) (search "terminationGracePeriodSeconds: expected integer" error)) errors))))))))
 
+;; KEP-2896: discovery's ?hash= URLs may be cached forever; stale ones redirect; ETags revalidate.
+(test openapi-v3-documents-follow-the-caching-contract
+  (with-core-api (store path)
+    (values store path)
+    (flet ((fetch (url &rest headers)
+             (multiple-value-bind (body code response-headers)
+                 (drakma:http-request (core-api-url url) :redirect nil :additional-headers headers)
+               (declare (ignore body))
+               (values code response-headers))))
+      (let* ((urls (gethash "paths" (check-core-status 200 "/openapi/v3")))
+             (current (gethash "serverRelativeURL" (gethash "apis/apps/v1" urls))))
+        (multiple-value-bind (code headers) (fetch current)
+          (is (= 200 code))
+          (is (equal "public, immutable" (cdr (assoc :cache-control headers))))
+          (let ((etag (cdr (assoc :etag headers))))
+            (is (stringp etag))
+            ;; A client holding the current ETag needn't download it again.
+            (is (= 304 (fetch "/openapi/v3/apis/apps/v1" (cons "If-None-Match" etag))))))
+        ;; Without a hash, the response must be revalidated.
+        (multiple-value-bind (code headers) (fetch "/openapi/v3/apis/apps/v1")
+          (is (= 200 code))
+          (is (equal "no-cache, private" (cdr (assoc :cache-control headers)))))
+        ;; A stale hash is sent to the current URL.
+        (multiple-value-bind (code headers) (fetch "/openapi/v3/apis/apps/v1?hash=stale")
+          (is (= 301 code))
+          (is (equal current (cdr (assoc :location headers)))))))))
+
 (test openapi-v3-documents-publish-the-upstream-schemas-of-their-version
   (with-core-api (store path)
     (values store path)
