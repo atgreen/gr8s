@@ -178,7 +178,10 @@ meaning to.
   machines by. `gr8s agent --provider-id ID` (and `serve`'s) reports it, a Node
   created or updated through the API may set it, and once set it can't be changed
   or cleared, with upstream's messages. An agent that reports a different ID later
-  is ignored.
+  is ignored. `--provider-id auto` reads it from the AWS (IMDSv2), Azure or GCE
+  instance metadata service in the formats Cluster API's providers give Machines
+  (`aws:///ZONE/ID`, `azure:///subscriptions/...`, `gce://PROJECT/ZONE/NAME`); the
+  agent doesn't start if none answers.
 - A Node an agent registered can be deleted through the API, as upstream allows;
   gr8s answered 409 before. Its certificates are revoked first, its agent's session
   is closed, its Pod CIDR is freed, and Pod garbage collection removes the Pods
