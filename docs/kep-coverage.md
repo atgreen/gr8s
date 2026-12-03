@@ -17,7 +17,8 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, v1.23 on 2026-12-03 against v1.23.17, v1.22 on 2026-12-03 against v1.22.17, v1.21 on 2026-12-03 against v1.21.14, and v1.20 on 2026-12-03 against v1.20.15.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, v1.23 on 2026-12-03 against v1.23.17, v1.22 on 2026-12-03 against v1.22.17, v1.21 on 2026-12-03 against v1.21.14, v1.20 on 2026-12-03 against v1.20.15, and v1.19 to v1.14 on 2026-12-03 against
+each release's last patch.
 
 ## Summary
 
@@ -41,8 +42,17 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.22](#v122) | 14 | 9 | 6 | 2 | 1 | 5 |
 | [v1.21](#v121) | 12 | 8 | 4 | 4 | 0 | 4 |
 | [v1.20](#v120) | 12 | 6 | 3 | 3 | 0 | 6 |
+| [v1.19](#v119) | 7 | 4 | 4 | 0 | 0 | 3 |
+| [v1.18](#v118) | 10 | 5 | 1 | 3 | 1 | 5 |
+| [v1.17](#v117) | 11 | 9 | 7 | 2 | 0 | 2 |
+| [v1.16](#v116) | 5 | 4 | 4 | 0 | 0 | 1 |
+| [v1.15](#v115) | 1 | 0 | 0 | 0 | 0 | 1 |
+| [v1.14](#v114) | 7 | 6 | 6 | 0 | 0 | 1 |
 
-Older releases are not reviewed yet.
+The review is complete: v1.16, v1.15 and v1.14 have nothing partial or missing,
+and there are no KEPs before v1.14. Before about v1.20 most `kep.yaml` files don't
+list their gates, so those releases are matched by gate name; entries without a
+KEP number are named by their gate.
 
 ## Method
 
@@ -981,3 +991,68 @@ Not counted here: 1205's first gates went GA in v1.20. Startup probes (gate
 
 - **614:** [the API reference](kubernetes-surface.md) says SCTP host ports aren't
   relayed; [networking](networking.md) and the code say they are.
+
+## v1.19
+
+| KEP | Title | Scope and status | Evidence |
+|---|---|---|---|
+| [266](https://kep.k8s.io/266) | Kubelet certificate bootstrap and rotation | Replaced on purpose | Agents enrol over gr8s's node protocol with a join token; renewed certificates arrive in the session hello (`src/agent/session.lisp` `install-hello-credentials`), bundle first ([certificates](certificate-management.md)). Renewal keeps the key, and leaves can't be revoked ([F11](security-deviations.md)). |
+| [383](https://kep.k8s.io/383) | `events.k8s.io/v1` | Implemented | One stored Event shown through both APIs (`src/resources/events.lisp`), with the v1 validation. **Tests:** `events-test.lisp` `event-versions-share-identity-selectors-patches-and-unconditional-updates`. |
+| [576](https://kep.k8s.io/576) | Server-side dry run (gate `DryRun`) | Implemented | `core-resource-dry-run-p`, through every write path and webhooks (`sideEffects` checked). **Tests:** `dry-run-reaches-webhooks-without-storing`, `dry-run-core-resource-writes-do-not-persist-or-consume-revisions`. |
+| [895](https://kep.k8s.io/895) | Pod topology spread | Implemented | `src/resources/pod-topology-spread.lisp`. **Tests:** `pod-topology-spread-test.lisp`. |
+| [1453](https://kep.k8s.io/1453) | Ingress `networking.k8s.io/v1` and the default IngressClass | Implemented | `networking-api.lisp` `apply-default-ingress-class`; the built-in controller matches its class. **Test:** `networking-test.lisp` `ingress-gets-the-newest-default-class-on-create`. |
+| [624](https://kep.k8s.io/624) | Scheduling framework | Not applicable | kube-scheduler's plugin API. |
+| [1635](https://kep.k8s.io/1635) | Require transition from beta | Not applicable | Upstream's API policy. |
+
+## v1.18
+
+| Feature | Scope and status | Evidence | What is missing |
+|---|---|---|---|
+| Raw block volumes (`BlockVolume`, `CSIBlockVolume`) | Missing | `volumeDevices` is refused (`src/model/parsing.lisp` `parse-container`), so it fails closed ([storage](persistent-storage.md)). | `volumeMode: Block` claims can bind but can't be used. |
+| CSIDriver object (`CSIDriverRegistry`) | Partial | `attachRequired: false` skips the VolumeAttachment (`csi-node.lisp`). | `podInfoOnMount` is ignored (Pod details always sent), `requiresRepublish` and `tokenRequests` are missing, `fsGroupPolicy` does nothing. |
+| `externalTrafficPolicy` for external IPs (`ExternalPolicyForExternalIP`) | Partial | External IPs use the external endpoint set, which honours `Local` (`service-lb-controller.lisp` `service-external-addresses`). | External IPs are served only to clients on each node (the socket hook); nothing forwards inbound traffic from off the node to them. |
+| Taint-based evictions (`TaintBasedEvictions`) | Implemented | `node-taints.lisp` `node-lifecycle-taints`, `reconcile-node-taint-evictions`; default 300-second tolerations (`api-defaults.lisp`). **Tests:** `api-defaults-test.lisp` `created-pods-tolerate-not-ready-and-unreachable-nodes-for-five-minutes`. | |
+| Volume cloning (`VolumePVCDataSource`) | Partial | Passed through to the CSI provisioner, immutable. | No validation of `dataSource` or `dataSourceRef` (see 1495 under [v1.33](#v133)); whether `dataSourceRef.namespace` can clone across namespaces depends on the sidecar. |
+| [1024](https://kep.k8s.io/1024) NodeLocal DNSCache; Windows GMSA and `runAsUserName`; [2291](https://kep.k8s.io/2291); [2450](https://kep.k8s.io/2450) | Not applicable | An add-on; Windows; upstream's CI; kube-proxy. | |
+
+## v1.17
+
+| Feature | Scope and status | Evidence | What is missing |
+|---|---|---|---|
+| DaemonSet Pods scheduled by the scheduler (`ScheduleDaemonSetPods`) | Partial | DaemonSet Pods are created with `spec.nodeName` already set (`workload-controller.lisp` `create-replica-set-pod`), after the controller's own eligibility checks (`daemonset-node-eligible-p`). | The scheduler is never used: no preemption to make room for a critical daemon; scheduling gates, `schedulerName`, volume topology, inter-Pod affinity and spread are ignored; a Pod that doesn't fit fails (`OutOfcpu`) instead of waiting. Not listed as a difference. |
+| Volume attach limits (`AttachVolumeLimit`, `CSINodeInfo`) | Partial | CSINode is published with `allocatable.count`. | The scheduler never reads it, so nodes can be over-committed (see 4876 under [v1.36](#v136)). |
+| CRD defaulting (`CustomResourceDefaulting`) | Implemented | `crd-schema.lisp`, on write and read. **Tests:** `crd-schema-test.lisp` `custom-schema-defaulting-pruning-and-validation-are-real`. | |
+| Node leases (`NodeLease`) | Implemented | `src/resources/node-lease.lisp` renews a `kube-node-lease` Lease per node from heartbeats; node health comes from the session itself. | |
+| `shareProcessNamespace` | Implemented | `pod-host-settings.lisp` `pod-pid-namespace-mode`. | |
+| Quota scope selectors (`ResourceQuotaScopeSelectors`) | Implemented | `resource-quota.lisp` `quota-selector-term-matches-pod-p`. | |
+| Taints from node conditions (`TaintNodesByCondition`) | Implemented | `node-lifecycle-taints`. | |
+| `subPathExpr` (`VolumeSubpathEnvExpansion`) | Implemented | `src/kubelet/pod-subpaths.lisp`, refusing `..` and absolute results. | |
+| Watch bookmarks (`WatchBookmark`) | Implemented | `podtemplate-watch.lisp`. | |
+| [980](https://kep.k8s.io/980) LoadBalancer cleanup finalizer; [714](https://kep.k8s.io/714) | Not applicable | gr8s's load balancer holds no external resource; upstream's tests. | |
+
+## v1.16
+
+| Feature | Scope and status | Evidence |
+|---|---|---|
+| CRD OpenAPI publishing | Implemented | `src/apiserver/crd-openapi.lisp`, v2 and v3. **Test:** `crd-api-test.lisp` `custom-strict-field-validation-is-executable-and-published`. |
+| CRD `status` and `scale` subresources | Implemented | `crd-http.lisp`; the HPA scales custom resources. **Tests:** `custom-scale-subresource-reads-and-writes-replicas`, `hpa-scales-a-custom-resource-through-its-scale-subresource`. |
+| CRD validation and pruning | Implemented | `src/resources/crd-structural.lisp`, `crd-schema.lisp`. **Tests:** `crd-schema-test.lisp` `crd-structural-constraints-reject-inert-or-ambiguous-declarations`. |
+| CRD conversion webhooks | Implemented | `src/resources/crd-conversion.lisp` `crd-webhook-convert`, checking the response. **Test:** `crd-conversion-test.lisp` `conversion-webhook-backs-reads-writes-and-mixed-lists`. |
+| [758](https://kep.k8s.io/758) Ingress `v1beta1` | Not applicable | Superseded by 1453. |
+
+## v1.15
+
+Only [2448](https://kep.k8s.io/2448) (kube-proxy cleanup), not applicable: gr8s has no
+kube-proxy.
+
+## v1.14
+
+| Feature | Scope and status | Evidence |
+|---|---|---|
+| [504](https://kep.k8s.io/504) Pod DNS configuration | Implemented | `src/kubelet/pod-dns-config.lisp`. **Test:** `pod-dns-none-actually-overrides-all-node-defaults-in-cri`. |
+| [580](https://kep.k8s.io/580) Pod readiness gates | Implemented | `pod-runtime-model.lisp`. **Tests:** `pod-readiness-gates-test.lisp` `ready-waits-for-every-readiness-gate-condition`. |
+| HugePages | Implemented | See 1539 under [v1.22](#v122). |
+| Local persistent volumes | Implemented | `storage-api.lisp` requires node affinity; scheduler, binder and kubelet honour it. **Test:** `storage-api-test.lisp` `delayed-binding-follows-real-consumer-node-and-volume-affinity`. |
+| Pod priority and preemption | Implemented | `policy-resources.lisp` (system classes), admission, `scheduler.lisp` preemption. **Tests:** `policy-api-test.lisp` `preemption-removes-only-enough-lower-priority-pods`. |
+| [2447](https://kep.k8s.io/2447) Optional service proxy | Implemented | `service-lb-controller.lisp` `service-proxied-p` honours `service-proxy-name` and `headless`. **Test:** `service-lb-test.lisp` `services-labelled-for-another-proxy-are-left-alone`. |
+| [2290](https://kep.k8s.io/2290) | Not applicable | Upstream's CI. |
