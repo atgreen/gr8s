@@ -169,7 +169,9 @@ meaning to.
   gr8s answered 409 before. Its certificates are revoked first, its agent's session
   is closed, its Pod CIDR is freed, and Pod garbage collection removes the Pods
   bound to it. The agent can't bring the Node back; it can enroll again with a new
-  join token. Containers it was running keep running on that machine until it is
+  join token. Within a second the other nodes are sent topology without its routes,
+  VXLAN peer and WireGuard peer, and the image tracker drops it from every swarm and
+  releases its origin leases. Containers it was running keep running on that machine until it is
   stopped or deleted.
 - In HA, a worker can enroll through any control-plane member, not only the one
   `gr8s join-token` ran on. Each member publishes the worker tokens made on it to

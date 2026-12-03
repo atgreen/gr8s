@@ -1994,6 +1994,34 @@ socket are released rather than leaked. Safe to call more than once."
       ;; Closing connections can run stream cleanup; never do it under the lock.
       (dolist (session sessions) (close-node-agent-session session)))))
 
+(defun forget-deleted-node (server node-name)
+  "Remove every trace of the deleted NODE-NAME that other nodes act on: its image
+   tracker peers and origin leases (through Raft in HA, like every tracker change),
+   and its routes, VXLAN peer and WireGuard peer, by republishing the topology of
+   every remaining node (agents drop what a newer snapshot omits)."
+  (let ((tracker (node-grpc-server-image-tracker server)))
+    (when tracker
+      (let ((command (gr8s.image-distribution::make-tracker-command
+                      :action :remove-node :node-name node-name
+                      :now (funcall (gr8s.image-distribution::image-tracker-clock tracker))))
+            (commit (pod-store-consensus-commit-fn (node-grpc-server-store server))))
+        (if commit
+            (funcall commit :image-tracker command)
+            (gr8s.image-distribution::tracker-apply-command tracker command)))))
+  (refresh-node-peer-topology server node-name))
+
+(defun forget-deleted-nodes (server known)
+  "Given KNOWN, the node names seen at the previous look (NIL at the first), forget
+   (FORGET-DELETED-NODE) those now gone, on the member that admits node sessions,
+   which is the HA leader. Returns the names now present, for the next look."
+  (let* ((present (mapcar #'node-record-name (list-nodes (node-grpc-server-store server))))
+         (gone (and known (set-difference known present :test #'string=))))
+    (when (and gone (node-sessions-admitted-p server))
+      (dolist (name gone)
+        (format *error-output* "~&gr8s: node ~A was deleted; removing it from topology and the image tracker~%" name)
+        (forget-deleted-node server name)))
+    present))
+
 (defun evict-deleted-node-sessions (server)
   "Close the sessions of Nodes that no longer exist: a Node deleted through the
    API (its certificates revoked first) loses its agent's session within one
@@ -2151,13 +2179,20 @@ socket are released rather than leaked. Safe to call more than once."
   (loop with recordable-since = nil
         with tokens-published-at = 0
         with tokens-pruned-at = (get-universal-time)
+        with known-nodes = nil
         until (node-grpc-server-stopping-p server)
         do (evict-inadmissible-node-sessions server)
            (evict-deleted-node-sessions server)
            (let ((now (get-universal-time)))
              (when (>= (- now tokens-published-at) +join-token-publish-interval+)
                (setf tokens-published-at now)
-               (publish-member-join-tokens server))
+               (publish-member-join-tokens server)
+               (setf known-nodes
+                     (handler-case (forget-deleted-nodes server known-nodes)
+                       (error (condition)
+                         ;; Keep the old set, so the next look tries again.
+                         (format *error-output* "~&gr8s: forgetting deleted nodes: ~A~%" condition)
+                         known-nodes))))
              (when (>= (- now tokens-pruned-at) +join-token-prune-interval+)
                (setf tokens-pruned-at now)
                (prune-member-join-tokens server)))

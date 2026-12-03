@@ -281,6 +281,10 @@ Returns a plist suitable for returning through the proposal transport."
            (list :status :ok))
           (:withdraw
            (tracker-withdraw-peer tracker digest node-name)
+           (list :status :ok))
+          ;; The Node was deleted: it is no peer and owns no origin lease.
+          (:remove-node
+           (tracker-remove-node tracker node-name)
            (list :status :ok))))
     (error (condition)
       (list :status :error :message (princ-to-string condition)))))
