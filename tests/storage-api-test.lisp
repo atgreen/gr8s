@@ -130,6 +130,22 @@
         (gr8s.resources::reconcile-storage-bindings store)
         (is (equal "Bound" (storage-phase store "persistentvolumeclaims" "default" "claim")))))))
 
+(test read-write-once-pod-claims-go-to-the-first-pod-scheduled
+  ;; KEP-2485: only a Pod already assigned holds a ReadWriteOncePod claim, so of two pending
+  ;; Pods sharing one, the first scheduled gets it and the other waits; they never deadlock.
+  (with-temporary-store (store path)
+    (gr8s.resources::create-core-resource
+     store "persistentvolumes" (storage-test-volume "single" (merge-pathnames "single/" path) :modes #("ReadWriteOncePod")) nil)
+    (gr8s.resources::create-core-resource
+     store "persistentvolumeclaims" (storage-test-claim "only" :modes #("ReadWriteOncePod")) "default")
+    (gr8s.resources::reconcile-storage-bindings store)
+    (let ((node (make-test-node "worker-a" "a" "10.64.0.0/20")))
+      (gr8s.controllers::register-node store node) (gr8s.controllers::mark-node-ready store "worker-a" 1))
+    (let ((first (create-pod store (storage-test-pod "first" "only")))
+          (second (create-pod store (storage-test-pod "second" "only"))))
+      (is-true (gr8s.controllers::schedule-pod store first))
+      (is (null (gr8s.controllers::schedule-pod store second))))))
+
 (test pv-status-input-cannot-fabricate-binding-and-source-updates-are-immutable
   (with-temporary-store (store path)
     (let ((volume (storage-test-volume "provided" (merge-pathnames "provided/" path))))

@@ -240,7 +240,9 @@ wording, or NIL when they allow it. Call with STORE locked."
            (return "node(s) didn't find available persistent volumes to bind")))
         (let* ((modes (gethash "accessModes" (gethash "spec" claim)))
                (others (storage-claim-consumers-unlocked store claim (pod-uid pod))))
-          (when (and (find "ReadWriteOncePod" modes :test #'equal) others)
+          ;; As upstream's VolumeRestrictions plugin, only a Pod already assigned to a node holds
+          ;; the claim; counting pending ones too let two pending Pods block each other forever.
+          (when (and (find "ReadWriteOncePod" modes :test #'equal) (some #'pod-node-name others))
             (return "node has pod using PersistentVolumeClaim with the same name and ReadWriteOncePod access mode"))
           ;; Kubernetes leaves this to attachment; gr8s refuses the node up front.
           (when (and (find "ReadWriteOnce" modes :test #'equal)

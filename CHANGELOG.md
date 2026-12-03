@@ -158,6 +158,9 @@ meaning to.
 
 ### Fixed
 
+- Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
+  forever: only a Pod already assigned to a node holds the claim, as upstream's
+  scheduler counts it (KEP-2485).
 - The static CPU manager takes exclusive CPUs a whole physical core at a time, as
   upstream's does, and takes `--cpu-manager-policy-options full-pcpus-only`, which
   refuses a request that would split a core (`SMTAlignmentError`) (KEP-2625). It
