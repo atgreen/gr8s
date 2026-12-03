@@ -865,6 +865,42 @@ IMAGE-USER returns the image's numeric user (or NIL) and its user name; an image
                   (container-config-error "container has runAsNonRoot and image has an invalid user id (~D). (Must be 1-(2147483647)) ~A"
                                           uid where)))))))))
 
+(defparameter +default-masked-paths+
+  '("/proc/asound" "/proc/acpi" "/proc/interrupts" "/proc/kcore" "/proc/keys" "/proc/latency_stats"
+    "/proc/timer_list" "/proc/timer_stats" "/proc/sched_debug" "/proc/scsi" "/sys/firmware"
+    "/sys/devices/virtual/powercap")
+  "Paths upstream's kubelet masks in every container whose procMount is Default, as moby does.")
+
+(defparameter +default-readonly-paths+
+  '("/proc/bus" "/proc/fs" "/proc/irq" "/proc/sys" "/proc/sysrq-trigger")
+  "Paths upstream's kubelet makes read-only in every container whose procMount is Default.")
+
+(defvar *default-masked-paths* nil
+  "The masked paths with this node's CPU thermal_throttle directories, found once.")
+
+(defun default-masked-paths ()
+  "Return the default masked paths, adding each CPU's thermal_throttle directory present on this node."
+  (or *default-masked-paths*
+      (setf *default-masked-paths*
+            (append +default-masked-paths+
+                    (sort (loop for directory in (ignore-errors (directory #p"/sys/devices/system/cpu/cpu*/thermal_throttle/"
+                                                                           :resolve-symlinks nil))
+                                for name = (string-right-trim "/" (namestring directory))
+                                when (every #'digit-char-p (subseq name (+ (search "/cpu/cpu" name) 8)
+                                                                   (search "/thermal_throttle" name)))
+                                  collect name)
+                          #'< :key (lambda (name)
+                                     (parse-integer name :start (+ (search "/cpu/cpu" name) 8)
+                                                         :end (search "/thermal_throttle" name))))))))
+
+(defun cri-masked-and-readonly-paths (effective)
+  "Return the masked and read-only paths for EFFECTIVE's procMount, as upstream's kubelet sends them.
+containerd's CRI plugin clears its own defaults and applies only these, so leaving them out
+would expose all of /proc."
+  (if (equal "Unmasked" (gethash "procMount" effective))
+      (values nil nil)
+      (values (default-masked-paths) +default-readonly-paths+)))
+
 (defun containerd-pod-security-context (pod container &key target-id image-user userns volume-groups)
   "Map effective Pod/container Linux identities, confinement and privileges to the CRI API.
 TARGET-ID names the running container whose PID namespace an ephemeral container joins;
@@ -875,10 +911,13 @@ which the Pod's volumes ask for, follow the Pod's own supplemental groups."
          (effective (core-object)))
     (dolist (context (list pod-context container-context))
       (when context (maphash (lambda (key value) (setf (gethash key effective) value)) context)))
-    (let ((user (gethash "runAsUser" effective)) (group (gethash "runAsGroup" effective)))
+    (multiple-value-bind (masked readonly) (cri-masked-and-readonly-paths effective)
+     (let ((user (gethash "runAsUser" effective)) (group (gethash "runAsGroup" effective)))
       (verify-run-as-non-root pod container effective image-user)
       (make-instance
        'gr8s.cri.v1::linux-container-security-context
+       :masked-paths masked
+       :readonly-paths readonly
        :run-as-user (when user (make-instance 'gr8s.cri.v1::int64value :value user))
        :run-as-group (when group (make-instance 'gr8s.cri.v1::int64value :value group))
        :supplemental-groups (remove-duplicates (append (pod-supplemental-groups pod) volume-groups) :from-end t)
@@ -905,4 +944,4 @@ which the Pod's volumes ask for, follow the Pod's own supplemental groups."
        :privileged (eq t (gethash "privileged" effective))
        :readonly-rootfs (eq t (gethash "readOnlyRootFilesystem" effective))
        :no-new-privs (and (nth-value 1 (gethash "allowPrivilegeEscalation" effective))
-                          (null (gethash "allowPrivilegeEscalation" effective)))))))
+                          (null (gethash "allowPrivilegeEscalation" effective))))))))
