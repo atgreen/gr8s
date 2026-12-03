@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, and v1.31 on 2026-12-03 against v1.31.14.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, and v1.30 on 2026-12-03 against v1.30.14.
 
 ## Summary
 
@@ -30,6 +30,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.33](#v133) | 15 | 13 | 6 | 4 | 3 | 2 |
 | [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
+| [v1.30](#v130) | 18 | 11 | 5 | 6 | 0 | 7 |
 
 Older releases are not reviewed yet.
 
@@ -486,3 +487,57 @@ count here.
 - **3335:** a new Pod's revision under a `partition` is decided against
   `start + partition`; upstream may compare the ordinal with the partition alone
   (not checked).
+
+## v1.30
+
+Not counted here:
+
+- 3352 and 3488 don't list the gates that went GA (`AggregatedDiscoveryEndpoint`,
+  `ValidatingAdmissionPolicy`); both count here.
+- `ZeroLimitedNominalConcurrencyShares` went GA for API Priority and Fairness,
+  whose KEP (1040) went GA earlier; see the smaller differences.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [2681](https://kep.k8s.io/2681) | Pod `status.hostIPs` | `src/apiserver/pod-status-http.lisp` `add-pod-host-address` sets `hostIP` and `hostIPs`; the downward API takes both. **Tests:** `pod-status-http-test.lisp` `assigned-pods-publish-the-nodes-address`. Nodes have one IPv4 address, so there is never a second entry ([gaps](k3s-gap-inventory.md): dual-stack is partial). |
+| [3022](https://kep.k8s.io/3022) | `minDomains` in topology spread | `src/resources/pod-topology-spread.lisp` `topology-spread-minimum` treats the minimum as 0 with fewer eligible domains. **Tests:** `pod-topology-spread-test.lisp` `min-domains-counts-missing-domains-as-empty`. |
+| [3352](https://kep.k8s.io/3352) | Aggregated discovery | `src/apiserver/aggregated-discovery.lisp` serves `apidiscovery.k8s.io/v2` for `/api` and `/apis`, aggregated APIs included. **Tests:** `server-side-apply-test.lisp` `aggregated-discovery-describes-builtin-and-custom-resources`; `http-test.lisp` `legacy-discovery-fallback-for-aggregated-discovery-clients`. |
+| [3521](https://kep.k8s.io/3521) | Pod scheduling gates | Gates validated on create and only removable (`pod-admission-policy.lisp` `validate-pod-policy-update`); the scheduler skips gated Pods and binding refuses them; `PodScheduled=False/SchedulingGated`. **Test:** `pod-readiness-gates-test.lisp` `scheduling-gates-hold-a-pod-until-they-are-all-removed`. |
+| [3716](https://kep.k8s.io/3716) | Admission webhook `matchConditions` | `src/apiserver/admission-webhooks.lisp` `admission-conditions-result`, with `failurePolicy` governing errors; `admission-resources.lisp` `normalize-admission-match-conditions` validates and compiles them. **Tests:** `admission-webhooks-test.lisp` `match-conditions-select-and-failure-policy-governs-their-errors`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [1610](https://kep.k8s.io/1610) | `ContainerResource` HPA metrics | `src/controllers/hpa-controller.lisp` `hpa-resource-proposal` uses the named container's usage and request. | A container name not in the Pod yields zero usage, and the HPA scales down to `minReplicas`; upstream reports the metric missing and doesn't scale. `containerResource` isn't validated, and a metric without it fails with a type error. No controller test. |
+| [2799](https://kep.k8s.io/2799) | Fewer Secret-based service account tokens | No token Secrets are generated; Pods get projected tokens. | A `kubernetes.io/service-account-token` Secret created by hand is stored but never filled in (upstream still fills it). Existing legacy tokens are never tracked (`legacy-token-last-used`), invalidated or cleaned up. Nothing issues them today. |
+| [3488](https://kep.k8s.io/3488) | ValidatingAdmissionPolicy | `src/apiserver/admission-policies.lisp`: matching, bindings, params, variables, match conditions, `Deny` and `Warn`, `failurePolicy`, `status.typeChecking`, the authorizer. **Tests:** `typed-apis-test.lisp` `validating-admission-policy-denies-selected-writes`; `crd-validation-rules-test.lisp` `policies-report-type-checking-in-status`, `policy-expressions-share-a-runtime-budget`. | Parameters are looked up only among built-in types (`admission-policy-parameters`), so a custom resource `paramKind`, the usual case, finds nothing: the request is denied, or under `parameterNotFoundAction: Allow` or `failurePolicy: Ignore` the policy silently doesn't apply (security). `Audit` does nothing, and audit annotations go to stderr, not the audit log. Expressions aren't compiled when the policy is written. No parameter tests. |
+| [3756](https://kep.k8s.io/3756) | Volume reconstruction after a kubelet restart | Replaced by durable records: the agent keeps its Pods and per-volume records (CSI `vol_data.json`) and cleans up from them after a restart (`cleanup-pod-volumes`). **Tests:** `csi-test.lisp` `the-last-pod-using-a-volume-unstages-it`; `agent-runtime-test.lisp`. | Mounts the records don't know (a lost store) are never found. No `node.status.volumesInUse` or `volumesAttached`, so `reconcile-volume-attachments` detaches as soon as a Pod ends, possibly while a force-deleted Pod's volume is still mounted (data safety). |
+| [3838](https://kep.k8s.io/3838) | Mutable scheduling directives of gated Pods | Changing `nodeSelector`, `affinity` and `tolerations` works. | It works on any Pod, gated or not, and without upstream's limits (nodeSelector additions only, node affinity only narrowed, tolerations only added). More widely, `validate-pod-policy-update` doesn't make the Pod spec immutable: container commands, images' neighbours such as volumes and `securityContext` can be changed after creation, where upstream forbids it (security: Pod Security admission still checks updates, but placement pinned by a webhook can be loosened). |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [1441](https://kep.k8s.io/1441) | kubectl debug | kubectl only (gr8s serves ephemeral containers). |
+| [2305](https://kep.k8s.io/2305) | Metrics cardinality enforcement | No component-base metrics; gr8s's metrics have fixed labels. |
+| [3141](https://kep.k8s.io/3141) | Prevent volume mode conversion | Enforced by the external snapshotter. |
+| [3458](https://kep.k8s.io/3458) | Cloud controller manager node predicates | gr8s has no cloud controller manager. |
+| [3638](https://kep.k8s.io/3638) | kubectl plugin subcommands | kubectl only. |
+| [3705](https://kep.k8s.io/3705) | Cloud dual-stack `--node-ip` | No cloud provider; nodes have one IPv4 address. |
+| [3895](https://kep.k8s.io/3895) | `kubectl delete -i` | kubectl only. |
+| [4402](https://kep.k8s.io/4402) | Go workspaces | Upstream's build. |
+
+### Smaller differences noticed
+
+- **API Priority and Fairness:** implemented (`src/apiserver/flowcontrol.lisp`:
+  classification, seats, queueing, 429s, mandatory objects, response headers), but
+  queues are first come, first served (no shuffle sharding; `distinguisherMethod`
+  ignored), with no borrowing and no per-request width. A level with
+  `nominalConcurrencyShares: 0` gets one seat, where upstream gives none. The
+  suggested objects aren't installed, and edited mandatory objects aren't reset.
+- **3352:** `freshness` is always `Current`; an unavailable aggregated API is
+  left out rather than listed `Stale`. No ETag.
+- **Node addresses:** no `Hostname` entry in `status.addresses`.
