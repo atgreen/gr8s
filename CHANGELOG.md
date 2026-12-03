@@ -158,6 +158,10 @@ meaning to.
 
 ### Fixed
 
+- A provisioned volume with `reclaimPolicy: Delete` keeps upstream's
+  `kubernetes.io/pv-controller` finalizer until its storage has been deleted
+  (KEP-2644). If the PV was deleted before its claim, or while Released, it was
+  removed before reclaim and its directory and data stayed behind.
 - Pod Security checks Pod-level settings on their own, as upstream does, so a
   container's override no longer hides them: Pod-level seccomp `Unconfined`,
   `windowsOptions.hostProcess` and AppArmor `Unconfined` violate baseline, and

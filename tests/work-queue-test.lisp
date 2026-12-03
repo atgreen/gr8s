@@ -246,6 +246,41 @@ so requests wait until the test finishes them."
     (is (null (in-flight-names reclaimer)))
     (is (zerop (hash-table-count (cl-work-queue::retry-backoff-entries (gr8s.resources::volume-reclaimer-backoff reclaimer)))))))
 
+(test a-volume-deleted-before-its-reclaim-waits-for-its-storage
+  ;; KEP-2644: the PV controller's finalizer keeps a Delete volume until its storage has
+  ;; gone, so deleting the PV first no longer leaves the data behind.
+  (with-test-reclaimer (reclaimer store path)
+    (let ((volume (released-local-volume store 0)))
+      (declare (ignore volume)))
+    (gr8s.resources::update-core-resource store "persistentvolumes" nil "pvc-local-0"
+      (lambda (current)
+        (setf (gethash "finalizers" (gethash "metadata" current)) (vector gr8s.resources::+pv-controller-finalizer+))
+        current))
+    (gr8s.resources::delete-core-resource store "persistentvolumes" nil "pvc-local-0")
+    (gr8s.resources::reconcile-storage-bindings store)
+    (let ((volume (gr8s.resources::get-core-resource store "persistentvolumes" nil "pvc-local-0")))
+      (is-true (gethash "deletionTimestamp" (gethash "metadata" volume)))
+      (is (equal "Released" (gethash "phase" (gethash "status" volume)))))
+    (gr8s.resources::volume-reclaimer-step reclaimer 1000)
+    (is (equal '("pvc-local-0") (in-flight-names reclaimer)))
+    (finish-reclaim reclaimer "pvc-local-0")
+    (gr8s.resources::volume-reclaimer-step reclaimer 1000)
+    (signals kubernetes-error (gr8s.resources::get-core-resource store "persistentvolumes" nil "pvc-local-0"))))
+
+(test a-retained-volume-does-not-wait-on-the-pv-controller
+  (with-test-reclaimer (reclaimer store path)
+    (values reclaimer)
+    (released-local-volume store 0)
+    (gr8s.resources::update-core-resource store "persistentvolumes" nil "pvc-local-0"
+      (lambda (current)
+        (setf (gethash "finalizers" (gethash "metadata" current)) (vector gr8s.resources::+pv-controller-finalizer+)
+              (gethash "persistentVolumeReclaimPolicy" (gethash "spec" current)) "Retain")
+        current))
+    (gr8s.resources::reconcile-storage-bindings store)
+    (is-false (find gr8s.resources::+pv-controller-finalizer+
+                    (gethash "finalizers" (gethash "metadata" (gr8s.resources::get-core-resource store "persistentvolumes" nil "pvc-local-0")) #())
+                    :test #'equal))))
+
 ;;; Reporting
 
 (defun volume-events (store name)

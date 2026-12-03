@@ -14,6 +14,7 @@
 (defparameter +provisioned-by-annotation+ "pv.kubernetes.io/provisioned-by")
 (defparameter +nfs-share-annotation+ "gr8s.io/nfs-share")
 (defparameter +on-delete-annotation+ "gr8s.io/on-delete")
+(defparameter +pv-controller-finalizer+ "kubernetes.io/pv-controller")
 (defparameter +default-local-storage-path+ "/var/lib/gr8s/storage")
 (defparameter +default-storage-class-name+ "local-path")
 
@@ -112,9 +113,23 @@ A node-local directory can't serve Pods on several nodes, so it refuses shared m
       (normalize-storage-resource
        "persistentvolumes"
        (core-object "apiVersion" "v1" "kind" "PersistentVolume"
-                    "metadata" (core-object "name" name "annotations" annotations)
+                    "metadata" (let ((metadata (core-object "name" name "annotations" annotations)))
+                                 ;; As upstream's PV controller (KEP-2644): a volume to be deleted
+                                 ;; stays until its storage has gone, whatever is deleted first.
+                                 (when (equal "Delete" (gethash "persistentVolumeReclaimPolicy" volume))
+                                   (setf (gethash "finalizers" metadata) (vector +pv-controller-finalizer+)))
+                                 metadata)
                     "spec" volume)
        nil name store))))
+
+(defun release-pv-controller-finalizer (store name)
+  "Remove the PV controller's finalizer from PV NAME, if it has it."
+  (update-core-resource store "persistentvolumes" nil name
+    (lambda (current)
+      (let ((metadata (gethash "metadata" current)))
+        (setf (gethash "finalizers" metadata)
+              (remove +pv-controller-finalizer+ (gethash "finalizers" metadata #()) :test #'equal)))
+      current)))
 
 (defun storage-volume-reclaimable-p (volume)
   "Return whether a released VOLUME is one a built-in provisioner must now delete."
@@ -313,8 +328,12 @@ stop reclaim, so a failure here is only logged."
                 (volume-reclaim-failed reclaimer name now condition))))))))
 
 (defun optional-delete-persistent-volume (store name)
-  "Delete a PV an administrator may already have removed."
-  (handler-case (delete-core-resource store "persistentvolumes" nil name)
+  "Delete a PV whose storage has gone, releasing the PV controller's finalizer first; an
+administrator may already have removed it."
+  (handler-case
+      (progn
+        (release-pv-controller-finalizer store name)
+        (delete-core-resource store "persistentvolumes" nil name))
     (kubernetes-error (condition)
       (unless (= 404 (kubernetes-error-status-code condition)) (error condition)))))
 
