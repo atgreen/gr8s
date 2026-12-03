@@ -329,9 +329,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :local-storage-path +default-local-storage-path+)))
     (loop while arguments
           for option = (first arguments)
-          do (if (member option '("--disable-agent" "--raft-init" "--cluster-reset" "--raft-compaction" "--no-raft-compaction" "--containerd-no-sync") :test #'string=)
+          do (if (member option '("--disable-agent" "--raft-init" "--cluster-reset" "--raft-compaction" "--no-raft-compaction" "--containerd-no-sync" "--cluster-api-bootstrap") :test #'string=)
                  (progn
                    (cond ((string= option "--disable-agent") (setf (getf options :disable-agent) t))
+                         ((string= option "--cluster-api-bootstrap") (setf (getf options :cluster-api-bootstrap) t))
                          ((string= option "--raft-init") (setf (getf options :raft-init) t))
                          ((string= option "--cluster-reset") (setf (getf options :cluster-reset) t))
                          ((string= option "--raft-compaction") (setf (getf options :raft-compaction) t))
@@ -3765,6 +3766,10 @@ between later ones. An ordinary restart recovers within the first.")
                                        won)))))
                       (when (and leaderp (serve-bootstraps-cluster-p options local-agent ha))
                         (ensure-native-bootstrap-namespaces store))
+                      ;; Cluster API's bootstrap contract resources (C9): kept by
+                      ;; the store once made, so only a starting leader makes them.
+                      (when (and leaderp (getf options :cluster-api-bootstrap))
+                        (gr8s.controllers::ensure-cluster-api-bootstrap-resources store))
                       (when (and local-agent (equal "containerd" (getf options :runtime))
                                  (equal "managed" (getf options :containerd-mode)))
                         (when leaderp
@@ -4793,6 +4798,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--listen IPV4" "API listen address (default every address). On loopback, with --node-listen on loopback too, the kubelet and image peers listen there as well and Pods reach the API at 10.96.0.1") ("--port PORT" "API port")
                         ("--node-port PORT" "Agent supervisor port") ("--node-name NAME" "Node name")
                         ("--disable-agent" "Run only the control plane")
+                        ("--cluster-api-bootstrap" "Act as a Cluster API bootstrap provider: serve GR8sConfig and GR8sConfigTemplate")
                         ("--gr8-socket PATH" "Where local users get gr8 without sudo (default /run/gr8s/gr8.sock; \"\" for nowhere)")
                         ("--gr8-users GROUP" "Give gr8 only to GROUP's members (default: every local user)")
                         ("--kms-plugin NAME=ENDPOINT" "A KMS v2 plugin whose keys protect Secrets (repeatable)")
