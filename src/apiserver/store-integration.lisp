@@ -38,7 +38,8 @@
    (validate-pod-finalizer-update existing replacement)
    (validate-pod-policy-update existing replacement)
    (preserve-pod-ephemeral-containers existing replacement)
-   (default-updated-pod existing replacement))
+   (default-updated-pod existing replacement)
+   (gr8s.resources::validate-pod-spec-update existing replacement))
  :track-update
  (lambda (existing replacement)
    (let ((before (copy-json-object (pod-to-object existing))))
