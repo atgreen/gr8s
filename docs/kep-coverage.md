@@ -54,6 +54,134 @@ and there are no KEPs before v1.14. Before about v1.20 most `kep.yaml` files don
 list their gates, so those releases are matched by gate name; entries without a
 KEP number are named by their gate.
 
+## Work list
+
+Every partial or missing entry, judged against what v1.37 does, ranked for
+implementation (see [the KEP loop](../.multigr8/kep-loop.md)). Tiers are in order;
+within a tier, small items first is fine. Sizes: S (a day or less), M, L (split
+before starting). Mark items done with their pull request, or blocked with the reason.
+
+### Record as deliberate (documentation)
+
+- **R1.** Record in [the gaps inventory](k3s-gap-inventory.md) or [security deviations](security-deviations.md), as deliberate: no KubeletConfiguration (3983); cgroup driver left to the runtime (4033); topology manager single-node only (3545, 4622); `externalIPs` need a permission (2200); `certificates.k8s.io/v1beta1` served by default (3136), or gate it; no Windows nodes; agents refuse to start on cgroup v1 (4569), or make them.
+- **R2.** Correct the gaps inventory and certificate management: external KMS is supported.
+- **R3.** Correct [the API reference](kubernetes-surface.md) on SCTP host ports.
+
+### Tier 1: Security
+
+| Id | KEP | Goal | Where | Size | Status |
+|---|---|---|---|---|---|
+| W1 | [3488](https://kep.k8s.io/3488) | ValidatingAdmissionPolicy finds custom resource parameters (`paramKind` of a CRD); add parameter tests | `src/apiserver/admission-policies.lisp` | S | open |
+| W2 | [2579](https://kep.k8s.io/2579) | Pod Security checks Pod-level seccomp, `runAsNonRoot`, `runAsUser`, `hostProcess` and AppArmor even when containers override them | `src/apiserver/pod-security-admission.lisp` | S | open |
+| W3 | [1698](https://kep.k8s.io/1698) | Generic ephemeral volume claims go through ResourceQuota | `src/resources/storage-controller.lisp`, `resource-quota.lisp` | M | open |
+| W4 | [757](https://kep.k8s.io/757) | Pod PID limit (`pids.max` through CRI, a `--pod-pids-limit` option) and eviction on PID pressure | `src/kubelet/container-resources.lisp`, `reconciler.lisp` | M | open |
+| W5 | [3838](https://kep.k8s.io/3838) | Pod spec immutable after creation except what upstream allows (gated scheduling directives, images, `activeDeadlineSeconds`, tolerations additions) | `src/resources/pod-admission-policy.lisp` | M | open |
+| W6 | [1847](https://kep.k8s.io/1847) | StatefulSet claim owner references reconciled on every sync, whatever `whenScaled` is | `src/controllers/statefulset-controller.lisp` | S | open |
+| W7 | [2644](https://kep.k8s.io/2644) | Provisioned volumes get `kubernetes.io/pv-controller`; a PV is reclaimed before it is removed | `src/resources/storage-controller.lisp` | M | open |
+| W8 | [3063](https://kep.k8s.io/3063) | DRA: release `reservedFor` and deallocate when consumers finish; `delete-protection` finalizer | `src/controllers/scheduler.lisp`, `resource-claim-controller.lisp` | M | open |
+| W9 | [3257](https://kep.k8s.io/3257) | ClusterTrustBundle: `attest` on `signers/<name>` for signer-linked bundles | `src/resources/bootstrap-resources.lisp` | S | open |
+| W10 | [4368](https://kep.k8s.io/4368) | Job status validation on `jobs/status` writes | `src/apiserver/workload-http.lisp`, `batch-resources.lisp` | M | open |
+| W11 | [3962](https://kep.k8s.io/3962) | MutatingAdmissionPolicy: ApplyConfiguration with apply's merge rules; `reinvocationPolicy: IfNeeded` | `src/apiserver/admission-policies.lisp` | L | open |
+| W12 | [4193](https://kep.k8s.io/4193) | Node claims of tokens checked against the live Node; TokenRequest `boundObjectRef` of kind Node | `src/resources/service-account-tokens.lisp`, `auth-reviews.lisp` | M | open |
+| W13 | [2400](https://kep.k8s.io/2400) | Swap: `memory.swap.max=0` for every container (upstream's `NoSwap`), swap in node status | `src/kubelet/container-resources.lisp` | S | open |
+| W14 | [277](https://kep.k8s.io/277) | Ephemeral containers: refuse `resources`, `subPath` and `subPathExpr` | `src/model/parsing.lisp` | S | open |
+| W15 | [361](https://kep.k8s.io/361) | Ephemeral storage: count container logs; evict on disk pressure | `src/kubelet/reconciler.lisp` | M | open |
+| W16 | [4369](https://kep.k8s.io/4369) | Environment variable names: upstream's rule for `env[].name` and `envFrom.prefix` | `src/model/parsing.lisp`, `pod-runtime-model.lisp` | S | open |
+| W17 | [3960](https://kep.k8s.io/3960) | Sleep action bounded by `terminationGracePeriodSeconds`, and interruptible | `src/kubelet/container-hooks.lisp` | S | open |
+| W18 | [1855](https://kep.k8s.io/1855) | CSI `tokenRequests` and `serviceAccountTokenInSecrets` (5538); send Pod info only with `podInfoOnMount` | `src/kubelet/csi-node.lisp` | M | open |
+| W19 | [2625](https://kep.k8s.io/2625) | CPU manager allocates whole cores; `full-pcpus-only` option | `src/kubelet/resource-manager.lisp` | M | open |
+| W20 | [4317](https://kep.k8s.io/4317) | Pod certificates rotate at `beginRefreshAt` | `src/kubelet/pod-volume-projection.lisp` | M | open |
+| W21 | [24](https://kep.k8s.io/24) | AppArmor really applied by the managed containerd (needs an AppArmor host to test) | `src/kubelet/managed-containerd.lisp` | M | open |
+| W22 | [2413](https://kep.k8s.io/2413) | `--seccomp-default` (RuntimeDefault for containers without a profile) | `src/kubelet/pod-volumes.lisp`, `src/server/main.lisp` | S | open |
+| W23 | [3017](https://kep.k8s.io/3017) | Unhealthy-Pod eviction deletes with a resourceVersion precondition | `src/apiserver/pod-eviction.lisp` | S | open |
+| W24 | [3756](https://kep.k8s.io/3756) | Detach only once the node stops using a volume (`volumesInUse`); `out-of-service` taint force-deletes and detaches (2268) | `src/resources/csi-api.lisp`, `node-taints.lisp` | M | open |
+| W25 | [3299](https://kep.k8s.io/3299) | KMS: a key per write (or a write-count limit) under one KMS key | `src/resources/secret-encryption.lisp` | M | open |
+| W26 | [1860](https://kep.k8s.io/1860) | Validate and default `status.loadBalancer.ingress[].ipMode` | `src/controllers/services.lisp` | S | open |
+| W27 | [4601](https://kep.k8s.io/4601) | SubjectAccessReview selector validation; CEL `fieldSelector()` and `labelSelector()` | `src/resources/auth-reviews.lisp`, cl-cel | S | open |
+| W28 | [3331](https://kep.k8s.io/3331) | Structured authentication: external JWT issuers with claim mappings | `src/apiserver/in-cluster-api.lisp` | L | open |
+| W29 | [3221](https://kep.k8s.io/3221) | Authorization webhooks with an ordered chain | `src/resources/service-account.lisp` | L | open |
+
+### Tier 2: Silent misbehaviour and wrong state
+
+| Id | KEP | Goal | Where | Size | Status |
+|---|---|---|---|---|---|
+| W30 | [1610](https://kep.k8s.io/1610) | HPA `ContainerResource`: a missing container is an error, not zero usage; validate the field | `src/controllers/hpa-controller.lisp` | S | open |
+| W31 | [2485](https://kep.k8s.io/2485) | ReadWriteOncePod: count only scheduled Pods; preempt lower-priority holders | `src/resources/storage-controller.lisp`, `scheduler.lisp` | S | open |
+| W32 | [3329](https://kep.k8s.io/3329) | `DisruptionTarget` from taint eviction, Pod garbage collection and kubelet eviction (also 3902) | `node-taints.lisp`, `garbage-collection.lisp`, `reconciler.lisp` | S | open |
+| W33 | [4951](https://kep.k8s.io/4951) | HPA tolerance from `behavior` | `src/controllers/hpa-controller.lisp` | S | open |
+| W34 | [1923](https://kep.k8s.io/1923) | Scheduler tries the nominated node first | `src/controllers/scheduler.lisp` | S | open |
+| W35 | [4381](https://kep.k8s.io/4381) | DRA claims shared by several Pods (`reservedFor` up to 256) | `src/controllers/scheduler.lisp` | S | open |
+| W36 | [4265](https://kep.k8s.io/4265) | `procMount: Unmasked` allowed with `hostUsers: false` | `src/kubelet/pod-runtime-model.lisp` | S | open |
+| W37 | [3633](https://kep.k8s.io/3633) | Affinity `matchLabelKeys` merged into the selector at creation | `src/resources/pod-affinity.lisp` | S | open |
+| W38 | [2926](https://kep.k8s.io/2926) | `schedulingGates` mutable on a suspended, never-started Job | `src/resources/batch-resources.lisp` | S | open |
+| W39 | [4816](https://kep.k8s.io/4816) | DRA subrequests validated and defaulted | `src/resources/typed-apis.lisp` | S | open |
+| W40 | [1880](https://kep.k8s.io/1880) | ServiceCIDR deletion protection finalizer and conditions | `src/controllers/services.lisp` | S | open |
+| W41 | [3751](https://kep.k8s.io/3751) | Static binding honours `volumeAttributesClassName` | `src/resources/storage-controller.lisp` | S | open |
+| W42 | [1769](https://kep.k8s.io/1769) | Only Guaranteed Pods are pinned to a NUMA node | `src/kubelet/resource-manager.lisp` | S | open |
+| W43 | [1967](https://kep.k8s.io/1967) | Memory-backed emptyDir sized to node allocatable when unbounded | `src/kubelet/pod-volumes.lisp` | S | open |
+| W44 | [3085](https://kep.k8s.io/3085) | PodReadyToStartContainers False once a Pod is terminal | `src/kubelet/pod-conditions.lisp` | S | open |
+| W45 | [3762](https://kep.k8s.io/3762) | PV `lastPhaseTransitionTime` on create and `/status` writes | `src/resources/storage-api.lisp` | S | open |
+| W46 | [1143](https://kep.k8s.io/1143) | Honour `node.kubernetes.io/exclude-from-external-load-balancers` | `src/controllers/service-lb-controller.lisp` | S | open |
+| W47 | [614](https://kep.k8s.io/614) | SCTP Services with `targetPort` different from `port` | `src/network/service-sctp-nat.lisp` | M | open |
+| W48 | [4876](https://kep.k8s.io/4876) | Scheduler volume limits from CSINode (also attach limits, v1.17) | `src/controllers/scheduler.lisp` | M | open |
+| W49 | [1472](https://kep.k8s.io/1472) | Scheduler checks CSIStorageCapacity | `src/controllers/scheduler.lisp` | M | open |
+| W50 | [2317](https://kep.k8s.io/2317) | fsGroup for CSI volumes per `fsGroupPolicy`, delegated when the driver can (also 1682) | `src/kubelet/csi-node.lisp` | M | open |
+| W51 | [4192](https://kep.k8s.io/4192) | Storage version migration rewrites objects and trims `storedVersions` | `src/resources/typed-apis.lisp` | M | open |
+| W52 | [5055](https://kep.k8s.io/5055) | DeviceTaintRules applied; NoExecute device taints evict | `src/controllers/scheduler.lisp` | M | open |
+| W53 | — | DaemonSet Pods placed by the scheduler (`ScheduleDaemonSetPods`, v1.17) | `src/controllers/daemonset-controller.lisp` | L | open |
+| W54 | — | External IPs reachable from off the node (v1.18) | `src/network/` | M | open |
+| W55 | [1790](https://kep.k8s.io/1790) | Lower a claim's request back to at least its capacity after a failed expansion | `src/resources/storage-api.lisp` | M | open |
+| W56 | [3107](https://kep.k8s.io/3107) | `NodeExpandVolume`, with `nodeExpandSecretRef` (also 284) | `src/kubelet/csi-node.lisp` | M | open |
+| W57 | [2433](https://kep.k8s.io/2433) | `service.kubernetes.io/topology-mode: Auto` hints | `src/controllers/endpointslice-controller.lisp` | M | open |
+| W58 | [5004](https://kep.k8s.io/5004) | DRA extended resources | `src/controllers/scheduler.lisp` | L | open |
+
+### Tier 3: Common workloads
+
+| Id | KEP | Goal | Where | Size | Status |
+|---|---|---|---|---|---|
+| W59 | [2885](https://kep.k8s.io/2885) | Field validation for merge and strategic-merge patches; workload rules as upstream | `src/apiserver/core-resource-http.lisp`, `workload-resources.lisp` | S | open |
+| W60 | [365](https://kep.k8s.io/365) | Paging for Nodes and APIServices; Pod pages as a snapshot | `src/apiserver/node-watch.lisp`, `http.lisp` | S | open |
+| W61 | [555](https://kep.k8s.io/555) | Apply to `/scale` and the remaining status subresources | `src/apiserver/workload-http.lisp`, `crd-http.lisp`, `policy-http.lisp` | S | open |
+| W62 | [1393](https://kep.k8s.io/1393) | Default binding of `system:service-account-issuer-discovery` to `system:serviceaccounts` | `src/resources/service-account.lisp` | S | open |
+| W63 | [2579](https://kep.k8s.io/2579) | Pod Security warnings for workload templates and namespace label changes; exemptions configurable | `src/apiserver/pod-security-admission.lisp` | M | open |
+| W64 | [1904](https://kep.k8s.io/1904) | Pod and Node watches resume across restarts | `src/store/journal.lisp` | M | open |
+| W65 | [1693](https://kep.k8s.io/1693) | Warnings for deprecated CRD versions | `src/apiserver/crd-http.lisp` | S | open |
+| W66 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 `?hash=` caching and ETags | `src/apiserver/crd-openapi.lisp` | S | open |
+| W67 | [3673](https://kep.k8s.io/3673) | `maxParallelImagePulls` | `src/kubelet/container-images.lisp` | S | open |
+| W68 | [4210](https://kep.k8s.io/4210) | Image garbage collection, with `imageMaximumGCAge` | `src/kubelet/` | M | open |
+| W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | open |
+| W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | open |
+| W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
+| W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | open |
+| W73 | [2411](https://kep.k8s.io/2411) | Container log size and count settings | `src/runtime/log-files.lisp` | S | open |
+| W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | S | open |
+| W75 | [1495](https://kep.k8s.io/1495) | `dataSource` and `dataSourceRef` validated and kept in step (also 177) | `src/resources/storage-api.lisp` | S | open |
+| W76 | [688](https://kep.k8s.io/688) | Pod overhead in a Pod-level cgroup | `src/runtime/containerd/cri.lisp` | M | open |
+
+### Tier 4: Completeness
+
+| Id | KEP | Goal | Where | Size | Status |
+|---|---|---|---|---|---|
+| W77 | [3325](https://kep.k8s.io/3325) | SelfSubjectReview returns `extra` for every identity | `src/resources/auth-reviews.lisp` | S | open |
+| W78 | [1748](https://kep.k8s.io/1748) | `/metrics/resources` on the scheduler | `src/controllers/scheduler-metrics.lisp` | S | open |
+| W79 | [3466](https://kep.k8s.io/3466) | `/metrics/slis` | `src/apiserver/` | S | open |
+| W80 | [4205](https://kep.k8s.io/4205) | PSI in the Summary API | `src/kubelet/kubelet-stats.lisp` | S | open |
+| W81 | [3619](https://kep.k8s.io/3619) | `status.containerStatuses[].user`; node `features.supplementalGroupsPolicy` | `src/kubelet/container-lifecycle.lisp` | S | open |
+| W82 | [3857](https://kep.k8s.io/3857) | Recursive read-only status and node features | `src/kubelet/` | S | open |
+| W83 | [127](https://kep.k8s.io/127) | Node `runtimeHandlers` features; ID range from `/etc/subuid` | `src/kubelet/user-namespaces.lisp` | M | open |
+| W84 | [3695](https://kep.k8s.io/3695) | PodResources `Get` errors for a terminated Pod | `src/kubelet/pod-resources.lisp` | S | open |
+| W85 | [2862](https://kep.k8s.io/2862) | `system:kubelet-api-admin` ClusterRole; serve `/pods`, `/configz` | `src/resources/default-cluster-roles.lisp`, `kubelet-server.lisp` | S | open |
+| W86 | [5207](https://kep.k8s.io/5207) | `metrics.k8s.io/v1` | `src/apiserver/resource-metrics-api.lisp` | S | open |
+| W87 | [4817](https://kep.k8s.io/4817) | ResourceClaim `status.devices` checks and authorization | `src/resources/typed-apis.lisp` | S | open |
+| W88 | [3352](https://kep.k8s.io/3352) | Discovery `freshness: Stale` and ETags | `src/apiserver/aggregated-discovery.lisp` | S | open |
+| W89 | [2799](https://kep.k8s.io/2799) | Track and invalidate legacy token Secrets, or drop the path | `src/resources/service-account.lisp` | S | open |
+| W90 | [3836](https://kep.k8s.io/3836) | Node-wide proxy health endpoint | `src/network/pod-host-ports.lisp` | S | open |
+| W91 | [2258](https://kep.k8s.io/2258) | Node log query | `src/apiserver/kubelet-server.lisp` | M | open |
+| W92 | [5328](https://kep.k8s.io/5328) | Node declared features | `src/apiserver/node-session.lisp` | M | open |
+| W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | open |
+| W94 | [740](https://kep.k8s.io/740) | External service account token signer | `src/resources/service-account-tokens.lisp` | L | open |
+| W95 | [2365](https://kep.k8s.io/2365) | IngressClass parameters validation | `src/resources/networking-api.lisp` | S | open |
+
 ## Method
 
 KEP metadata comes from `kubernetes/enhancements` and feature gates from the
