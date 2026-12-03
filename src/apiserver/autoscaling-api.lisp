@@ -105,7 +105,20 @@
         (core-resource-error 422 "Invalid" "spec.metrics: must be an array of objects"))
       (loop for metric across metrics for index from 0
             unless (member (gethash "type" metric) '("Object" "Pods" "Resource" "ContainerResource" "External") :test #'equal)
-              do (core-resource-error 422 "Invalid" "spec.metrics[~D].type: Unsupported value" index)))))
+              do (core-resource-error 422 "Invalid" "spec.metrics[~D].type: Unsupported value" index)
+            ;; As upstream's validateContainerResourceSource (KEP-1610).
+            when (equal "ContainerResource" (gethash "type" metric))
+              do (let ((source (gethash "containerResource" metric))
+                       (path (format nil "spec.metrics[~D].containerResource" index)))
+                   (unless (hash-table-p source)
+                     (core-resource-error 422 "Invalid" "~A: Required value: must populate information for the given metric source" path))
+                   (dolist (field '("name" "container"))
+                     (let ((value (gethash field source)))
+                       (unless (and (stringp value) (plusp (length value)))
+                         (core-resource-error 422 "Invalid" "~A.~A: Required value: must specify a ~A"
+                                              path field (if (equal field "name") "resource name" "container")))))
+                   (unless (hash-table-p (gethash "target" source))
+                     (core-resource-error 422 "Invalid" "~A.target: Required value" path)))))))
 
 (defun normalize-hpa-resource (input namespace name store)
   "Validate an autoscaler in either version, store it as v2 and keep status server-owned."

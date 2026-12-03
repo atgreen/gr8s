@@ -168,6 +168,10 @@ meaning to.
   lower priority, then the larger user, never a critical Pod (KEP-361). Logs weren't
   counted, so a container that only logged was never evicted for it, and DiskPressure
   set the node condition and taint but evicted nothing, so a node's disk could fill.
+- An autoscaler's `ContainerResource` metric naming a container the Pods don't have
+  reports the metric missing and scales nothing, as upstream's does (KEP-1610); it read
+  as zero usage and scaled the target down to `minReplicas`. The metric's `name`,
+  `container` and `target` are required, as upstream validates them.
 - A CSIDriver's `tokenRequests` are honoured (KEP-1855): each publish gets the Pod's
   service account tokens for those audiences as `csi.storage.k8s.io/serviceAccount.tokens`,
   in the secrets under `serviceAccountTokenInSecrets` (KEP-5538). Drivers that rely on

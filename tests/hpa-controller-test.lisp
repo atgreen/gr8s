@@ -124,6 +124,47 @@
           (is (= 200 (gethash "averageUtilization"
                               (gethash "current" (gethash "resource" (aref (gethash "currentMetrics" status) 0)))))))))))
 
+(test container-resource-metrics-naming-an-absent-container-scale-nothing
+  ;; KEP-1610: a container the Pods don't have has no metric, so the autoscaler reports the
+  ;; metric missing and leaves the target alone, rather than reading zero and scaling down.
+  (with-temporary-store (store path)
+    (values path)
+    (let* ((runtime (make-fake-runtime)) (reconciler (make-reconciler store runtime))
+           (state (gr8s.controllers::hpa-state-for store)) (now 1000000)
+           (gr8s.controllers::*workload-clock* (lambda () now)))
+      (gr8s.resources::create-core-resource store "replicasets" (hpa-test-replicaset 3) "alpha")
+      (gr8s.resources::create-core-resource
+       store "horizontalpodautoscalers"
+       (hpa-test-autoscaler "metrics" (vector (gr8s.resources::core-object
+                                               "type" "ContainerResource"
+                                               "containerResource" (gr8s.resources::core-object
+                                                                    "name" "cpu" "container" "absent"
+                                                                    "target" (gr8s.resources::core-object
+                                                                              "type" "Utilization" "averageUtilization" 50)))))
+       "alpha")
+      (run-workload-passes reconciler 2)
+      (mark-workload-pods-ready store runtime)
+      (hpa-test-usage state store 0 now)
+      (incf now 15)
+      (hpa-test-usage state store 3 now)
+      (gr8s.controllers::sync-horizontal-pod-autoscaler
+       reconciler state (gr8s.resources::get-core-resource store "horizontalpodautoscalers" "alpha" "web") now)
+      (is (equal "FailedGetContainerResourceMetric" (gethash "reason" (hpa-test-condition store "ScalingActive"))))
+      (is (= 3 (gethash "replicas" (gethash "spec" (gr8s.resources::get-core-resource store "replicasets" "alpha" "web")))))
+      ;; The API refuses a ContainerResource metric that names no container.
+      (signals gr8s.model::kubernetes-error
+        (gr8s.resources::create-core-resource
+         store "horizontalpodautoscalers"
+         (let ((hpa (hpa-test-autoscaler "metrics" (vector (gr8s.resources::core-object
+                                                            "type" "ContainerResource"
+                                                            "containerResource" (gr8s.resources::core-object
+                                                                                 "name" "cpu"
+                                                                                 "target" (gr8s.resources::core-object
+                                                                                           "type" "Utilization" "averageUtilization" 50)))))))
+           (setf (gethash "name" (gethash "metadata" hpa)) "nameless")
+           hpa)
+         "alpha")))))
+
 (test native-resource-metrics-cannot-be-shadowed-by-an-aggregated-server
   (with-temporary-store (store path)
     (values path)
