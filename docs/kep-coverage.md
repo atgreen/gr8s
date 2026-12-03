@@ -113,7 +113,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W35 | [4381](https://kep.k8s.io/4381) | DRA claims shared by several Pods (`reservedFor` up to 256) | `src/controllers/scheduler.lisp` | S | done |
 | W36 | [4265](https://kep.k8s.io/4265) | `procMount: Unmasked` allowed with `hostUsers: false` | `src/kubelet/pod-runtime-model.lisp` | S | done |
 | W37 | [3633](https://kep.k8s.io/3633) | Affinity `matchLabelKeys` merged into the selector at creation | `src/resources/pod-affinity.lisp` | S | done |
-| W38 | [2926](https://kep.k8s.io/2926) | `schedulingGates` mutable on a suspended, never-started Job | `src/resources/batch-resources.lisp` | S | open |
+| W38 | [2926](https://kep.k8s.io/2926) | `schedulingGates` mutable on a suspended, never-started Job | `src/resources/batch-resources.lisp` | S | done |
 | W39 | [4816](https://kep.k8s.io/4816) | DRA subrequests validated and defaulted | `src/resources/typed-apis.lisp` | S | open |
 | W40 | [1880](https://kep.k8s.io/1880) | ServiceCIDR deletion protection finalizer and conditions | `src/controllers/services.lisp` | S | open |
 | W41 | [3751](https://kep.k8s.io/3751) | Static binding honours `volumeAttributesClassName` | `src/resources/storage-controller.lisp` | S | open |
@@ -794,6 +794,7 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 | [2727](https://kep.k8s.io/2727) | gRPC probes | `src/kubelet/container-probe-transport.lisp` `run-grpc-container-probe` calls `grpc.health.v1.Health/Check`; only `SERVING` passes. **Tests:** `container-probe-test.lisp` `grpc-probes-call-the-standard-health-method-and-require-serving`. |
 | [3140](https://kep.k8s.io/3140) | CronJob `timeZone` | `src/resources/cronjob-resources.lisp` validates IANA names (with cl-cronexpr's `load-cron-zone`, which refuses path tricks) and refuses `TZ=` in schedules; the controller schedules in the zone. **Tests:** `cronjob-test.lisp` `cronjob-defaults-and-admission-refusals`; `cron-schedule-test.lisp` `time-zone-names-are-validated`. Needs tzdata on the host. |
 | [3726](https://kep.k8s.io/3726) | Standard application protocols | The KEP defines `kubernetes.io/h2c`, `ws` and `wss` without new validation; `appProtocol` is checked as a qualified name on Services and EndpointSlices and copied by the controller. No test. |
+| [2926](https://kep.k8s.io/2926) | Mutable scheduling directives of suspended Jobs | `src/resources/batch-resources.lisp` `job-template-immutable-view` lets labels, annotations, `nodeSelector`, `tolerations`, `affinity` and `schedulingGates` change on a suspended Job that never started. **Test:** `batch-resources-test.lisp` `suspended-jobs-accept-the-template-changes-kubernetes-allows`. |
 
 ### Partial
 
@@ -802,7 +803,6 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 | [693](https://kep.k8s.io/693) | Topology manager | `none` and `single-numa-node` at Pod scope (`src/kubelet/resource-manager.lisp`), refusing with `TopologyAffinityError`. **Tests:** `resource-manager-test.lisp` `disjoint-provider-hints-are-rejected-without-reservations`. | No `best-effort` or `restricted` policy and no `container` scope, upstream's default; `--topology-manager-scope` is checked but not stored. Not listed as a difference. |
 | [2885](https://kep.k8s.io/2885) | Server-side field validation | `fieldValidation` is parsed for every request; `src/apiserver/field-validation.lisp` `apply-typed-field-validation` reports unknown and duplicate fields on create and update; custom resources and apply too. **Tests:** `crd-api-test.lisp` `custom-strict-field-validation-is-executable-and-published`; `server-side-apply-test.lisp` `upstream-field-validation-flow-against-its-own-schema`. | Merge and strategic-merge patches of built-in kinds aren't checked (duplicate keys are never seen). Workloads check only top-level keys, warn even under `Ignore`, and refuse with 422 instead of 400. Duplicate keys in an apply body give no warning under `Warn`. |
 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 | `/openapi/v3` lists built-in, custom and aggregated group versions (`src/apiserver/crd-openapi.lisp`), each served. **Test:** `openapi-test.lisp` `openapi-v3-documents-publish-the-upstream-schemas-of-their-version`. | No caching contract: `?hash=` is ignored (no redirect, no `Cache-Control: immutable`), no ETag or 304. Built-in hashes are a constant, not a digest. |
-| [2926](https://kep.k8s.io/2926) | Mutable scheduling directives of suspended Jobs | `src/resources/batch-resources.lisp` `job-template-immutable-view` lets labels, annotations, `nodeSelector`, `tolerations` and `affinity` change on a suspended Job that never started. **Test:** `batch-resources-test.lisp` `suspended-jobs-accept-the-template-changes-kubernetes-allows`. | `schedulingGates` can't change, though the KEP allows it. |
 
 ### Missing
 

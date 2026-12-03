@@ -151,15 +151,21 @@
                    (gr8s.resources::core-object "requests" (gr8s.resources::core-object "cpu" "100m"))))
            (selector (template)
              (setf (gethash "nodeSelector" (gethash "spec" template)) (gr8s.resources::core-object "zone" "a")))
+           (gates (template)
+             (setf (gethash "schedulingGates" (gethash "spec" template))
+                   (vector (gr8s.resources::core-object "name" "example.com/wait"))))
            (image (template)
              (setf (gethash "image" (aref (gethash "containers" (gethash "spec" template)) 0)) "busybox:changed")))
       (gr8s.resources::create-core-resource store "jobs" (fidelity-job "held" "suspend" t) "alpha")
       (is-true (edit "held" #'resources))
       (is-true (edit "held" #'selector))
+      ;; KEP-2926: scheduling gates are a scheduling directive too.
+      (is-true (edit "held" #'gates))
       (signals kubernetes-error (edit "held" #'image))
       (gr8s.resources::create-core-resource store "jobs" (fidelity-job "running") "alpha")
       (signals kubernetes-error (edit "running" #'resources))
-      (signals kubernetes-error (edit "running" #'selector)))))
+      (signals kubernetes-error (edit "running" #'selector))
+      (signals kubernetes-error (edit "running" #'gates)))))
 
 (test job-backoff-limit-counts-restarts-in-place-as-soon-as-they-meet-it
   (let ((spec (gr8s.resources::core-object "backoffLimit" 2 "completions" 1 "parallelism" 1)))
