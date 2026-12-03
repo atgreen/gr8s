@@ -124,40 +124,45 @@ FIRST-OCTET, when given, is the request line's already-read first byte."
 (defun admission-test-backend (certificate key handler)
   "Serve HANDLER over TLS on a free port, returning the listener and a function that stops it."
   (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t :element-type '(unsigned-byte 8)))
-         (port (usocket:get-local-port listener))
          (stopping nil)
          (thread
            (bt:make-thread
             (lambda ()
-              (loop
-                (let ((client (usocket:socket-accept listener :element-type '(unsigned-byte 8))))
-                  (when stopping
-                    (usocket:socket-close client)
-                    (return))
-                  (bt:make-thread
-                   (lambda ()
-                     (unwind-protect
-                          (handler-case
-                              ;; The production webhook client reuses connections,
-                              ;; so serve keep-alive requests until the peer closes.
-                              (let ((tls (pure-tls:make-tls-server-stream
-                                          (usocket:socket-stream client)
-                                          :certificate certificate :key key)))
-                                (loop for first = (read-byte tls nil nil)
-                                      while first
-                                      do (admission-test-serve tls handler first)))
-                            (error (condition)
-                              (format *error-output* "~&Admission test backend: ~A~%" condition)))
-                       (ignore-errors (usocket:socket-close client))))
-                   :name "admission test connection"))))
+              ;; Wait for a connection in short slices and check STOPPING between
+              ;; them, rather than blocking in accept until a wake-up connection
+              ;; arrives: when that connection reached another socket, accept
+              ;; waited forever and so did the suite (dial-test's TLS test).
+              (loop until stopping
+                    when (usocket:wait-for-input listener :timeout 0.1 :ready-only t)
+                      do (let ((client (usocket:socket-accept listener :element-type '(unsigned-byte 8))))
+                           (bt:make-thread
+                            (lambda ()
+                              (unwind-protect
+                                   (handler-case
+                                       ;; The production webhook client reuses connections,
+                                       ;; so serve keep-alive requests until the peer closes.
+                                       (let ((tls (pure-tls:make-tls-server-stream
+                                                   (usocket:socket-stream client)
+                                                   :certificate certificate :key key)))
+                                         (loop for first = (read-byte tls nil nil)
+                                               while first
+                                               do (admission-test-serve tls handler first)))
+                                     (error (condition)
+                                       (format *error-output* "~&Admission test backend: ~A~%" condition)))
+                                (ignore-errors (usocket:socket-close client))))
+                            :name "admission test connection")))
+              :stopped)
             :name "admission test backend")))
     (values listener
             (lambda ()
-              ;; Closing a listener under a blocked accept would leave that thread
-              ;; holding a file descriptor number the next socket reuses.
+              ;; The acceptor sees STOPPING within a slice.  Join it before closing
+              ;; the listener: closing a socket another thread is waiting on lets the
+              ;; next socket reuse its file descriptor number under that thread.  A
+              ;; stuck acceptor fails the test that stops it instead of hanging the
+              ;; suite until its watchdog.
               (setf stopping t)
-              (usocket:socket-close (usocket:socket-connect "127.0.0.1" port))
-              (bt:join-thread thread)
+              (unless (eq :stopped (sb-thread:join-thread thread :default nil :timeout 10))
+                (error "The admission test backend didn't stop within 10 seconds"))
               (usocket:socket-close listener)))))
 
 (defun admission-test-allow (&rest fields)
