@@ -194,3 +194,8 @@ conflicting, and a conflicting PR gets no CI run. Merge with `~/scratch/merge-pr
 - CI job logs can't be read from here, but check-run annotations can
   (`gh api repos/atgreen/gr8s/check-runs/JOB/annotations`). A new CI job that must
   be debugged from here should report its findings as `::error::` workflow commands.
+
+## Keep local test runs to a few heavy files
+One process running many HTTP-heavy test files (admission webhooks, core resource HTTP, ...)
+gets killed for memory (exit 137) partway, which looks like a run with no result line.
+Run three or four such files per process, or each alone, and check the exit status.

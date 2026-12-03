@@ -169,6 +169,11 @@ meaning to.
   at most `limit` Nodes and a continue token resumes after the last one, or answers
   410 Expired with a fresh token once its revision is gone. The Node list also honours
   `resourceVersion` and `resourceVersionMatch`. It returned every Node regardless.
+- OpenAPI v3 documents follow upstream's caching contract (KEP-2896): a URL from
+  `/openapi/v3` whose `?hash=` is current may be cached forever (`Cache-Control: public,
+  immutable`), a stale hash is redirected (301) to the current URL, an unhashed request
+  is `no-cache`, and every document has an ETag that answers `If-None-Match` with 304. A
+  custom group's hash now changes only with its own CRDs, not with every write.
 - The scheduler checks CSI storage capacity, as upstream's VolumeBinding plugin does
   (KEP-1472): when a late-bound claim's provisioner is a CSIDriver with
   `storageCapacity: true`, a node needs a CSIStorageCapacity of the claim's class that

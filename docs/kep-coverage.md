@@ -147,7 +147,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W63 | [2579](https://kep.k8s.io/2579) | Pod Security warnings for workload templates and namespace label changes; exemptions configurable | `src/apiserver/pod-security-admission.lisp` | M | open |
 | W64 | [1904](https://kep.k8s.io/1904) | Pod and Node watches resume across restarts | `src/store/journal.lisp` | M | open |
 | W65 | [1693](https://kep.k8s.io/1693) | Warnings for deprecated CRD versions | `src/apiserver/crd-http.lisp` | S | done |
-| W66 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 `?hash=` caching and ETags | `src/apiserver/crd-openapi.lisp` | S | open |
+| W66 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 `?hash=` caching and ETags | `src/apiserver/crd-openapi.lisp` | S | done |
 | W67 | [3673](https://kep.k8s.io/3673) | `maxParallelImagePulls` | `src/kubelet/container-images.lisp` | S | done |
 | W68 | [4210](https://kep.k8s.io/4210) | Image garbage collection, with `imageMaximumGCAge` | `src/kubelet/` | M | open |
 | W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | open |
@@ -795,6 +795,7 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 | [3140](https://kep.k8s.io/3140) | CronJob `timeZone` | `src/resources/cronjob-resources.lisp` validates IANA names (with cl-cronexpr's `load-cron-zone`, which refuses path tricks) and refuses `TZ=` in schedules; the controller schedules in the zone. **Tests:** `cronjob-test.lisp` `cronjob-defaults-and-admission-refusals`; `cron-schedule-test.lisp` `time-zone-names-are-validated`. Needs tzdata on the host. |
 | [3726](https://kep.k8s.io/3726) | Standard application protocols | The KEP defines `kubernetes.io/h2c`, `ws` and `wss` without new validation; `appProtocol` is checked as a qualified name on Services and EndpointSlices and copied by the controller. No test. |
 | [2926](https://kep.k8s.io/2926) | Mutable scheduling directives of suspended Jobs | `src/resources/batch-resources.lisp` `job-template-immutable-view` lets labels, annotations, `nodeSelector`, `tolerations`, `affinity` and `schedulingGates` change on a suspended Job that never started. **Test:** `batch-resources-test.lisp` `suspended-jobs-accept-the-template-changes-kubernetes-allows`. |
+| [2896](https://kep.k8s.io/2896) | OpenAPI v3 | `/openapi/v3` lists built-in, custom and aggregated group versions (`src/apiserver/crd-openapi.lisp`), each served. Each URL carries a `?hash=` that changes with its document (`openapi-v3-document-hash`), and documents follow upstream's caching contract (`openapi-v3-cache-response`): a current hash may be cached forever (`public, immutable`), a stale one gets 301 to the current URL, an unhashed request `no-cache`, and a matching `If-None-Match` 304. The hash is a digest of what the document depends on, not of its bytes. **Tests:** `openapi-test.lisp` `openapi-v3-documents-publish-the-upstream-schemas-of-their-version`, `openapi-v3-documents-follow-the-caching-contract`. |
 
 ### Partial
 
@@ -802,7 +803,6 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 |---|---|---|---|
 | [693](https://kep.k8s.io/693) | Topology manager | `none` and `single-numa-node` at Pod scope (`src/kubelet/resource-manager.lisp`), refusing with `TopologyAffinityError`. **Tests:** `resource-manager-test.lisp` `disjoint-provider-hints-are-rejected-without-reservations`. | No `best-effort` or `restricted` policy and no `container` scope, upstream's default; `--topology-manager-scope` is checked but not stored. Not listed as a difference. |
 | [2885](https://kep.k8s.io/2885) | Server-side field validation | `fieldValidation` is parsed for every request; `src/apiserver/field-validation.lisp` `apply-typed-field-validation` reports unknown and duplicate fields on create and update; custom resources and apply too. **Tests:** `crd-api-test.lisp` `custom-strict-field-validation-is-executable-and-published`; `server-side-apply-test.lisp` `upstream-field-validation-flow-against-its-own-schema`. | Merge and strategic-merge patches of built-in kinds aren't checked (duplicate keys are never seen). Workloads check only top-level keys, warn even under `Ignore`, and refuse with 422 instead of 400. Duplicate keys in an apply body give no warning under `Warn`. |
-| [2896](https://kep.k8s.io/2896) | OpenAPI v3 | `/openapi/v3` lists built-in, custom and aggregated group versions (`src/apiserver/crd-openapi.lisp`), each served. **Test:** `openapi-test.lisp` `openapi-v3-documents-publish-the-upstream-schemas-of-their-version`. | No caching contract: `?hash=` is ignored (no redirect, no `Cache-Control: immutable`), no ETag or 304. Built-in hashes are a constant, not a digest. |
 
 ### Missing
 

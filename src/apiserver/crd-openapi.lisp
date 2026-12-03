@@ -185,18 +185,61 @@ then used as they stand."
     (dolist (group (crd-api-groups store))
       (loop for version across (gethash "versions" group)
             for key = (concatenate 'string "apis/" (gethash "groupVersion" version))
-            do (setf (gethash key paths) (core-object "serverRelativeURL"
-                                                     (format nil "/openapi/v3/~A?hash=~A-~D" key +openapi-schema-hash+ (pod-store-resource-revision store))))))
+            do (setf (gethash key paths) (core-object "serverRelativeURL" (openapi-v3-document-url store key)))))
     ;; An aggregated version is listed while its server is available, as upstream's aggregator lists it.
     (dolist (apiservice (stored-apiservices store))
       (when (and (apiservice-service apiservice) (apiservice-available-p apiservice))
         (let* ((spec (gethash "spec" apiservice))
                (key (format nil "apis/~A/~A" (gethash "group" spec) (gethash "version" spec))))
-          (setf (gethash key paths)
-                (core-object "serverRelativeURL"
-                             (format nil "/openapi/v3/~A?hash=~A" key
-                                     (gethash "resourceVersion" (gethash "metadata" apiservice))))))))
+          (setf (gethash key paths) (core-object "serverRelativeURL" (openapi-v3-document-url store key))))))
     (json-response (core-object "paths" paths))))
+
+(defun openapi-v3-document-hash (store key)
+  "Return the hash discovery gives the /openapi/v3 document KEY. It changes whenever the document
+can: an aggregated version's with its APIService, a custom group's with that group's
+CustomResourceDefinitions, and the others with the vendored schemas."
+  (destructuring-bind (group . version) (openapi-key-group-version key)
+    (let ((apiservice (and (plusp (length group)) (aggregated-apiservice store group version))))
+      (if apiservice
+          (gethash "resourceVersion" (gethash "metadata" apiservice))
+          (let ((definitions (loop for definition in (list-core-resources store "customresourcedefinitions")
+                                   when (equal group (gethash "group" (gethash "spec" definition)))
+                                     collect (format nil "~A:~A" (gethash "name" (gethash "metadata" definition))
+                                                     (gethash "resourceVersion" (gethash "metadata" definition))))))
+            (if definitions
+                (subseq (ironclad:byte-array-to-hex-string
+                         (ironclad:digest-sequence
+                          :sha256 (trivial-utf-8:string-to-utf-8-bytes
+                                   (format nil "~A~{ ~A~}" +openapi-schema-hash+ (sort definitions #'string<)))))
+                        0 32)
+                +openapi-schema-hash+))))))
+
+(defun openapi-v3-document-url (store key)
+  "The discovery URL of the /openapi/v3 document KEY, carrying its current hash."
+  (format nil "/openapi/v3/~A?hash=~A" key (openapi-v3-document-hash store key)))
+
+(defun openapi-v3-cache-response (store key)
+  "Apply upstream's OpenAPI v3 caching contract to the document KEY before it is served (KEP-2896):
+a stale ?hash= is redirected to the current URL, a current one may be cached forever, an
+unhashed request must revalidate, and an If-None-Match of the current ETag gets 304. Return
+the body to send instead of the document, or NIL to serve it."
+  (let* ((hash (openapi-v3-document-hash store key))
+         (asked (hunchentoot:get-parameter "hash"))
+         (etag (format nil "\"~A\"" hash)))
+    (cond ((and (plusp (length (or asked ""))) (not (equal asked hash)))
+           (setf (hunchentoot:header-out :location) (openapi-v3-document-url store key)
+                 (hunchentoot:return-code*) 301)
+           "")
+          (t
+           (if (plusp (length (or asked "")))
+               (setf (hunchentoot:header-out :cache-control) "public, immutable"
+                     (hunchentoot:header-out :expires) (hunchentoot:rfc-1123-date (+ (get-universal-time) (* 365 24 3600)))
+                     (hunchentoot:header-out :vary) "Accept")
+               (setf (hunchentoot:header-out :cache-control) "no-cache, private"))
+           (setf (hunchentoot:header-out :etag) etag)
+           (when (equal etag (hunchentoot:header-in* :if-none-match))
+             (setf (hunchentoot:return-code*) 304)
+             "")))))
 
 (defvar *openapi-v3-completing* nil
   "True while a hand-written OpenAPI document is being read for completion.")
@@ -281,6 +324,9 @@ so that a client's decode and re-encode of the document gives back an equal docu
 (defun openapi-v3-complete-response (store runtime reconciler path)
   "Serve an OpenAPI v3 group document covering every resource its version discovers."
   (multiple-value-bind (group version found) (openapi-v3-document-group-version path)
+    (when found
+      (let ((cached (openapi-v3-cache-response store (openapi-document-key group version))))
+        (when cached (return-from openapi-v3-complete-response cached))))
     ;; An aggregated version's document is its own server's, which upstream's aggregator
     ;; publishes as it stands; it is fetched when asked for rather than kept.
     (when (and found (plusp (length group)))
