@@ -91,3 +91,42 @@
         (setf stop t)
         (when agent (ignore-errors (bt:join-thread agent)))
         (gr8s.apiserver::stop-node-grpc-server server)))))
+
+(defun snapshot-route-node-names (server node-name)
+  (sort (mapcar (lambda (route) (slot-value route 'gr8s.node.v1::node-name))
+                (slot-value (gr8s.apiserver::current-node-snapshot server node-name)
+                            'gr8s.node.v1::routes))
+        #'string<))
+
+(test a-deleted-node-leaves-other-nodes-topology-and-the-image-tracker
+  (with-temporary-store (store path)
+    (assert path)
+    (flet ((node (name cidr address)
+             (gr8s.controllers::register-node
+              store (gr8s.model::make-node-record :id name :name name :pod-cidr cidr
+                                                  :underlay-address address))))
+      (node "host" "10.88.0.0/24" "192.0.2.10")
+      (node "other" "10.88.1.0/24" "192.0.2.11")
+      (node "gone" "10.88.2.0/24" "192.0.2.12"))
+    (let* ((server (gr8s.apiserver::%make-node-grpc-server :store store :overlay-backend "vxlan"))
+           (tracker (gr8s.apiserver::node-grpc-server-image-tracker server))
+           (digest (concatenate 'string "sha256:" (make-string 64 :initial-element #\a))))
+      (gr8s.apiserver::publish-node-desired-state
+       server "host" (gr8s.apiserver::attach-node-topology
+                      server "host" (gr8s.apiserver::node-desired-state-snapshot store "host")))
+      (is (equal '("gone" "other") (snapshot-route-node-names server "host")))
+      (gr8s.image-distribution::tracker-acquire-origin tracker digest "gone")
+      (is (gr8s.image-distribution::live-origin-lease tracker digest (get-universal-time)))
+      (let ((known (gr8s.apiserver::forget-deleted-nodes server nil)))
+        (is (equal '("gone" "host" "other") (sort (copy-list known) #'string<)))
+        (is (equal known (gr8s.apiserver::forget-deleted-nodes server known))
+            "nothing deleted, nothing forgotten")
+        (gr8s.store::with-store-lock (store)
+          (gr8s.apiserver::remove-node-unlocked
+           store (gethash "gone" (gr8s.store::pod-store-nodes store))))
+        (is (equal '("host" "other")
+                   (sort (copy-list (gr8s.apiserver::forget-deleted-nodes server known)) #'string<))))
+      (is (equal '("other") (snapshot-route-node-names server "host"))
+          "the deleted node's route and peer are gone from the others' published topology")
+      (is (null (gr8s.image-distribution::live-origin-lease tracker digest (get-universal-time)))
+          "it holds no origin lease"))))
