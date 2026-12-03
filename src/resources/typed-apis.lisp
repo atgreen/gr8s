@@ -243,6 +243,28 @@
                    (core-resource-error 422 "Invalid" "status.reservedFor: Duplicate value: ~A" uid))
                  (when uid (setf (gethash uid seen) t)))))))
 
+(defconstant +first-available-max-size+ 8
+  "The most subrequests a firstAvailable list may hold, as upstream's FirstAvailableDeviceRequestMaxSize.")
+
+(defun normalize-device-request-body (request path)
+  "Validate and default an exactly request or a firstAvailable subrequest, as upstream does: a device
+class is required, allocationMode defaults to ExactCount and count to 1, and an ExactCount request
+needs a positive count while an All request takes none."
+  (typed-api-require request "deviceClassName" path)
+  (typed-api-default request "allocationMode" "ExactCount")
+  (let ((mode (gethash "allocationMode" request)))
+    (cond ((equal mode "ExactCount")
+           (typed-api-default request "count" 1)
+           (unless (and (integerp (gethash "count" request)) (plusp (gethash "count" request)))
+             (core-resource-error 422 "Invalid" "~A.count: Invalid value: ~S: must be greater than zero"
+                                  path (gethash "count" request))))
+          ((equal mode "All")
+           (unless (member (gethash "count" request) '(nil 0 null))
+             (core-resource-error 422 "Invalid" "~A.count: Invalid value: ~S: must not be specified when allocationMode is 'All'"
+                                  path (gethash "count" request))))
+          (t (core-resource-error 422 "Invalid" "~A.allocationMode: Unsupported value: ~S: supported values: \"All\", \"ExactCount\""
+                                  path mode)))))
+
 (defun normalize-resource-claim-spec (resource object)
   (when (equal resource "resourceclaims")
     (validate-resource-claim-reserved-for object))
@@ -263,10 +285,21 @@
                      (core-resource-error 422 "Invalid" "A device request needs exactly one of exactly or firstAvailable"))
                    (let ((exact (gethash "exactly" request)))
                      (when (hash-table-p exact)
-                       (typed-api-require exact "deviceClassName" "exactly")
-                       (typed-api-default exact "allocationMode" "ExactCount")
-                       (when (equal "ExactCount" (gethash "allocationMode" exact))
-                         (typed-api-default exact "count" 1))))))))))
+                       (normalize-device-request-body exact "exactly")))
+                   (let ((subrequests (typed-api-array request "firstAvailable")) (names nil))
+                     (when (> (length subrequests) +first-available-max-size+)
+                       (core-resource-error 422 "Invalid" "firstAvailable: Too many: ~D: must have at most ~D items"
+                                            (length subrequests) +first-available-max-size+))
+                     (loop for subrequest across subrequests
+                           for sub-name = (and (hash-table-p subrequest) (gethash "name" subrequest))
+                           do (unless (hash-table-p subrequest)
+                                (core-resource-error 422 "Invalid" "firstAvailable entries must be objects"))
+                              (unless (dns-label-p sub-name)
+                                (core-resource-error 422 "Invalid" "firstAvailable.name: Invalid value: ~S: must be a DNS label" sub-name))
+                              (when (member sub-name names :test #'equal)
+                                (core-resource-error 422 "Invalid" "firstAvailable.name: Duplicate value: ~S" sub-name))
+                              (push sub-name names)
+                              (normalize-device-request-body subrequest "firstAvailable")))))))))
 
 (defun normalize-resource-slice-spec (resource object)
   (declare (ignore resource))

@@ -160,6 +160,11 @@ meaning to.
 
 - A suspended Job that never started may change its Pod template's `schedulingGates`,
   as upstream allows (KEP-2926); gr8s refused it as an immutable template change.
+- DRA `firstAvailable` subrequests are validated and defaulted as upstream does
+  (KEP-4816): names are unique DNS labels, a request holds at most 8, each needs a
+  `deviceClassName`, and `allocationMode` defaults to `ExactCount` with `count: 1`.
+  `exactly` requests now also refuse an unknown `allocationMode`, a count that isn't
+  positive, or a count with `All`.
 - Pod affinity `matchLabelKeys` and `mismatchLabelKeys` are merged into each term's
   `labelSelector` when the Pod is created, as upstream does (KEP-3633). gr8s applied
   them from the Pod's current labels when scheduling, so the stored Pod lacked the
