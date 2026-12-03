@@ -612,13 +612,30 @@
                                                     :node (list "worker" "node-uid"))))
       ;; The Pod it names does not exist, so the binding fails closed.
       (is (null (gr8s.resources::verify-service-account-jwt store token (list gr8s.resources::+service-account-issuer+))))
-      (let* ((free (gr8s.resources::mint-service-account-token store account :node (list "worker" "node-uid")))
+      ;; A token bound to a Node is valid while that Node exists (KEP-4193).
+      (gr8s.controllers::register-node store (make-test-node "worker" "node-worker" "10.64.0.0/20"))
+      (let* ((node-uid (gethash "uid" (gethash "metadata" (gr8s.resources::node-api-object (gr8s.controllers::get-node store "worker")))))
+             (free (gr8s.resources::mint-service-account-token store account :node (list "worker" node-uid)))
              (status (gethash "status" (typed-check 201 "/apis/authentication.k8s.io/v1/tokenreviews" :method :post
                                          :object (gr8s.resources::core-object "spec" (gr8s.resources::core-object "token" free)))))
              (extra (gethash "extra" (gethash "user" status))))
         (is (uiop:string-prefix-p "JTI=" (aref (gethash "authentication.kubernetes.io/credential-id" extra) 0)))
         (is (equalp #("worker") (gethash "authentication.kubernetes.io/node-name" extra)))
-        (is (equalp #("node-uid") (gethash "authentication.kubernetes.io/node-uid" extra)))))))
+        (is (equalp (vector node-uid) (gethash "authentication.kubernetes.io/node-uid" extra)))
+        ;; One naming a Node that has gone, or a different Node of that name, is not.
+        (is (null (gr8s.resources::verify-service-account-jwt
+                   store (gr8s.resources::mint-service-account-token store account :node (list "worker" "other-uid"))
+                   (list gr8s.resources::+service-account-issuer+))))
+        (is (null (gr8s.resources::verify-service-account-jwt
+                   store (gr8s.resources::mint-service-account-token store account :node (list "gone" ""))
+                   (list gr8s.resources::+service-account-issuer+))))
+        ;; TokenRequest can bind a token to a Node.
+        (let ((response (typed-check 201 "/api/v1/namespaces/bound/serviceaccounts/robot/token" :method :post
+                          :object (gr8s.resources::core-object
+                                   "spec" (gr8s.resources::core-object
+                                           "audiences" #("vault")
+                                           "boundObjectRef" (gr8s.resources::core-object "kind" "Node" "apiVersion" "v1" "name" "worker"))))))
+          (is (gr8s.resources::verify-service-account-jwt store (gethash "token" (gethash "status" response)) '("vault"))))))))
 
 (test watches-without-a-resource-version-start-with-the-current-state
   (with-typed-http (store)

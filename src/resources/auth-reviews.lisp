@@ -269,6 +269,8 @@ A Pod must run as ACCOUNT-NAME, the account the token is for, as upstream requir
          (object (handler-case
                      (cond ((equal kind "Pod") (pod-to-object (get-pod store namespace name)))
                            ((equal kind "Secret") (get-core-resource store "secrets" namespace name))
+                           ;; KEP-4193: a token may be bound to a Node, which is cluster-scoped.
+                           ((equal kind "Node") (node-api-object (get-node store name)))
                            (t (core-resource-error 400 "BadRequest" "Cannot bind a token to a ~A" kind)))
                    (kubernetes-error (condition)
                      (if (= 404 (kubernetes-error-status-code condition))
@@ -311,7 +313,10 @@ A Pod must run as ACCOUNT-NAME, the account the token is for, as upstream requir
       (when (core-resource-dry-run-p)
         (core-resource-error 400 "BadRequest" "Dry-run is not supported for token requests"))
       (multiple-value-bind (token expiry)
-          (mint-service-account-token store account :audiences (coerce audiences 'list) :seconds seconds :binding binding)
+          (mint-service-account-token store account :audiences (coerce audiences 'list) :seconds seconds :binding binding
+                                      ;; A Pod-bound token also names the Pod's node, as upstream's do (KEP-4193).
+                                      :node (when (equal "pod" (first binding))
+                                              (ignore-errors (pod-token-node-claim store (get-pod store namespace (second binding))))))
         (json-response
          (core-object "apiVersion" "authentication.k8s.io/v1" "kind" "TokenRequest"
                       "metadata" (core-object "name" name "namespace" namespace "creationTimestamp" (current-timestamp)

@@ -340,7 +340,17 @@ Returns the token and its Unix expiry."
                  (let ((object (ignore-errors (funcall reader (gethash "name" reference)))))
                    (and object (equal (gethash "uid" reference) (gethash "uid" (gethash "metadata" object)))))))))
     (and (live-p (lambda (name) (pod-to-object (get-pod store namespace name))) "pod")
-         (live-p (lambda (name) (get-core-resource store "secrets" namespace name)) "secret"))))
+         (live-p (lambda (name) (get-core-resource store "secrets" namespace name)) "secret")
+         ;; KEP-4193's node binding validation: a token bound to a Node is valid only while that
+         ;; Node exists, and, when the token recorded its UID, is the same Node. On a Pod-bound
+         ;; token the node is informational; its Pod is what is checked.
+         (let ((reference (gethash "node" kubernetes)))
+           (or (null reference) (gethash "pod" kubernetes)
+               (let ((node (ignore-errors (node-api-object (get-node store (gethash "name" reference))))))
+                 (and node
+                      (let ((uid (gethash "uid" reference)))
+                        (or (not (stringp uid)) (zerop (length uid))
+                            (equal uid (gethash "uid" (gethash "metadata" node))))))))))))
 
 (defun service-account-claims-extra (claims)
   "Render what a token's CLAIMS prove as the user extra fields upstream reports."
