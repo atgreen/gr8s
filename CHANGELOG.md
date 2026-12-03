@@ -163,6 +163,11 @@ meaning to.
   refuses a request that would split a core (`SMTAlignmentError`) (KEP-2625). It
   took the lowest-numbered CPUs, so a dedicated container could share a core's
   hyperthreads with another tenant.
+- A container's logs count against its ephemeral storage, and disk pressure evicts
+  Pods as upstream's kubelet does: over their ephemeral-storage request first, then the
+  lower priority, then the larger user, never a critical Pod (KEP-361). Logs weren't
+  counted, so a container that only logged was never evicted for it, and DiskPressure
+  set the node condition and taint but evicted nothing, so a node's disk could fill.
 - A CSIDriver's `tokenRequests` are honoured (KEP-1855): each publish gets the Pod's
   service account tokens for those audiences as `csi.storage.k8s.io/serviceAccount.tokens`,
   in the secrets under `serviceAccountTokenInSecrets` (KEP-5538). Drivers that rely on

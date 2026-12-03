@@ -200,6 +200,30 @@
     (is (eq ordinary (gr8s.kubelet::select-memory-eviction-pod (list critical ordinary))))
     (is (null (gr8s.kubelet::select-memory-eviction-pod (list critical))))))
 
+(test disk-pressure-evicts-the-pods-the-kubelet-would
+  ;; Upstream ranks Pods for nodefs pressure: over their ephemeral-storage request first, then
+  ;; the lower priority, then the larger user; critical Pods never (KEP-361).
+  (flet ((pod (name priority &optional request)
+           (parity-pod "priority" priority
+                       "containers" (vector (gr8s.resources::core-object
+                                             "name" name
+                                             "resources" (if request
+                                                             (gr8s.resources::core-object
+                                                              "requests" (gr8s.resources::core-object "ephemeral-storage" request))
+                                                             (gr8s.resources::core-object)))))))
+    (let* ((within (pod "within" 0 "1Gi"))
+           (over (pod "over" 100 "1Ki"))
+           (small (pod "small" 0))
+           (large (pod "large" 0))
+           (critical (pod "critical" 2000000000))
+           (usage (list (cons within 1024) (cons over 4096) (cons small 10) (cons large 100000) (cons critical (expt 10 9)))))
+      (flet ((usage-of (pod) (cdr (assoc pod usage))))
+        ;; Every Pod but WITHIN uses more than it requested; of those the lowest priority, largest user goes.
+        (is (eq large (gr8s.kubelet::select-disk-eviction-pod (list within over small large critical) #'usage-of)))
+        (is (eq over (gr8s.kubelet::select-disk-eviction-pod (list within over critical) #'usage-of)))
+        (is (eq within (gr8s.kubelet::select-disk-eviction-pod (list within critical) #'usage-of)))
+        (is (null (gr8s.kubelet::select-disk-eviction-pod (list critical) #'usage-of)))))))
+
 (test active-deadline-counts-from-start-time-and-spares-finished-pods
   (let ((pod (gr8s.model::make-pod :object (gr8s.resources::core-object
                                             "metadata" (gr8s.resources::core-object "creationTimestamp" "2026-01-01T00:00:00Z")

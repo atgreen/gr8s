@@ -569,9 +569,21 @@ stat, which on a hung network filesystem would never return; a PATH on one count
                                           (namestring (pod-volume-directory runtime pod (gethash "name" volume)))
                                           mount-table)))))
         (values
-         (cri-container-writable-bytes (containerd-runtime-socket-path runtime) (cri-pod-sandbox-info-id sandbox))
+         ;; As upstream's kubelet, a container's logs count against its ephemeral storage too.
+         (mapcar (lambda (entry)
+                   (cons (car entry) (+ (cdr entry) (containerd-container-log-bytes runtime (pod-uid pod) (car entry)))))
+                 (cri-container-writable-bytes (containerd-runtime-socket-path runtime) (cri-pod-sandbox-info-id sandbox)))
          (reduce #'+ usage :key #'cdr)
          usage)))))
+
+(defun containerd-container-log-bytes (runtime uid container-name)
+  "The bytes of CONTAINER-NAME's log files in Pod UID's log directory: every attempt and every
+rotated file. Container names can't hold a dot, so NAME. is exactly this container's prefix."
+  (let ((prefix (concatenate 'string container-name ".")))
+    (loop for path in (ignore-errors (directory (merge-pathnames "*.*" (containerd-pod-log-directory runtime uid))))
+          for name = (file-namestring path)
+          when (and (uiop:string-prefix-p prefix name) (not (uiop:directory-pathname-p path)))
+            sum (or (ignore-errors (sb-posix:stat-size (sb-posix:lstat (namestring path)))) 0))))
 
 (defmethod runtime-logs
     ((runtime containerd-runtime) uid container-name &key tail previous)
