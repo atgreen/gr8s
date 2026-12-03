@@ -3,8 +3,12 @@
 ;;;; Durable, pod-scoped CPU and NUMA admission. Never repin an admitted Pod.
 (in-package #:gr8s.kubelet)
 
+(defvar *cpu-manager-policy-options* nil
+  "The static CPU manager's options, from --cpu-manager-policy-options: only full-pcpus-only.")
+
 (defstruct (node-resource-manager (:constructor %make-node-resource-manager))
   topology policy topology-policy reserved checkpoint checkpoint-present-p cpu-state-path devices runtime store
+  policy-options
   (allocations (core-object)) (lock (bt:make-lock "node resource allocations")))
 
 (defun reject-node-resource-admission (reason control &rest arguments)
@@ -56,10 +60,58 @@
                         (resource-used-cpus manager)) #'<))
 
 (defun resource-manager-config (manager)
-  (core-object "policy" (node-resource-manager-policy manager)
-               "topologyPolicy" (node-resource-manager-topology-policy manager)
-               "reserved" (format-cpu-set (node-resource-manager-reserved manager))
-               "topology" (node-resource-manager-topology manager)))
+  (let ((config (core-object "policy" (node-resource-manager-policy manager)
+                             "topologyPolicy" (node-resource-manager-topology-policy manager)
+                             "reserved" (format-cpu-set (node-resource-manager-reserved manager))
+                             "topology" (node-resource-manager-topology manager))))
+    ;; Only when set, so a checkpoint written before policy options existed still matches.
+    (when (node-resource-manager-policy-options manager)
+      (setf (gethash "policyOptions" config) (coerce (node-resource-manager-policy-options manager) 'vector)))
+    config))
+
+(defun resource-cpu-core (manager cpu)
+  "Return the (socket core) a logical CPU belongs to, or (cpu) when the topology doesn't say."
+  (let ((entry (gethash (write-to-string cpu) (or (gethash "cpus" (node-resource-manager-topology manager)) (core-object)))))
+    (if (and (hash-table-p entry) (integerp (gethash "core" entry)))
+        (list (gethash "socket" entry 0) (gethash "core" entry))
+        (list :cpu cpu))))
+
+(defun resource-cpu-core-groups (manager cpus)
+  "Group CPUS by physical core: an alist of core key to its CPUs, both in ascending order."
+  (let ((groups nil))
+    (dolist (cpu (sort (copy-list cpus) #'<))
+      (let* ((key (resource-cpu-core manager cpu)) (group (assoc key groups :test #'equal)))
+        (if group (setf (cdr group) (append (cdr group) (list cpu))) (push (list key cpu) groups))))
+    (sort (nreverse groups) #'< :key #'second)))
+
+(defun resource-threads-per-core (manager)
+  "The logical CPUs per physical core on this node, as the most any core has."
+  (loop for (nil . cpus) in (resource-cpu-core-groups manager (coerce (gethash "online" (node-resource-manager-topology manager)) 'list))
+        maximize (length cpus)))
+
+(defun resource-full-pcpus-only-p (manager)
+  (member "full-pcpus-only" (node-resource-manager-policy-options manager) :test #'equal))
+
+(defun resource-pick-cpus (manager candidates n)
+  "Choose N exclusive CPUs from CANDIDATES as upstream's static policy does: whole free physical
+cores first, so siblings aren't shared with another container, then single CPUs; under
+full-pcpus-only, whole cores only. Returns NIL when they don't fit."
+  (cond
+    ((zerop n) nil)
+    ((< (length candidates) n) nil)
+    (t
+     (let* ((online (coerce (gethash "online" (node-resource-manager-topology manager)) 'list))
+            (whole (loop for (key . cpus) in (resource-cpu-core-groups manager candidates)
+                         for siblings = (loop for cpu in online when (equal key (resource-cpu-core manager cpu)) collect cpu)
+                         when (subsetp siblings cpus) collect cpus))
+            (chosen nil))
+       (dolist (cpus whole)
+         (when (<= (+ (length chosen) (length cpus)) n)
+           (setf chosen (append chosen cpus))))
+       (when (and (< (length chosen) n) (not (resource-full-pcpus-only-p manager)))
+         (dolist (cpu (sort (set-difference candidates chosen) #'<))
+           (when (< (length chosen) n) (setf chosen (append chosen (list cpu))))))
+       (and (= (length chosen) n) (sort chosen #'<))))))
 
 (defun config-without-memory-totals (config)
   "CONFIG less each NUMA node's MemTotal. The kernel reports it a few kB
@@ -98,15 +150,20 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
                                              "defaultCpuSet" (format-cpu-set (resource-shared-cpus manager)) "entries" entries))))))
 
 (defun make-node-resource-manager (directory &key (policy "none") (topology-policy "none") reserved-cpus
-                                                 topology devices runtime store cpu-state-path)
+                                                 topology devices runtime store cpu-state-path
+                                                 (policy-options *cpu-manager-policy-options*))
   "Restore only checkpoints matching the configured policies and physical topology."
   (unless (member policy '("none" "static") :test #'equal) (error "Unsupported CPU manager policy ~A" policy))
+  (dolist (option policy-options)
+    (unless (equal option "full-pcpus-only") (error "Unsupported CPU manager policy option ~A" option))
+    (unless (equal policy "static") (error "CPU manager policy option ~A requires the static policy" option)))
   (unless (member topology-policy '("none" "single-numa-node") :test #'equal) (error "Unsupported topology manager policy ~A" topology-policy))
   (let* ((topology (or topology (discover-resource-topology)))
          (online (coerce (gethash "online" topology) 'list)) (reserved (parse-cpu-set (or reserved-cpus "")))
          (manager (%make-node-resource-manager
                    :topology topology :policy policy :topology-policy topology-policy :reserved reserved
                    :devices devices :runtime runtime :store store :cpu-state-path cpu-state-path
+                   :policy-options policy-options
                    :checkpoint (merge-pathnames "resources/allocations.json" (uiop:ensure-directory-pathname directory)))))
     (unless (subsetp reserved online) (error "Reserved CPUs must be online"))
     (when (and (equal policy "static") (or (null reserved) (= (length reserved) (length online))))
@@ -183,15 +240,25 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
          (requests (pod-spec-resource-totals spec))
          (candidates (if strict (topology-node-ids (node-resource-manager-topology manager)) (list nil)))
          (node nil) (pool nil) (found nil) (containers (core-object)) (memory (core-object)))
+    ;; As upstream's full-pcpus-only: a container takes whole physical cores or is refused.
+    (when (resource-full-pcpus-only-p manager)
+      (let ((threads (resource-threads-per-core manager)))
+        (dolist (stage stages)
+          (dolist (container stage)
+            (let ((n (resource-exclusive-count manager spec container)))
+              (when (and (plusp n) (plusp threads) (/= 0 (mod n threads)))
+                (reject-node-resource-admission "SMTAlignmentError"
+                                                "SMT Alignment Error: requested ~D cpus not multiple cpus per core = ~D"
+                                                n threads)))))))
     (dolist (candidate candidates)
       (let ((local (if strict (intersection available (topology-node-cpus (node-resource-manager-topology manager) candidate)) available)))
-        (when (and (>= (length local) count)
-                   (or (not strict) (and (resource-node-memory-fits-p manager candidate requests)
-                                          (resource-device-node-fits-p manager pod candidate)
-                                          (resource-node-shared-cpus-fit-p manager pod candidate
-                                                                           (subseq (sort (copy-list local) #'<) 0 count) pod-pool-p))))
-          (setf node candidate pool (subseq (sort local #'<) 0 count) found t)
-          (return))))
+        (let ((picked (if (zerop count) nil (resource-pick-cpus manager local count))))
+          (when (and (or (zerop count) picked)
+                     (or (not strict) (and (resource-node-memory-fits-p manager candidate requests)
+                                            (resource-device-node-fits-p manager pod candidate)
+                                            (resource-node-shared-cpus-fit-p manager pod candidate picked pod-pool-p))))
+            (setf node candidate pool picked found t)
+            (return)))))
     (unless found (reject-node-resource-admission (if strict "TopologyAffinityError" "OutOfcpu")
                                             "No common CPU, memory, hugepage and device placement is available for ~A/~A"
                                             (pod-namespace pod) (pod-name pod)))
@@ -204,7 +271,7 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
         (dolist (container stage)
           (let* ((name (gethash "name" container)) (n (resource-exclusive-count manager spec container)))
             (unless (gethash name containers)
-              (let ((selected (subseq (sort remaining #'<) 0 n)))
+              (let ((selected (or (resource-pick-cpus manager remaining n) (subseq (sort remaining #'<) 0 n))))
                 (setf remaining (set-difference remaining selected)
                       (gethash name containers) (core-object "cpus" (coerce selected 'vector) "memory" (core-object)))))))
         ))

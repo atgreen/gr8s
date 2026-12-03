@@ -158,6 +158,11 @@ meaning to.
 
 ### Fixed
 
+- The static CPU manager takes exclusive CPUs a whole physical core at a time, as
+  upstream's does, and takes `--cpu-manager-policy-options full-pcpus-only`, which
+  refuses a request that would split a core (`SMTAlignmentError`) (KEP-2625). It
+  took the lowest-numbered CPUs, so a dedicated container could share a core's
+  hyperthreads with another tenant.
 - A CSIDriver's `tokenRequests` are honoured (KEP-1855): each publish gets the Pod's
   service account tokens for those audiences as `csi.storage.k8s.io/serviceAccount.tokens`,
   in the secrets under `serviceAccountTokenInSecrets` (KEP-5538). Drivers that rely on
