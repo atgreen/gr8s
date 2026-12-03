@@ -174,6 +174,11 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- Nodes carry `spec.providerID`, which cluster-autoscaler and Cluster API match
+  machines by. `gr8s agent --provider-id ID` (and `serve`'s) reports it, a Node
+  created or updated through the API may set it, and once set it can't be changed
+  or cleared, with upstream's messages. An agent that reports a different ID later
+  is ignored.
 - A Node an agent registered can be deleted through the API, as upstream allows;
   gr8s answered 409 before. Its certificates are revoked first, its agent's session
   is closed, its Pod CIDR is freed, and Pod garbage collection removes the Pods

@@ -250,6 +250,7 @@ as one zone. A one-node cluster whose agent is gone therefore keeps its Pods."
                  :labels (and (hash-table-p (gethash "labels" metadata)) (copy-core-object (gethash "labels" metadata)))
                  :annotations (and (hash-table-p (gethash "annotations" metadata)) (copy-core-object (gethash "annotations" metadata)))
                  :unschedulable (eq t (gethash "unschedulable" spec))
+                 :provider-id (node-write-provider-id spec)
                  :api-status (and (hash-table-p status) (copy-core-object status)))))
       (setf (node-record-taints node) taints)
       (if (core-resource-dry-run-p)

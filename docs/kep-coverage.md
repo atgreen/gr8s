@@ -623,7 +623,7 @@ count here.
 
 | KEP | Title | Why |
 |---|---|---|
-| [2395](https://kep.k8s.io/2395) | Removing in-tree cloud providers | gr8s has no in-tree provider. It has no external one either: no `--cloud-provider=external`, no `node.cloudprovider.kubernetes.io/uninitialized` taint, no `providerID` ([gaps](k3s-gap-inventory.md)). |
+| [2395](https://kep.k8s.io/2395) | Removing in-tree cloud providers | gr8s has no in-tree provider. It has no external one either: no `--cloud-provider=external` and no `node.cloudprovider.kubernetes.io/uninitialized` taint ([gaps](k3s-gap-inventory.md); work item C7 in [cloud node provisioning](design-cloud-node-provisioning.md)). A Node's `spec.providerID` is supported: set by the agent's `--provider-id` or an API write, immutable once set as upstream validates it. |
 | [4569](https://kep.k8s.io/4569) | cgroup v1 maintenance mode | Replaced on purpose: gr8s needs cgroup v2 (`gr8s doctor` checks it). |
 
 ### Smaller differences noticed

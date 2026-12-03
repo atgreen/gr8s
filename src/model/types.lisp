@@ -111,6 +111,9 @@
   ;; it runs and its executable's architecture, or NIL from an agent too old to say.
   agent-version
   agent-architecture
+  ;; The cloud provider's ID for the machine (spec.providerID), or NIL. Set once,
+  ;; by the node's agent or an API write, and never changed afterwards.
+  provider-id
   (ready-p nil)
   ;; Why the node's container runtime is down while its agent still holds the
   ;; lease, or NIL. Not persisted: the next heartbeat reports it again.

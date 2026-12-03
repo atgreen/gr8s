@@ -203,6 +203,9 @@ message NodeHello {
   // The Kubernetes architecture of the agent's executable (amd64, arm64). An older
   // agent leaves it empty, and agent_version reads just "gr8s".
   string agent_architecture = 14;
+  // The cloud provider's ID for the machine (the Node's spec.providerID), from
+  // the agent's --provider-id; empty when it has none or is too old to say.
+  string provider_id = 15;
 }
 
 message Heartbeat {

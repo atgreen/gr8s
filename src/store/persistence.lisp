@@ -84,6 +84,8 @@
     (when (node-record-agent-version node)
       (setf (gethash "agentVersion" object) (node-record-agent-version node)
             (gethash "agentArchitecture" object) (node-record-agent-architecture node)))
+    (when (node-record-provider-id node)
+      (setf (gethash "providerID" object) (node-record-provider-id node)))
     (when (plusp (length (node-record-wireguard-public-key node)))
       (setf (gethash "wireguardPublicKey" object)
             (ag-grpc:base64-encode (node-record-wireguard-public-key node))))
@@ -176,6 +178,8 @@
                       :agent-version (let ((version (gethash "agentVersion" object))) (and (stringp version) version))
                       :agent-architecture (let ((architecture (gethash "agentArchitecture" object)))
                                             (and (stringp architecture) architecture))
+                      :provider-id (let ((id (gethash "providerID" object)))
+                                     (and (stringp id) (plusp (length id)) id))
                       :last-heartbeat (when (integerp heartbeat) heartbeat)
                       :lease-deadline (when (integerp deadline) deadline)
                       :ready-since (when (and persisted-ready-p

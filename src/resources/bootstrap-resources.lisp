@@ -736,6 +736,8 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
               (let ((taints (node-effective-taints node)))
                 (when (plusp (length taints))
                   (setf (gethash "taints" spec) (copy-core-object taints))))
+              (when (node-record-provider-id node)
+                (setf (gethash "providerID" spec) (node-record-provider-id node)))
               spec)
      "status" (or
                (and (node-record-api-only node)
@@ -783,6 +785,24 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                (merge-json-object current (require-object patch "patch")))
               (t (core-resource-error 415 "UnsupportedMediaType" "Unsupported Node patch format"))))))
 
+(defun node-write-provider-id (spec)
+  "The spec.providerID a Node write asks for, or NIL for none."
+  (let ((value (gethash "providerID" spec)))
+    (cond ((member value '(nil null "") :test #'equal) nil)
+          ((stringp value) value)
+          (t (core-resource-error 400 "BadRequest" "spec.providerID must be a string")))))
+
+(defun validate-node-provider-id-update (spec node)
+  "Refuse a write that changes or clears NODE's providerID once set, as upstream's
+   ValidateNodeUpdate does; setting one where there was none is allowed."
+  (let ((old (node-record-provider-id node))
+        (new (node-write-provider-id spec)))
+    (when old
+      (cond ((null new)
+             (core-resource-error 422 "Invalid" "spec.providerID: Invalid value: null: field cannot be cleared once set"))
+            ((not (equal old new))
+             (core-resource-error 422 "Invalid" "spec.providerID: Invalid value: null: field cannot be modified once set"))))))
+
 (defun validate-node-write (input node)
   "Refuse Node changes gr8s could not enforce, and return the requested labels and annotations."
   (let* ((metadata (require-object (gethash "metadata" input) "metadata"))
@@ -799,6 +819,7 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
     (validate-node-taints spec)
     (when (and (gethash "podCIDR" spec) (not (equal (gethash "podCIDR" spec) (node-record-pod-cidr node))))
       (core-resource-error 422 "Invalid" "spec.podCIDR is immutable"))
+    (validate-node-provider-id-update spec node)
     (when (member labels '(nil null)) (setf labels (core-object)))
     (when (member annotations '(nil null)) (setf annotations (core-object)))
     (validate-core-metadata (core-object "name" "node" "labels" labels "annotations" annotations) nil nil)
@@ -881,12 +902,16 @@ registered. Returns the node record."
                     (node-record-annotations updated) (copy-core-object annotations)
                     (node-record-taints updated) (node-write-taints input current)
                     (node-record-unschedulable updated)
-                    (eq t (gethash "unschedulable" (gethash "spec" input (core-object)))))
+                    (eq t (gethash "unschedulable" (gethash "spec" input (core-object))))
+                    (node-record-provider-id updated)
+                    (or (node-record-provider-id current)
+                        (node-write-provider-id (gethash "spec" input (core-object)))))
               (cond
                 ((and (workload-equal-p labels (or (node-record-labels current) (core-object)))
                       (workload-equal-p annotations (or (node-record-annotations current) (core-object)))
                       (workload-equal-p (node-record-taints updated) (node-record-taints current))
-                      (eq (node-record-unschedulable updated) (node-record-unschedulable current)))
+                      (eq (node-record-unschedulable updated) (node-record-unschedulable current))
+                      (equal (node-record-provider-id updated) (node-record-provider-id current)))
                  current)
                 (dry-run updated)
                 (t
@@ -896,7 +921,8 @@ registered. Returns the node record."
                    (setf (node-record-labels current) (node-record-labels updated)
                          (node-record-annotations current) (node-record-annotations updated)
                          (node-record-taints current) (node-record-taints updated)
-                         (node-record-unschedulable current) (node-record-unschedulable updated))
+                         (node-record-unschedulable current) (node-record-unschedulable updated)
+                         (node-record-provider-id current) (node-record-provider-id updated))
                    (publish-node-change-unlocked store old current)
                    (note-node-desired-change store current)   ; desired API write (8ia.4)
                    current)))))))))))
