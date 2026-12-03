@@ -316,12 +316,15 @@ SHARE names a provisioned volume's export, whose own directory is created on fir
             (mount-nfs-filesystem server path target tokens))))
       (uiop:ensure-directory-pathname target))))
 
-(defun pod-memory-volume-bytes (pod source)
-  "Size a Memory emptyDir by its limit and the Pod's memory limit, whichever is smaller, as a kubelet does."
+(defun pod-memory-volume-bytes (pod source &key (allocatable (ignore-errors (node-allocatable-memory))))
+  "Size a Memory emptyDir as upstream's calculateEmptyDirMemorySize does (KEP-1967): the node's
+ALLOCATABLE memory, lowered to the Pod's memory limit and then to the volume's sizeLimit, each only
+when positive and smaller. NIL only when none is known."
   (let* ((limit (gethash "sizeLimit" source))
          (size (unless (member limit '(nil 0 "0") :test #'equal) (storage-quantity limit "emptyDir.sizeLimit")))
          (memory (and pod (gethash "memory" (nth-value 1 (pod-spec-resource-totals (gethash "spec" (pod-to-object pod))))))))
-    (if (and size memory) (min size memory) (or size memory))))
+    (let ((candidates (remove-if-not (lambda (value) (and (realp value) (plusp value))) (list allocatable memory size))))
+      (and candidates (reduce #'min candidates)))))
 
 (defun ensure-pod-memory-volume (directory source &optional pod)
   "Mount a tmpfs at DIRECTORY once, so restarted containers keep the volume's contents."
