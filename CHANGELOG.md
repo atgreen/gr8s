@@ -163,6 +163,9 @@ meaning to.
   that only it covers is in use. Any ServiceCIDR, the default included, could be
   deleted from under live Services. Networking objects (Ingress, IngressClass,
   ServiceCIDR, IPAddress, Endpoints) now accept `metadata.finalizers`, as upstream's do.
+- The PersistentVolume binder matches `volumeAttributesClassName` as upstream does
+  (KEP-3751): a claim without a class binds only a volume without one, and a claim with
+  one only a volume of that class. It ignored the class.
 - A suspended Job that never started may change its Pod template's `schedulingGates`,
   as upstream allows (KEP-2926); gr8s refused it as an immutable template change.
 - DRA `firstAvailable` subrequests are validated and defaulted as upstream does

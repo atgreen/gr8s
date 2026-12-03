@@ -86,6 +86,29 @@
     (gr8s.resources::reconcile-storage-bindings store)
     (is (equal "Bound" (storage-phase store "persistentvolumeclaims" "default" "waiting")))))
 
+;; KEP-3751: the binder matches volumeAttributesClassName as upstream's checkVolumeAttributesClassMatch.
+(test static-binding-honours-the-volume-attributes-class
+  (with-temporary-store (store path)
+    (flet ((with-vac (object vac)
+             (when vac (setf (gethash "volumeAttributesClassName" (gethash "spec" object)) vac))
+             object))
+      (gr8s.resources::create-core-resource store "persistentvolumes"
+                                            (with-vac (storage-test-volume "gold-volume" (merge-pathnames "gold/" path)) "gold") nil)
+      (gr8s.resources::create-core-resource store "persistentvolumeclaims" (storage-test-claim "plain") "default")
+      (gr8s.resources::create-core-resource store "persistentvolumeclaims" (with-vac (storage-test-claim "silver") "silver") "default")
+      (gr8s.resources::reconcile-storage-bindings store)
+      ;; Neither a claim without a class nor one of another class takes the gold volume.
+      (is (equal "Pending" (storage-phase store "persistentvolumeclaims" "default" "plain")))
+      (is (equal "Pending" (storage-phase store "persistentvolumeclaims" "default" "silver")))
+      (gr8s.resources::create-core-resource store "persistentvolumeclaims" (with-vac (storage-test-claim "gold") "gold") "default")
+      (gr8s.resources::reconcile-storage-bindings store)
+      (is (equal "Bound" (storage-phase store "persistentvolumeclaims" "default" "gold")))
+      ;; A volume without a class goes to the claim without one.
+      (gr8s.resources::create-core-resource store "persistentvolumes" (storage-test-volume "plain-volume" (merge-pathnames "plain/" path)) nil)
+      (gr8s.resources::reconcile-storage-bindings store)
+      (is (equal "Bound" (storage-phase store "persistentvolumeclaims" "default" "plain")))
+      (is (equal "Pending" (storage-phase store "persistentvolumeclaims" "default" "silver"))))))
+
 (test storage-protection-preserves-in-use-claims-and-retained-data
   (with-temporary-store (store path)
     (let ((backing (merge-pathnames "provided/" path)))
