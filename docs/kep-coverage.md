@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, and v1.25 on 2026-12-03 against v1.25.16.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, and v1.24 on 2026-12-03 against v1.24.17.
 
 ## Summary
 
@@ -36,6 +36,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.27](#v127) | 16 | 10 | 4 | 4 | 2 | 6 |
 | [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
 | [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
+| [v1.24](#v124) | 20 | 15 | 9 | 4 | 2 | 5 |
 
 Older releases are not reviewed yet.
 
@@ -774,3 +775,50 @@ went GA in v1.25.
 | [1867](https://kep.k8s.io/1867) | Remove accelerator usage metrics | gr8s never had them. |
 | [2853](https://kep.k8s.io/2853) | Default branch rename | Upstream's process. |
 | [2891](https://kep.k8s.io/2891) | Simplified scheduler config | As 785. |
+
+## v1.24
+
+Not counted here: 1972 (exec probe timeouts) lists v1.24 as stable, but its gate
+went GA earlier; gr8s passes `timeoutSeconds` to CRI `ExecSync`
+(`container-probe-transport.lisp` `execute-container-probe`). 2255 (Pod deletion
+cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [902](https://kep.k8s.io/902) | Non-preempting PriorityClasses | `preemptionPolicy` defaulted, validated, immutable (`policy-resources.lisp`) and copied to Pods; the scheduler honours it (`pod-preemption-allowed-p`). **Test:** `policy-api-test.lisp` `preemption-respects-policy-and-equal-priority`. |
+| [1164](https://kep.k8s.io/1164) | Remove `selfLink` | Never set. **Test:** `batch-resources-test.lisp` `typed-template-metadata-with-empty-server-fields-is-accepted`. |
+| [1258](https://kep.k8s.io/1258) | Default topology spread | `src/resources/pod-topology-spread.lisp` `+system-default-spread-constraints+`, `pod-default-spread-selector-unlocked`. **Test:** `upstream-parity-test.lisp` `a-pod-without-spread-constraints-gets-upstreams-defaults-only-when-something-selects-it`. |
+| [1864](https://kep.k8s.io/1864) | `allocateLoadBalancerNodePorts` | `src/controllers/services.lisp` `service-node-ports-needed-p`, `assign-service-node-ports`; quota follows it. **Tests:** `networking-test.lisp` `load-balancer-services-allocate-node-ports-unless-told-not-to`. |
+| [1959](https://kep.k8s.io/1959) | `loadBalancerClass` | Validated and immutable (`services.lisp`); gr8s's load balancer handles only Services with no class (`gr8s-load-balancer-service-p`). **Test:** `service-lb-test.lisp` `service-lb-status-advertises-ready-node-addresses`. |
+| [2214](https://kep.k8s.io/2214) | Indexed Jobs | `src/controllers/job-controller.lisp` `apply-job-pod-index`, `add-job-index-environment`; `completedIndexes` in upstream's form. **Tests:** `job-indexed-test.lisp` `indexed-completion-tracks-each-index-once`, `job-index-sets-round-trip-in-kubernetes-form`. |
+| [2232](https://kep.k8s.io/2232) | Suspended Jobs | The Job controller deletes active Pods, clears `startTime` and sets `Suspended`; resuming restarts the deadline. **Test:** `job-controller-test.lisp` `suspension-removes-pods-and-resuming-recreates-them`. |
+| [2249](https://kep.k8s.io/2249) | Pod affinity `namespaceSelector` | `src/resources/pod-affinity.lisp` `affinity-term-namespace-matches-p`; the `CrossNamespacePodAffinity` quota scope. **Tests:** `policy-api-test.lisp` `pod-affinity-terms-select-by-namespace`, `quota-cross-namespace-affinity-scope-counts-only-reaching-pods`. |
+| [2784](https://kep.k8s.io/2784) | CSR `expirationSeconds` | Validated (at least 600, `csr-resources.lisp`); the signer issues the shorter of it and its maximum (`csr-signer.lisp` `sign-approved-csr-certificate`). No test of the minimum or of the issued certificate's expiry. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [284](https://kep.k8s.io/284) | Volume expansion | Growth only where the class allows it (`storage-api.lisp` `storage-claim-expandable-p`); gr8s's provisioners record the new size (capacity is advisory). **Test:** `storage-provisioner-test.lisp` `claims-grow-only-where-their-class-allows`. | No resize conditions (`Resizing`, `FileSystemResizePending`); CSI depends on the external resizer; no `NodeExpandVolume`. An unbound claim's request can change freely. |
+| [688](https://kep.k8s.io/688) | Pod overhead | Copied from the RuntimeClass at admission and checked (`pod-admission-policy.lisp`); counted by the scheduler, quota and resource manager (`pod-spec-resource-totals`). **Tests:** `policy-api-test.lisp` `runtime-class-admission-resolves-handler-overhead-and-scheduling`. | Not enforced at run time: the sandbox gets no Pod-level cgroup limits (`cri.lisp` `linux-pod-sandbox-config`). |
+| [1904](https://kep.k8s.io/1904) | Watch resumption after a restart | Stored resources keep their history across restarts, so old resourceVersions resume (`core-resources.lisp`, `podtemplate-history.lisp`); bookmarks carry the store's revision every 20 seconds. **Tests:** `durable-resource-watches-test.lisp` `durable-list-pages-survive-mixed-resource-mutations-and-restart`; `pod-watch-test.lisp` `watch-list-ends-initial-events-with-a-bookmark-on-every-storage-path`. | Pod and Node watches from before a restart always get 410 (their journal is in memory; `pod-watch-test.lisp` `restart-expires-old-watches-and-never-reuses-a-revision`), so every client relists them. |
+| [3136](https://kep.k8s.io/3136) | Beta APIs off by default | gr8s serves no beta API of upstream's by default but one. | `certificates.k8s.io/v1beta1` (PodCertificateRequest) is served and in discovery by default (`csr-http.lisp`), where upstream has it off; no `--runtime-config`. Not listed as a difference. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [1472](https://kep.k8s.io/1472) | Storage capacity tracking | CSIStorageCapacity is stored, but nothing reads it or CSIDriver `storageCapacity`: Pods with late-bound CSI claims can land on nodes without room. |
+| [1923](https://kep.k8s.io/1923) | Prefer the nominated node | `%schedule-pod` ranks every node and never tries the nominated one first, so after preempting, a Pod can go elsewhere and its victims were evicted for nothing. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [1489](https://kep.k8s.io/1489) | Cinder CSI migration | No in-tree volume plugins. |
+| [1490](https://kep.k8s.io/1490) | Azure Disk CSI migration | No in-tree volume plugins. |
+| [2436](https://kep.k8s.io/2436) | Controller manager leader migration | No cloud controller manager. |
+| [2458](https://kep.k8s.io/2458) | Scheduler fit strategy | Scheduler configuration gr8s doesn't have. |
+| [2464](https://kep.k8s.io/2464) | kubetest2 | Upstream's CI. |
