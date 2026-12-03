@@ -183,6 +183,9 @@ case-insensitive scheme matching."
                  (is (equal '(200 "ok") (multiple-value-list
                                          (values (kubelet-test-get pki port "/healthz" :client (list client client-key))
                                                  (nth-value 1 (kubelet-test-get pki port "/healthz" :client (list client client-key)))))))
+                 ;; KEP-2862: the kubelet's other health checks answer as /healthz does.
+                 (dolist (path '("/healthz/log" "/healthz/syncloop"))
+                   (is (= 200 (kubelet-test-get pki port path :client (list client client-key)))))
                  (is (= 404 (kubelet-test-get pki port "/nothing" :client (list client client-key))))
                  (multiple-value-bind (code text) (kubelet-test-get pki port "/metrics" :client (list client client-key))
                    (is (= 200 code))

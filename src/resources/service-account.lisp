@@ -381,6 +381,18 @@ It passes admission as upstream's service account controller's create does."
                                        "name" "system:service-account-issuer-discovery")
                 "subjects" (vector (core-object "apiGroup" "rbac.authorization.k8s.io" "kind" "Group"
                                                 "name" "system:serviceaccounts"))))
+  ;; As upstream's bootstrap policy (KEP-2862): full access to every kubelet API subresource,
+  ;; the fine-grained ones included, for the API server and administrators to bind.
+  (ensure-default-rbac-object
+   store "clusterroles"
+   (core-object "metadata" (default-rbac-metadata "system:kubelet-api-admin")
+                "rules" (vector (core-object "apiGroups" #("") "resources" #("nodes") "verbs" #("get" "list" "watch"))
+                                (core-object "apiGroups" #("") "resources" #("nodes") "verbs" #("proxy"))
+                                (core-object "apiGroups" #("")
+                                             "resources" #("nodes/proxy" "nodes/metrics" "nodes/stats" "nodes/log"
+                                                           "nodes/spec" "nodes/checkpoint" "nodes/configz"
+                                                           "nodes/healthz" "nodes/pods")
+                                             "verbs" #("*")))))
   (ensure-default-rbac-object
    store "clusterroles"
    (core-object "metadata" (default-rbac-metadata "system:auth-delegator")
