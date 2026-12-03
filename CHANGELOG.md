@@ -166,6 +166,12 @@ meaning to.
   upstream does (KEP-4601): `rawSelector` and `requirements` are exclusive, and each
   requirement needs a key, a known operator, and values exactly when the operator
   takes them. They were echoed back unchecked.
+- A client's Pod update may change only what upstream allows (KEP-3838): container
+  images, a lowered `activeDeadlineSeconds`, added tolerations, a negative grace
+  period raised to 1, removed scheduling gates, and, while the Pod is gated, its
+  scheduling directives. Anything else in the spec (commands, volumes,
+  `securityContext`, placement pinned by a webhook) could be changed after creation.
+  gr8s's own controllers and agents aren't held to it.
 - Nodes take `--seccomp-default true`, the kubelet's `seccompDefault`: a container
   that names no seccomp profile gets the runtime's default rather than `Unconfined`
   (privileged containers excepted). It is off by default, as upstream's is; before,

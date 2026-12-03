@@ -202,10 +202,15 @@
                (let ((list (response-object body)))
                  (is (string= "PodList" (gethash "kind" list)))
                  (is (= 1 (length (gethash "items" list))))))
+             ;; A replace sends the whole Pod back, as kubectl does: upstream refuses an update
+             ;; that drops what admission added to the spec (KEP-3838).
              (multiple-value-bind (body status)
                  (request "/api/v1/namespaces/default/pods/hello"
                           :method :put
-                          :content "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"hello\",\"resourceVersion\":\"1\"},\"spec\":{\"containers\":[{\"name\":\"web\",\"image\":\"docker.io/library/busybox:latest\"}]}}"
+                          :content (let ((pod (response-object (request "/api/v1/namespaces/default/pods/hello"))))
+                                     (setf (gethash "image" (aref (gethash "containers" (gethash "spec" pod)) 0))
+                                           "docker.io/library/busybox:1.36")
+                                     (com.inuoe.jzon:stringify pod))
                           :content-type "application/json")
                (is (= 200 status))
                (is (< 1
@@ -1347,3 +1352,26 @@
         (gr8s.apiserver::stop-node-grpc-server node-server)
         (ignore-errors (usocket:socket-close listener))
         (when upstream-thread (ignore-errors (bt:join-thread upstream-thread)))))))
+
+(test pod-updates-change-only-what-upstream-allows
+  ;; KEP-3838 and ValidatePodUpdate: images, a lowered deadline, added tolerations and, while
+  ;; gated, scheduling directives may change; anything else in the spec may not.
+  (with-temporary-store (store path)
+    (values path)
+    (let* ((created (create-pod store (parse-pod *valid-pod-json*))))
+      (flet ((attempt (change)
+               (let* ((current (get-pod store (pod-namespace created) (pod-name created)))
+                      (object (gr8s.resources::copy-core-object (pod-to-object current))))
+                 (funcall change (gethash "spec" object))
+                 (handler-case (progn (let ((gr8s.resources::*pod-client-update* t))
+                                        (update-pod store (parse-pod object) (pod-resource-version current)))
+                                      :ok)
+                   (kubernetes-error (condition) (gr8s.model:kubernetes-error-status-code condition))))))
+        (is (eq :ok (attempt (lambda (spec) (setf (gethash "image" (aref (gethash "containers" spec) 0)) "busybox:2")))))
+        (is (eq :ok (attempt (lambda (spec)
+                               (setf (gethash "tolerations" spec)
+                                     (concatenate 'vector (gethash "tolerations" spec #())
+                                                  (vector (gr8s.resources::core-object "key" "extra" "operator" "Exists"))))))))
+        (is (eql 422 (attempt (lambda (spec) (setf (gethash "command" (aref (gethash "containers" spec) 0)) #("sh"))))))
+        (is (eql 422 (attempt (lambda (spec) (setf (gethash "hostname" spec) "other")))))
+        (is (eql 422 (attempt (lambda (spec) (setf (gethash "tolerations" spec) #())))))))))

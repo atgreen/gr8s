@@ -703,8 +703,8 @@ With RECONCILER, an existing Pod shows the status and revision a read of it woul
           (return-from apply-pod-response
             (json-response (pod-dry-run-object store replacement existing reconciler) (if existing 200 201))))
         (let ((pod (if existing
-                       (update-pod store replacement
-                                   (pod-resource-version existing))
+                       (let ((gr8s.resources::*pod-client-update* t))
+                         (update-pod store replacement (pod-resource-version existing)))
                        (create-pod store (admit-in-cluster-pod store replacement)))))
           (json-response
            (pod-response-object pod (reconcile-written-pod reconciler pod))
@@ -730,9 +730,10 @@ With RECONCILER, an existing Pod shows the status and revision a read of it woul
           (return-from replace-pod-response
             (json-response (pod-dry-run-object store replacement (get-pod store namespace name) reconciler))))
         ;; An omitted revision is an unconditional update.
-        (let ((pod (update-pod store replacement
-                               (or (pod-resource-version replacement)
-                                   (pod-resource-version (get-pod store namespace name))))))
+        (let ((pod (let ((gr8s.resources::*pod-client-update* t))
+                     (update-pod store replacement
+                                 (or (pod-resource-version replacement)
+                                     (pod-resource-version (get-pod store namespace name)))))))
           (json-response
            (pod-response-object pod (reconcile-written-pod reconciler pod))))))))
 

@@ -260,3 +260,45 @@
                                        (or (gethash "resources" before) (core-object))
                                        (or (gethash "resources" after) (core-object)))))
                         (invalid-pod "spec.~A[~A].resources is immutable" field (gethash "name" before)))))))
+
+(defvar *pod-client-update* nil
+  "True while a client's PUT or PATCH of a Pod is stored: upstream's rule on what a Pod update
+may change is an API rule, so gr8s's own controllers and agents are not held to it.")
+
+(defun validate-pod-spec-update (existing replacement)
+  "Refuse a Pod update that changes its spec beyond what upstream's ValidatePodUpdate allows:
+container images, a lowered activeDeadlineSeconds, added tolerations, a negative grace period
+raised to 1, removed scheduling gates, and, while gated, added nodeSelector entries and node
+affinity (KEP-3838). Resources (resize), ephemeral containers and nodeName have their own rules.
+Runs after defaulting, so a client leaving a default out changes nothing."
+  (unless *pod-client-update* (return-from validate-pod-spec-update nil))
+  (let* ((old (gethash "spec" (pod-to-object existing)))
+         (new (copy-core-object (gethash "spec" (pod-to-object replacement))))
+         (gated (plusp (length (gethash "schedulingGates" old #())))))
+    (labels ((restore (field)
+               (multiple-value-bind (value present) (gethash field old)
+                 (if present (setf (gethash field new) (copy-core-object value)) (remhash field new))))
+             (restore-container-fields (kind fields)
+               (let ((before (gethash kind old #())) (after (gethash kind new #())))
+                 (when (and (vectorp before) (vectorp after) (= (length before) (length after)))
+                   (loop for b across before for a across after
+                         when (and (hash-table-p b) (hash-table-p a))
+                           do (dolist (field fields)
+                                (multiple-value-bind (value present) (gethash field b)
+                                  (if present (setf (gethash field a) (copy-core-object value)) (remhash field a)))))))))
+      (restore-container-fields "containers" '("image" "resources"))
+      (restore-container-fields "initContainers" '("image" "resources"))
+      (dolist (field '("activeDeadlineSeconds" "schedulingGates" "ephemeralContainers" "nodeName"))
+        (restore field))
+      ;; Tolerations may only be added to.
+      (let ((before (coerce (gethash "tolerations" old #()) 'list))
+            (after (coerce (gethash "tolerations" new #()) 'list)))
+        (when (every (lambda (toleration) (member toleration after :test #'core-json-equal-p)) before)
+          (restore "tolerations")))
+      (let ((before (gethash "terminationGracePeriodSeconds" old)))
+        (when (and (integerp before) (minusp before) (eql 1 (gethash "terminationGracePeriodSeconds" new)))
+          (restore "terminationGracePeriodSeconds")))
+      (when gated
+        (dolist (field '("nodeSelector" "affinity" "tolerations")) (restore field)))
+      (unless (core-json-equal-p old new)
+        (invalid-pod "spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)")))))
