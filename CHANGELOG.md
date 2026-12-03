@@ -159,12 +159,15 @@ meaning to.
 ### Fixed
 
 - A control plane growing from two voters to three no longer stalls if its leader
-  stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
+  stops just after promoting the third (cl-raft 20261202-e20b817, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the
   change was committed only from the leader's next heartbeat; if the leader stopped
   first, the surviving voter needed its vote and the promoted member still thought
   it was a learner, so no leader was elected until the old one came back. Quorums
-  now count the newest membership in each member's log.
+  now count the newest membership in each member's log. A member the leader has
+  just admitted counts as heard for the CheckQuorum period under way, so a lone
+  voter admitting a witness doesn't step down before the witness can first answer
+  (atgreen/cl-raft#8).
 
 ## [v1.37.2-gr8s.24] — 2026-12-02
 
