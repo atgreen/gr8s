@@ -77,7 +77,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W4 | [757](https://kep.k8s.io/757) | Pod PID limit (`pids.max` through CRI, a `--pod-pids-limit` option) and eviction on PID pressure | `src/kubelet/container-resources.lisp`, `reconciler.lisp` | M | limit done (per container); PID pressure eviction open |
 | W5 | [3838](https://kep.k8s.io/3838) | Pod spec immutable after creation except what upstream allows (gated scheduling directives, images, `activeDeadlineSeconds`, tolerations additions) | `src/resources/pod-admission-policy.lisp` | M | open |
 | W6 | [1847](https://kep.k8s.io/1847) | StatefulSet claim owner references reconciled on every sync, whatever `whenScaled` is | `src/controllers/statefulset-controller.lisp` | S | done |
-| W7 | [2644](https://kep.k8s.io/2644) | Provisioned volumes get `kubernetes.io/pv-controller`; a PV is reclaimed before it is removed | `src/resources/storage-controller.lisp` | M | open |
+| W7 | [2644](https://kep.k8s.io/2644) | Provisioned volumes get `kubernetes.io/pv-controller`; a PV is reclaimed before it is removed | `src/resources/storage-controller.lisp` | M | done |
 | W8 | [3063](https://kep.k8s.io/3063) | DRA: release `reservedFor` and deallocate when consumers finish; `delete-protection` finalizer | `src/controllers/scheduler.lisp`, `resource-claim-controller.lisp` | M | open |
 | W9 | [3257](https://kep.k8s.io/3257) | ClusterTrustBundle: `attest` on `signers/<name>` for signer-linked bundles | `src/resources/bootstrap-resources.lisp` | S | open |
 | W10 | [4368](https://kep.k8s.io/4368) | Job status validation on `jobs/status` writes | `src/apiserver/workload-http.lisp`, `batch-resources.lisp` | M | open |
@@ -519,7 +519,7 @@ Not counted here:
 |---|---|---|
 | [2433](https://kep.k8s.io/2433) | Topology aware hints (`service.kubernetes.io/topology-mode: Auto`) | The annotation is ignored: no zone hints allocated by CPU, no safeguards, no events. The data plane would honour hints. |
 | [2625](https://kep.k8s.io/2625) | CPU manager `full-pcpus-only` | The static CPU manager hands out the lowest free logical CPUs with no regard to cores (`resource-manager.lisp` `plan-node-pod-resources`), and takes no policy options. Exclusive CPUs can share a physical core with another tenant's (security: SMT side channels). [Resource management](resource-management.md) says so, but it's not listed as a difference. |
-| [2644](https://kep.k8s.io/2644) | Honor the PV reclaim policy | Provisioned volumes get no `kubernetes.io/pv-controller` finalizer. If a bound PV is deleted, then its claim, the protection pass removes the PV before it is reclaimed, and the backing directory and its data stay despite `reclaimPolicy: Delete` (security: tenant data kept). Deleting a Released PV does the same, and `work-queue-test.lisp` `an-administrators-deletion-during-reclaim-is-not-a-failure` accepts it. |
+| [2644](https://kep.k8s.io/2644) | Honor the PV reclaim policy | Done since this review: provisioned Delete volumes carry `kubernetes.io/pv-controller` (`storage-provisioned-volume`), released after reclaim (`optional-delete-persistent-volume`) or when the policy changes. **Tests:** `work-queue-test.lisp` `a-volume-deleted-before-its-reclaim-waits-for-its-storage`, `a-retained-volume-does-not-wait-on-the-pv-controller`. |
 
 ### Not applicable
 

@@ -173,7 +173,9 @@
       (gr8s.resources::reconcile-storage-bindings store)
       (let ((volume (gr8s.resources::get-core-resource store "persistentvolumes" nil name)))
         (is (equal "Released" (gethash "phase" (gethash "status" volume))))
-        (is-true (gr8s.resources::storage-volume-reclaimable-p volume)))
+        (is-true (gr8s.resources::storage-volume-reclaimable-p volume))
+        ;; Its storage must go before it does (KEP-2644).
+        (is (find gr8s.resources::+pv-controller-finalizer+ (gethash "finalizers" (gethash "metadata" volume) #()) :test #'equal)))
       ;; With no Ready node the deletion waits, and nothing is removed.
       (let ((reclaimer (gr8s.resources::make-volume-reclaimer store nil))
             (*error-output* (make-broadcast-stream)))
