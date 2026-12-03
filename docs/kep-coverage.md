@@ -623,7 +623,7 @@ count here.
 
 | KEP | Title | Why |
 |---|---|---|
-| [2395](https://kep.k8s.io/2395) | Removing in-tree cloud providers | gr8s has no in-tree provider. It has no external one either: no `--cloud-provider=external` and no `node.cloudprovider.kubernetes.io/uninitialized` taint ([gaps](k3s-gap-inventory.md); work item C7 in [cloud node provisioning](design-cloud-node-provisioning.md)). A Node's `spec.providerID` is supported: set by the agent's `--provider-id` or an API write, immutable once set as upstream validates it. |
+| [2395](https://kep.k8s.io/2395) | Removing in-tree cloud providers | gr8s has no in-tree provider. An external one is supported as upstream's kubelet does: `gr8s agent --cloud-provider external` (and `serve`'s) registers the Node with the `node.cloudprovider.kubernetes.io/uninitialized` NoSchedule taint, once (`record-node-cloud-provider`). A cloud controller manager can then write the Node's labels, `spec.providerID` (immutable once set, as upstream validates it, and also settable by `--provider-id`), and `status.addresses` through `nodes/status`, and remove the taint. No cloud controller manager has been run against gr8s yet ([cloud node provisioning](design-cloud-node-provisioning.md)). |
 | [4569](https://kep.k8s.io/4569) | cgroup v1 maintenance mode | Replaced on purpose: gr8s needs cgroup v2 (`gr8s doctor` checks it). |
 
 ### Smaller differences noticed

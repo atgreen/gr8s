@@ -206,6 +206,10 @@ message NodeHello {
   // The cloud provider's ID for the machine (the Node's spec.providerID), from
   // the agent's --provider-id; empty when it has none or is too old to say.
   string provider_id = 15;
+  // "external" when the agent runs with --cloud-provider external: the control
+  // plane taints the Node node.cloudprovider.kubernetes.io/uninitialized when it
+  // first registers, for a cloud controller manager to initialize and untaint.
+  string cloud_provider = 16;
 }
 
 message Heartbeat {
