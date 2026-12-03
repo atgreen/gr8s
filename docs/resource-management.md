@@ -25,8 +25,11 @@ static policy does, exclusive CPUs are taken a whole physical core at a time whe
 they can be, so a dedicated container's hyperthread siblings aren't handed to
 another. `--cpu-manager-policy-options full-pcpus-only` makes that a rule: a
 container must ask for a multiple of the threads per core, or it is refused with
-`SMTAlignmentError`, and only whole cores are allocated. IRQ and host-daemon
-pinning are not configured by these arguments.
+`SMTAlignmentError`, and only whole cores are allocated. The option
+`strict-cpu-reservation` (the two may be combined, comma-separated) also keeps
+Burstable and BestEffort containers off the `--reserved-cpus`, which otherwise
+stay in their shared pool. IRQ and host-daemon pinning are not configured by
+these arguments.
 
 `--pod-pids-limit N` caps the processes a container may run (cgroup `pids.max`),
 as the kubelet's `podPidsLimit` does; `-1`, the default, sets no limit. Upstream

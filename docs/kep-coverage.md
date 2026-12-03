@@ -151,7 +151,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W67 | [3673](https://kep.k8s.io/3673) | `maxParallelImagePulls` | `src/kubelet/container-images.lisp` | S | done |
 | W68 | [4210](https://kep.k8s.io/4210) | Image garbage collection, with `imageMaximumGCAge` | `src/kubelet/` | M | open |
 | W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | open |
-| W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | open |
+| W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | done |
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | open |
 | W73 | [2411](https://kep.k8s.io/2411) | Container log size and count settings | `src/runtime/log-files.lisp` | S | open |
@@ -376,6 +376,7 @@ Not counted here:
 | [5067](https://kep.k8s.io/5067) | Pod generation | **Code:** `src/store/persistence.lisp` `update-pod-unlocked` bumps `metadata.generation` on a spec change, ignoring client values; graceful deletion bumps it (`src/kubelet/pod-deletion.lisp`). The kubelet sets `status.observedGeneration` once it has acted on that version (`src/kubelet/reconciler.lisp`) and copies it into conditions (`pod-conditions.lisp`). **Tests:** `pod-deletion-test.lisp` `pod-generation-is-server-owned-and-observation-follows-real-reconciliation`; `api-defaults-test.lisp`. |
 | [5504](https://kep.k8s.io/5504) | Comparable resource versions | Every resourceVersion is a decimal integer from a counter that only rises, across restarts (`src/store/journal.lisp` `next-pod-revision-unlocked` reserves ceilings durably), HA renumbering and snapshot restore (`store-snapshot-materialize.lisp`). The KEP promises order within one resource type, which holds. No test checks the KEP's criteria directly. |
 | [3673](https://kep.k8s.io/3673) | Kubelet parallel image pull limit | **Code:** `src/kubelet/container-images.lisp` `start-image-pull` pulls in background threads, one at a time by default as upstream's `serializeImagePulls`; `--serialize-image-pulls false` and `--max-parallel-image-pulls N` set the limit (`image-pull-limit`). **Tests:** `pod-runtime-gaps-test.lisp` `image-pulls-run-in-the-background-and-report-failures`, `image-pulls-respect-the-parallel-limit`. |
+| [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `--cpu-manager-policy-options strict-cpu-reservation` keeps the reserved CPUs out of the shared pool too, so Burstable and BestEffort containers don't run on them (`src/kubelet/resource-manager.lisp` `resource-shared-cpus`; [resource management](resource-management.md)). **Test:** `resource-manager-test.lisp` `strict-cpu-reservation-keeps-shared-containers-off-reserved-cpus`. |
 
 ### Partial
 
@@ -390,7 +391,6 @@ Not counted here:
 | KEP | Title | Notes |
 |---|---|---|
 | [4210](https://kep.k8s.io/4210) | Maximum image GC age | gr8s has no image garbage collection at all: nothing calls CRI `RemoveImage`, and DiskPressure evicts Pods without freeing images. Not listed as a deliberate difference. |
-| [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | The static CPU manager (`src/kubelet/resource-manager.lisp`, [resource management](resource-management.md)) takes no policy options; reserved CPUs stay in the shared pool, upstream's behaviour without the option. |
 
 ### Not applicable
 
