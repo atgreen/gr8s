@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, and v1.27 on 2026-12-03 against v1.27.16.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, and v1.26 on 2026-12-03 against v1.26.15.
 
 ## Summary
 
@@ -34,6 +34,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.29](#v129) | 10 | 10 | 4 | 4 | 2 | 0 |
 | [v1.28](#v128) | 15 | 9 | 7 | 1 | 1 | 6 |
 | [v1.27](#v127) | 16 | 10 | 4 | 4 | 2 | 6 |
+| [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
 
 Older releases are not reviewed yet.
 
@@ -684,3 +685,55 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
   refused); upstream accepts any parseable size (not checked).
 - **3726:** the gateway proxy ignores a backend's `appProtocol` (no h2c to
   backends).
+
+## v1.26
+
+Not counted here: 2799's first gate went GA in v1.26, its last in v1.30. 3130 (KMS
+observability) was planned GA in v1.26 but was replaced. 1435's gate is named
+`MixedProtocolLBService`, not as in its `kep.yaml`. `ConsistentHTTPGetHandlers`
+went GA without a KEP; see the smaller differences.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [1435](https://kep.k8s.io/1435) | Mixed protocols in LoadBalancer Services | Nothing refuses TCP and UDP together; `src/controllers/service-lb-controller.lisp` keys listeners by protocol and port. **Tests:** `service-lb-test.lisp` `service-lb-status-advertises-ready-node-addresses` and the mixed TCP and UDP plan. `ingress[].ports` isn't published (optional). |
+| [1672](https://kep.k8s.io/1672) | Terminating endpoints in EndpointSlices | See 1669 under [v1.28](#v128). **Test:** `endpointslices-test.lisp` `endpointslices-partition-real-observations-and-recover-without-journal-churn`. |
+| [2086](https://kep.k8s.io/2086) | Service `internalTrafficPolicy` | Validated and defaulted (`services.lisp`); `categorize-service-endpoints` gives `Local` only this node's endpoints, and the eBPF program leaves traffic with none undelivered, as kube-proxy drops it. **Tests:** `service-lb-test.lisp` `endpoints-categorize-by-traffic-policy`. |
+| [2133](https://kep.k8s.io/2133) | Kubelet credential providers | `src/kubelet/image-pull-credentials.lisp` `load-image-credential-providers`, `credential-provider-response-entries`, with caching by image, registry or globally; service account token mode too (`node-session.lisp` `credential-token-response`). **Tests:** `image-pull-credentials-test.lisp` (6 tests). |
+| [2307](https://kep.k8s.io/2307) | Job tracking with finalizers | `src/controllers/job-controller.lisp`: the `batch.kubernetes.io/job-tracking` finalizer, `status.uncountedTerminatedPods` written before a finalizer is released. **Tests:** `job-controller-test.lisp` `job-terminal-accounting-does-not-release-tracking-before-durable-write`, `job-reopen-recovers-a-committed-uncounted-failure-before-finalizer-removal`. |
+| [3070](https://kep.k8s.io/3070) | Reserved Service IP range | `services.lisp` `service-range-static-band`; `allocate-service-ip-unlocked` takes the dynamic band first. **Test:** `upstream-parity-test.lisp` `service-addresses-and-node-ports-come-from-above-the-static-band`. |
+| [3570](https://kep.k8s.io/3570) | CPU manager | `src/kubelet/resource-manager.lisp`: `none` and `static`, exclusive CPUs for Guaranteed integer requests, reserved CPUs in the shared pool, init CPUs reused, `cpu_manager_state` and a checkpoint. **Tests:** `resource-manager-test.lisp` `dedicated-cpus-are-exclusive-persistent-and-released`, `ordinary-init-cpus-are-reused-while-sidecars-remain-exclusive`. CPUs are taken lowest first rather than packed by socket and core (see 2625 under [v1.33](#v133)). |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [3573](https://kep.k8s.io/3573) | Device plugins | `src/kubelet/device-plugins.lisp`: registration, ListAndWatch health, `Allocate` once per container, checkpointed, `PreStartContainer`, validated container config; capacity on the Node. **Tests:** `device-plugins-test.lisp` `registered-plugins-stream-health-and-return-real-allocation-rpcs`, `device-allocations-are-exclusive-durable-and-reused-on-retry`. | `GetPreferredAllocation` is never called; the first healthy devices are taken. Node capacity counts only healthy devices; upstream counts all in capacity and healthy ones in allocatable. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [2317](https://kep.k8s.io/2317) | fsGroup handed to CSI drivers | `fsGroupPolicy` is stored but unused, `volume_mount_group` is never sent, and CSI volumes get no fsGroup ownership change either ([gaps](k3s-gap-inventory.md)). Non-root Pods may not be able to write. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [1491](https://kep.k8s.io/1491) | vSphere CSI migration | No in-tree volume plugins. |
+| [1885](https://kep.k8s.io/1885) | Azure File CSI migration | No in-tree volume plugins. |
+| [1981](https://kep.k8s.io/1981) | Windows privileged containers | No Windows nodes. |
+| [2572](https://kep.k8s.io/2572) | Release cadence | Upstream's process. |
+| [2845](https://kep.k8s.io/2845) | klog flags | Upstream's components' flags. |
+
+### Smaller differences noticed
+
+- **Lifecycle `httpGet`:** built like probes, as `ConsistentHTTPGetHandlers`
+  requires, but sent with `User-Agent: kube-probe/...` instead of
+  `kube-lifecycle/...`, and without the HTTPS-to-HTTP fallback.
+- **Credential provider tokens:** a node can get a token for any audience for its
+  Pods; upstream limits it to audiences the Pod already uses or the node is
+  granted (`request-serviceaccounts-token-audience`).
+- **1435:** a port that collides gets no listener and no ingress, rather than a
+  per-port error.
