@@ -17,6 +17,9 @@ v1.35, and so on.
    knows gates that went GA before about v1.34. File a KEP under the release its
    feature gates went GA in, not by its `kep.yaml` milestones, which record plans.
    Only GA counts. A KEP with no gate counts by its `stable` milestone.
+   Upstream adds a second GA entry when it locks a gate to its default; the
+   script dates a gate by when it reached GA, so check odd results against the
+   gate's entries. A KEP whose gates went GA in different releases goes under the last.
 2. For each KEP, read its README and record:
    - scope (in scope, not applicable, or replaced on purpose);
    - status (implemented, partial or missing);
