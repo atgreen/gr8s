@@ -19,7 +19,8 @@
    (default-created-pod pod)
    (enforce-resource-quotas-unlocked
     store "pods" (pod-namespace pod) (pod-to-object pod))
-   (merge-topology-spread-match-label-keys pod))
+   (merge-topology-spread-match-label-keys pod)
+   (gr8s.resources::merge-pod-affinity-label-keys pod))
  :track-create
  (lambda (pod)
    (let ((tracked (copy-json-object (pod-to-object pod))))
