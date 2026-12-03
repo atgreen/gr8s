@@ -158,6 +158,11 @@ meaning to.
 
 ### Fixed
 
+- ServiceCIDRs carry upstream's `networking.k8s.io/service-cidr-finalizer` (KEP-1880):
+  deleting one waits, with `Ready=False` and reason `Terminating`, while a ClusterIP
+  that only it covers is in use. Any ServiceCIDR, the default included, could be
+  deleted from under live Services. Networking objects (Ingress, IngressClass,
+  ServiceCIDR, IPAddress, Endpoints) now accept `metadata.finalizers`, as upstream's do.
 - A suspended Job that never started may change its Pod template's `schedulingGates`,
   as upstream allows (KEP-2926); gr8s refused it as an immutable template change.
 - DRA `firstAvailable` subrequests are validated and defaulted as upstream does
