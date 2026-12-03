@@ -298,7 +298,10 @@ A container without a CPU request gets the minimum share, as a kubelet gives it.
      ;; 1024 shares is one CPU, and the kernel's minimum is 2.
      :cpu-shares (max 2 (floor (* (if cpu-request (container-milli-cpu cpu-request) 0) 1024) 1000))
      :memory-limit-in-bytes (if memory-limit (container-quantity-integer memory-limit) 0)
-     :unified (when *pod-pids-limit* (list (cons "pids.max" (princ-to-string *pod-pids-limit*))))
+     :unified (append
+               (when *pod-pids-limit* (list (cons "pids.max" (princ-to-string *pod-pids-limit*))))
+               ;; Upstream's default swapBehavior, NoSwap: on a node with swap, no container uses it.
+               (when (node-swap-enabled-p) (list (cons "memory.swap.max" "0"))))
      :hugepage-limits
      (let ((amounts (node-hugepage-capacity)))
        ;; Unrequested sizes must be zero, or an ordinary container can consume
@@ -320,6 +323,18 @@ A container without a CPU request gets the minimum share, as a kubelet gives it.
     ;; and every Burstable container got 999, as if it requested nothing.
     (let ((total (cdr (assoc "MemTotal" (read-key-value-file meminfo) :test #'equal))))
       (when (integerp total) (* 1024 total)))))
+
+(defun node-swap-bytes (&optional (meminfo "/proc/meminfo"))
+  "The node's swap space in bytes from MEMINFO, or NIL when unavailable."
+  (ignore-errors
+    (let ((total (cdr (assoc "SwapTotal" (read-key-value-file meminfo) :test #'equal))))
+      (when (integerp total) (* 1024 total)))))
+
+(defvar *node-swap-enabled-fn* (lambda () (let ((bytes (node-swap-bytes))) (and bytes (plusp bytes))))
+  "Report whether the node has swap; tests replace it.")
+
+(defun node-swap-enabled-p ()
+  (funcall *node-swap-enabled-fn*))
 
 (defun container-oom-score-adj (qos-class container memory-capacity)
   "The kubelet's per-QoS OOM score adjustment: Guaranteed is protected, BestEffort

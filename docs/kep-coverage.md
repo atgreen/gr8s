@@ -83,7 +83,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W10 | [4368](https://kep.k8s.io/4368) | Job status validation on `jobs/status` writes | `src/apiserver/workload-http.lisp`, `batch-resources.lisp` | M | open |
 | W11 | [3962](https://kep.k8s.io/3962) | MutatingAdmissionPolicy: ApplyConfiguration with apply's merge rules; `reinvocationPolicy: IfNeeded` | `src/apiserver/admission-policies.lisp` | L | open |
 | W12 | [4193](https://kep.k8s.io/4193) | Node claims of tokens checked against the live Node; TokenRequest `boundObjectRef` of kind Node | `src/resources/service-account-tokens.lisp`, `auth-reviews.lisp` | M | open |
-| W13 | [2400](https://kep.k8s.io/2400) | Swap: `memory.swap.max=0` for every container (upstream's `NoSwap`), swap in node status | `src/kubelet/container-resources.lisp` | S | open |
+| W13 | [2400](https://kep.k8s.io/2400) | Swap: `memory.swap.max=0` for every container (upstream's `NoSwap`), swap in node status | `src/kubelet/container-resources.lisp` | S | `NoSwap` done; node status and `LimitedSwap` open |
 | W14 | [277](https://kep.k8s.io/277) | Ephemeral containers: refuse `resources`, `subPath` and `subPathExpr` | `src/model/parsing.lisp` | S | done |
 | W15 | [361](https://kep.k8s.io/361) | Ephemeral storage: count container logs; evict on disk pressure | `src/kubelet/reconciler.lisp` | M | open |
 | W16 | [4369](https://kep.k8s.io/4369) | Environment variable names: upstream's rule for `env[].name` and `envFrom.prefix` | `src/model/parsing.lisp`, `pod-runtime-model.lisp` | S | done |
