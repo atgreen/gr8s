@@ -241,10 +241,11 @@ suspended laptop, SIGSTOP) with a handshake in flight exited when it resumed."
     (with-tls-handshake-deadline ((or timeout 10))
       (apply #'%make-node-tls-channel host port options))))
 
-(defun authenticate-node-peer (pki context node-name)
+(defun authenticate-node-peer (pki context node-name &key revoked-through)
   "Server-side check that a persistent node session presented a client
    certificate valid for NODE-NAME, verified against PKI. A no-op when PKI is NIL.
-   Signals a PKI failure when the peer offered no certificate."
+   Signals a PKI failure when the peer offered no certificate, or one issued at or
+   before REVOKED-THROUGH."
   (when pki
     (let* ((connection (ag-grpc::context-connection context))
            (stream (ag-http2:connection-stream connection))
@@ -254,5 +255,5 @@ suspended laptop, SIGSTOP) with a handshake in flight exited when it resumed."
         (pki-fail "unauthenticated-node" "Persistent node sessions require a client certificate"))
       (verify-node-certificate
        pki (pure-tls/acme::wrap-pem "CERTIFICATE" (pure-tls::x509-certificate-raw-der certificate))
-       node-name)
+       node-name :revoked-through revoked-through)
       certificate)))

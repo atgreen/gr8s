@@ -117,6 +117,11 @@ These would block CAPI, cluster-autoscaler and any native controller alike.
    `verify-node-certificate` (`src/security/pki.lisp`) checks only the chain
    and the common name. Without revocation, deleting a Node leaves its agent
    able to reconnect and register it again.
+   *As built (C1):* a node is revoked by name and time, not by serial, in a
+   private core resource (`nodecertificaterevocations/cluster`). Node agents
+   don't learn of revocations, so a revoked node can still fetch image blobs
+   from other nodes' BitTorrent peers (`src/security/image-peer-tls.lisp`)
+   until the tracker drops it; C4 removes it from the tracker's peers.
 6. **Join token expiry and revocation.** `create-join-token` writes a
    single-use, node-bound token record with no expiry, as a file in the issuing
    server's PKI directory. The bootstrap provider needs tokens that expire,
@@ -146,10 +151,10 @@ M and L; split an L before starting it.
 
 | Id | Goal | Files | Size | Depends on | Test | Status |
 |---|---|---|---|---|---|---|
-| C1 | Node certificate revocation: a durable, Raft-replicated record, per node name, of the earliest certificate `notBefore` still accepted. `verify-node-certificate` and session admission refuse older certificates; re-enrolling with a new token issues a newer one | `src/security/pki.lisp`, `src/apiserver/node-session.lisp`, store and Raft apply | M | — | Revoke, then the old certificate is refused for a session and for renewal; a newly enrolled certificate is accepted; with and without HA | open |
+| C1 | Node certificate revocation: a durable, Raft-replicated record, per node name, of the earliest certificate `notBefore` still accepted. `verify-node-certificate` and session admission refuse older certificates; re-enrolling with a new token issues a newer one | `src/security/pki.lisp`, `src/apiserver/node-session.lisp`, store and Raft apply | M | — | Revoke, then the old certificate is refused for a session and for renewal; a newly enrolled certificate is accepted; with and without HA | done |
 | C2 | Join token expiry and revocation: tokens carry an expiry (default 1 hour for `gr8s join-token`, flag to change), an expired token is refused at enrollment, a token can be revoked by id. Find out whether a token issued on one HA member is accepted by another; if not, replicate token records through Raft | `src/security/pki.lisp`, `src/server/main.lisp`, Raft apply | M | — | Expired and revoked tokens refused; existing token records with no expiry keep working; an HA follower accepts a leader-issued token | open |
 | C3 | Delete an agent-registered Node through the API: revoke (C1) first, close its session, then remove the record, release its Pod CIDR and node id through Raft, and journal the deletion | `src/resources/node-taints.lisp` (`delete-node-response`), `src/apiserver/node-watch.lisp`, `src/apiserver/node-session.lisp` | M | C1 | Delete succeeds with 200; the agent's next connection and enrollment with its old key are refused; the CIDR is reusable; HA | open |
-| C4 | A deleted Node leaves no dataplane trace: other nodes drop its VXLAN peer, FDB entries, routes and WireGuard peer from the next topology revision | `src/apiserver/node-session.lisp` topology, `src/network/` | S | C3 | Topology snapshot after deletion omits the node; agent-side reconciliation removes the entries | open |
+| C4 | A deleted Node leaves no dataplane trace: other nodes drop its VXLAN peer, FDB entries, routes and WireGuard peer from the next topology revision, and the image tracker drops it from its peers | `src/apiserver/node-session.lisp` topology, `src/network/` | S | C3 | Topology snapshot after deletion omits the node; agent-side reconciliation removes the entries | open |
 | C5 | `spec.providerID`: `gr8s agent --provider-id`, an optional `NodeHello` field (older agents send none), stored on the node record and served on the Node, immutable once set as upstream requires | `proto/gr8s/node/v1/node.proto`, `src/generated/`, `src/agent/`, `src/apiserver/node-session.lisp`, node API view | M | — | Field round-trips; an update that changes it is refused; an agent without it still registers | open |
 | C6 | Provider ID from instance metadata: `--provider-id=auto` reads AWS IMDSv2, GCE and Azure metadata and builds each provider's ID format | `src/agent/` | S | C5 | Unit tests against recorded metadata responses | open |
 | C7 | `--cloud-provider=external`: register with the `node.cloudprovider.kubernetes.io/uninitialized` taint, and keep the addresses and `topology.kubernetes.io/*` labels a cloud controller manager writes instead of overwriting them on the next status update | `src/server/main.lisp`, `src/resources/node-taints.lisp`, node status merge | M | C5 | Taint present until removed; CCM-written fields survive heartbeats | open |

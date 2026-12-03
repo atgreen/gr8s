@@ -79,8 +79,11 @@ the server certificate, generates its node key locally, and exchanges the
 one-time bootstrap credential for a node-bound client certificate. Persistent
 gRPC connections then use mutual TLS; the token is not a reconnect credential.
 
-The server rejects duplicate live node identities and records certificate
-serials so a node can be revoked. Node private keys never leave their node.
+The server rejects duplicate live node identities. A node is revoked by name and
+time: the control plane records, through Raft, when the node's certificates were
+revoked, and refuses every certificate issued for it at or before then
+([`node-certificate-revocation.lisp`](../src/resources/node-certificate-revocation.lisp)).
+gr8s keeps no list of the serials it issues. Node private keys never leave their node.
 Leaf certificates renew automatically before expiry while retaining their keys;
 an explicit `gr8s certificate rotate --service NAME` replaces both certificate
 and key. Cluster CA and ServiceAccount signing-key changes use prepare, promote,

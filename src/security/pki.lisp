@@ -183,6 +183,25 @@ TEXT is a string, or a function that writes the text to the stream it is given."
         (pure-tls/acme::encode-extension '(2 5 29 35)
           (pure-tls/acme::encode-sequence (pure-tls/acme::encode-der #x80 authority-id)))))
 
+;; Every certificate gr8s signs back-dates notBefore by this much, so a peer
+;; whose clock is a little behind still accepts it. Revocation relies on it to
+;; recover when a certificate was issued (CERTIFICATE-ISSUED-AT).
+(defconstant +certificate-backdate-seconds+ 300)
+
+(defun certificate-issued-at (certificate)
+  "The universal time at which gr8s signed CERTIFICATE, a parsed certificate."
+  (+ (pure-tls:certificate-not-before certificate)
+     +certificate-backdate-seconds+))
+
+(defun wait-past-revocation (revoked-through)
+  "Return once the clock has passed REVOKED-THROUGH (a universal time, or NIL), so
+   a certificate signed next is newer than the revocation. Waits at most a second
+   after the revocation: callers revoke at the current time."
+  (when revoked-through
+    (loop for remaining = (- revoked-through (get-universal-time))
+          while (>= remaining 0)
+          do (sleep (min 1 (+ remaining 0.05))))))
+
 (defun certificate-der (issuer subject subject-public-key extensions signer &key issuer-certificate)
   "Sign a direct leaf with the supplied issuer, subject, public key and policy extensions."
   (let* ((algorithm
@@ -197,7 +216,7 @@ TEXT is a string, or a function that writes the text to the stream it is given."
             algorithm
             issuer
             (pure-tls/acme::encode-validity
-             (- now 300) (+ now (* 365 24 60 60)))
+             (- now +certificate-backdate-seconds+) (+ now (* 365 24 60 60)))
             subject
             subject-public-key
             (pure-tls/acme::encode-x509-extensions
@@ -482,8 +501,10 @@ TEXT is a string, or a function that writes the text to the stream it is given."
      (cluster-pki-ca-private-key pki)
      :issuer-certificate (cluster-pki-ca-certificate pki))))
 
-(defun enroll-node-csr (pki node-name token ca-fingerprint csr)
-  "Issue only the validated internal node name and key; requested subject attributes cannot grant API user groups."
+(defun enroll-node-csr (pki node-name token ca-fingerprint csr &key revoked-through)
+  "Issue only the validated internal node name and key; requested subject attributes
+   cannot grant API user groups. With REVOKED-THROUGH, the time NODE-NAME's earlier
+   certificates were revoked, the new one is signed after it, so it is accepted."
   (ensure-valid-node-name node-name)
   (unless (and (stringp ca-fingerprint)
                (string-equal ca-fingerprint (cluster-pki-ca-fingerprint pki)))
@@ -494,6 +515,7 @@ TEXT is a string, or a function that writes the text to the stream it is given."
       (multiple-value-bind (requested-subject subject-public-key)
           (parse-and-verify-node-csr csr node-name)
         (declare (ignore requested-subject))
+        (wait-past-revocation revoked-through)
         (setf (gethash "state" record) "used")
         (write-private-text-atomically
          path
@@ -502,13 +524,14 @@ TEXT is a string, or a function that writes the text to the stream it is given."
          "CERTIFICATE"
          (node-certificate-der pki (pure-tls/acme::encode-subject node-name) subject-public-key))))))
 
-(defun renew-authenticated-node-csr (pki node-name authenticated-certificate csr)
-  "Renew the exact identity proven by an authenticated node session and CSR."
+(defun renew-authenticated-node-csr (pki node-name authenticated-certificate csr &key revoked-through)
+  "Renew the exact identity proven by an authenticated node session and CSR. A
+   certificate issued at or before REVOKED-THROUGH proves nothing, and is refused."
   (verify-node-certificate
    pki
    (pure-tls/acme::wrap-pem
     "CERTIFICATE" (pure-tls::x509-certificate-raw-der authenticated-certificate))
-   node-name)
+   node-name :revoked-through revoked-through)
   (multiple-value-bind (requested-subject subject-public-key)
       (parse-and-verify-node-csr csr node-name)
     (declare (ignore requested-subject))
@@ -549,8 +572,10 @@ TEXT is a string, or a function that writes the text to the stream it is given."
     (error (condition)
       (pki-fail "invalid-certificate" "Could not parse node certificate: ~A" condition))))
 
-(defun verify-node-certificate (pki certificate-pem expected-node-name)
-  "Require a trusted internal-profile client certificate with exactly the expected node CN."
+(defun verify-node-certificate (pki certificate-pem expected-node-name &key revoked-through)
+  "Require a trusted internal-profile client certificate with exactly the expected
+   node CN. With REVOKED-THROUGH, a universal time, also refuse a certificate
+   issued then or earlier: the node's certificates were revoked at that time."
   (ensure-valid-node-name expected-node-name)
   (let ((certificate (certificate-from-pem certificate-pem)))
     (when (api-csr-profile-certificate-p certificate)
@@ -574,6 +599,10 @@ TEXT is a string, or a function that writes the text to the stream it is given."
                      (pure-tls:certificate-subject-common-names certificate))
         (pki-fail "certificate-name-mismatch"
                   "Node certificate does not belong to ~A" expected-node-name))
+      (when (and revoked-through
+                 (<= (certificate-issued-at certificate) revoked-through))
+        (pki-fail "certificate-revoked"
+                  "Node ~A's certificate was revoked" expected-node-name))
       t)))
 
 
