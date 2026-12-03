@@ -104,11 +104,40 @@
         (core-object "allowed" t "reason" "RBAC: allowed")
         (core-object "allowed" nil "reason" "RBAC: no matching rule"))))
 
+(defun validate-access-review-selector (selector path)
+  "Validate a review's fieldSelector or labelSelector as upstream does (KEP-4601): rawSelector
+and requirements are exclusive, and each requirement has a key, a known operator, and values
+exactly when the operator takes them."
+  (when (hash-table-p selector)
+    (let ((raw (gethash "rawSelector" selector)) (requirements (gethash "requirements" selector)))
+      (when (and (stringp raw) (plusp (length raw)) (vectorp requirements) (plusp (length requirements)))
+        (core-resource-error 422 "Invalid" "~A.rawSelector: Invalid value: ~S: may not specified at the same time as requirements" path raw))
+      (when (vectorp requirements)
+        (loop for requirement across requirements for index from 0
+              for here = (format nil "~A.requirements[~D]" path index)
+              do (unless (hash-table-p requirement)
+                   (core-resource-error 422 "Invalid" "~A: Invalid value: must be an object" here))
+                 (let ((key (gethash "key" requirement)) (operator (gethash "operator" requirement))
+                       (values (gethash "values" requirement)))
+                   (unless (and (stringp key) (plusp (length key)))
+                     (core-resource-error 422 "Invalid" "~A.key: Required value" here))
+                   (cond ((member operator '("In" "NotIn") :test #'equal)
+                          (unless (and (vectorp values) (plusp (length values)))
+                            (core-resource-error 422 "Invalid" "~A.values: Required value: must be specified when `operator` is 'In' or 'NotIn'" here)))
+                         ((member operator '("Exists" "DoesNotExist") :test #'equal)
+                          (when (and (vectorp values) (plusp (length values)))
+                            (core-resource-error 422 "Invalid" "~A.values: Forbidden: may not be specified when `operator` is 'Exists' or 'DoesNotExist'" here)))
+                         (t
+                          (core-resource-error 422 "Invalid" "~A.operator: Unsupported value: ~S: supported values: \"DoesNotExist\", \"Exists\", \"In\", \"NotIn\"" here operator)))))))))
+
 (defun validate-access-review-attributes (spec)
-  "Require exactly one attribute kind in review SPEC."
+  "Require exactly one attribute kind in review SPEC, and well-formed selectors."
   (let ((attributes (gethash "resourceAttributes" spec)) (non-resource (gethash "nonResourceAttributes" spec)))
     (unless (not (eq (hash-table-p attributes) (hash-table-p non-resource)))
-      (core-resource-error 422 "Invalid" "spec needs exactly one of resourceAttributes or nonResourceAttributes"))))
+      (core-resource-error 422 "Invalid" "spec needs exactly one of resourceAttributes or nonResourceAttributes"))
+    (when (hash-table-p attributes)
+      (validate-access-review-selector (gethash "fieldSelector" attributes) "spec.resourceAttributes.fieldSelector")
+      (validate-access-review-selector (gethash "labelSelector" attributes) "spec.resourceAttributes.labelSelector"))))
 
 (defun review-object-response (review status)
   "Echo REVIEW with its evaluated STATUS, as a created review is never stored."

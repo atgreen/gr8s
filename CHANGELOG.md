@@ -162,6 +162,10 @@ meaning to.
   does (KEP-1860): `ipMode` is `VIP` or `Proxy` and needs an `ip`, and an `ip` without
   one gets `VIP`. Any value was accepted, and anything not exactly `Proxy` was taken
   as `VIP`, so a typo made every node capture traffic to the address.
+- A SubjectAccessReview's `fieldSelector` and `labelSelector` are validated as
+  upstream does (KEP-4601): `rawSelector` and `requirements` are exclusive, and each
+  requirement needs a key, a known operator, and values exactly when the operator
+  takes them. They were echoed back unchecked.
 - Nodes take `--seccomp-default true`, the kubelet's `seccompDefault`: a container
   that names no seccomp profile gets the runtime's default rather than `Unconfined`
   (privileged containers excepted). It is off by default, as upstream's is; before,
