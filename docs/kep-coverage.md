@@ -109,7 +109,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W31 | [2485](https://kep.k8s.io/2485) | ReadWriteOncePod: count only scheduled Pods; preempt lower-priority holders | `src/resources/storage-controller.lisp`, `scheduler.lisp` | S | deadlock fixed; preempting holders open |
 | W32 | [3329](https://kep.k8s.io/3329) | `DisruptionTarget` from taint eviction, Pod garbage collection and kubelet eviction (also 3902) | `node-taints.lisp`, `garbage-collection.lisp`, `reconciler.lisp` | S | done |
 | W33 | [4951](https://kep.k8s.io/4951) | HPA tolerance from `behavior` | `src/controllers/hpa-controller.lisp` | S | open |
-| W34 | [1923](https://kep.k8s.io/1923) | Scheduler tries the nominated node first | `src/controllers/scheduler.lisp` | S | open |
+| W34 | [1923](https://kep.k8s.io/1923) | Scheduler tries the nominated node first | `src/controllers/scheduler.lisp` | S | done |
 | W35 | [4381](https://kep.k8s.io/4381) | DRA claims shared by several Pods (`reservedFor` up to 256) | `src/controllers/scheduler.lisp` | S | open |
 | W36 | [4265](https://kep.k8s.io/4265) | `procMount: Unmasked` allowed with `hostUsers: false` | `src/kubelet/pod-runtime-model.lisp` | S | open |
 | W37 | [3633](https://kep.k8s.io/3633) | Affinity `matchLabelKeys` merged into the selector at creation | `src/resources/pod-affinity.lisp` | S | open |
@@ -937,6 +937,7 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 | [2232](https://kep.k8s.io/2232) | Suspended Jobs | The Job controller deletes active Pods, clears `startTime` and sets `Suspended`; resuming restarts the deadline. **Test:** `job-controller-test.lisp` `suspension-removes-pods-and-resuming-recreates-them`. |
 | [2249](https://kep.k8s.io/2249) | Pod affinity `namespaceSelector` | `src/resources/pod-affinity.lisp` `affinity-term-namespace-matches-p`; the `CrossNamespacePodAffinity` quota scope. **Tests:** `policy-api-test.lisp` `pod-affinity-terms-select-by-namespace`, `quota-cross-namespace-affinity-scope-counts-only-reaching-pods`. |
 | [2784](https://kep.k8s.io/2784) | CSR `expirationSeconds` | Validated (at least 600, `csr-resources.lisp`); the signer issues the shorter of it and its maximum (`csr-signer.lisp` `sign-approved-csr-certificate`). No test of the minimum or of the issued certificate's expiry. |
+| [1923](https://kep.k8s.io/1923) | Prefer the nominated node | After preempting, `%schedule-pod` places a Pod on its nominated node whenever it still fits, before ranking the others (`scheduler.lisp`). **Test:** `policy-api-test.lisp` `scheduler-tries-the-nominated-node-first`. |
 
 ### Partial
 
@@ -952,7 +953,6 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 | KEP | Title | Notes |
 |---|---|---|
 | [1472](https://kep.k8s.io/1472) | Storage capacity tracking | CSIStorageCapacity is stored, but nothing reads it or CSIDriver `storageCapacity`: Pods with late-bound CSI claims can land on nodes without room. |
-| [1923](https://kep.k8s.io/1923) | Prefer the nominated node | `%schedule-pod` ranks every node and never tries the nominated one first, so after preempting, a Pod can go elsewhere and its victims were evicted for nothing. |
 
 ### Not applicable
 

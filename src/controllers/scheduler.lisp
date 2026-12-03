@@ -1363,11 +1363,17 @@ Each call for an unbound Pod is a scheduling attempt, measured as kube-scheduler
       (let* ((placeable (loop for candidate being the hash-values of (pod-store-nodes store)
                               when (pod-node-placeable-p store pod candidate) collect candidate))
              (fitting (remove-if-not (lambda (candidate) (pod-fits-node-unlocked store pod candidate)) placeable)))
-        (setf node (let ((*node-resource-scores* (make-hash-table :test #'equal))
-                         (gr8s.resources::*topology-spread-counts-cache* (make-hash-table :test #'eq)))
-                     ;; Its defvar is in a file compiled after this one.
-                     (declare (special gr8s.resources::*topology-spread-counts-cache*))
-                     (first (rank-fitting-nodes store pod fitting)))
+        (setf node (or
+                    ;; As upstream (KEP-1923): a Pod that preempted others for its nominated node goes
+                    ;; there once it fits, rather than wherever scoring now prefers, or its victims
+                    ;; were evicted for nothing.
+                    (let ((nominated (gethash (pod-uid pod) (pod-store-nominated-nodes store))))
+                      (and nominated (find nominated fitting :key #'node-record-name :test #'equal)))
+                    (let ((*node-resource-scores* (make-hash-table :test #'equal))
+                          (gr8s.resources::*topology-spread-counts-cache* (make-hash-table :test #'eq)))
+                      ;; Its defvar is in a file compiled after this one.
+                      (declare (special gr8s.resources::*topology-spread-counts-cache*))
+                      (first (rank-fitting-nodes store pod fitting))))
               algorithm (/ (- (get-internal-real-time) started) internal-time-units-per-second))
         (if node
             (progn
