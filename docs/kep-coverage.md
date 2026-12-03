@@ -15,7 +15,7 @@ on: GA features, which no one can turn off. Releases are listed newest
 first. A KEP is filed under the release in which it reached GA. Going newest first
 also settles superseded KEPs: their replacement is met before them.
 
-Reviewed on 2026-12-02 against v1.37.2 and gr8s `main` plus
+Reviewed on 2026-12-02 against v1.37.2 and gr8s `main` as of
 [#747](https://github.com/atgreen/gr8s/pull/747).
 
 ## Summary
