@@ -39,6 +39,25 @@
       ;; 40% under the target is inside a 50% scale-down tolerance.
       (is (= 2 (gr8s.controllers::hpa-replica-count 2 2 #'ratio '((a . 30) (b . 30)) nil nil (constantly 50)))))))
 
+(test hpa-tolerance-must-not-be-negative
+  ;; Upstream validates behavior tolerances as quantities of at least zero.
+  (flet ((refused-p (tolerance)
+           (handler-case
+               (progn
+                 (gr8s.apiserver::validate-hpa-spec
+                  (gr8s.resources::core-object
+                   "scaleTargetRef" (gr8s.resources::core-object "apiVersion" "apps/v1" "kind" "Deployment" "name" "web")
+                   "maxReplicas" 3
+                   "behavior" (gr8s.resources::core-object
+                               "scaleUp" (gr8s.resources::core-object "tolerance" tolerance))))
+                 nil)
+             (error () t))))
+    (is-false (refused-p "50m"))
+    (is-false (refused-p "0.05"))
+    (is-false (refused-p 0))
+    (is-true (refused-p "-1"))
+    (is-true (refused-p -0.1))))
+
 (test hpa-stabilization-holds-back-a-flapping-recommendation
   (let ((history '((100 . 5) (90 . 8))))
     ;; Scaling down is held to the highest recent recommendation.

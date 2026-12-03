@@ -106,7 +106,7 @@
         (let* ((rules (gethash direction behavior))
                (tolerance (and (hash-table-p rules) (gethash "tolerance" rules)))
                (number (cond ((realp tolerance) tolerance)
-                             ((stringp tolerance) (ignore-errors (policy-value tolerance))))))
+                             ((stringp tolerance) (ignore-errors (gr8s.resources::policy-value tolerance))))))
           (when (and tolerance (not (eq tolerance 'null)) (or (null number) (minusp number)))
             (core-resource-error 422 "Invalid" "spec.behavior.~A.tolerance: Invalid value: ~S: must be greater than or equal to 0"
                                  direction tolerance))))))
