@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, and v1.23 on 2026-12-03 against v1.23.17.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, v1.23 on 2026-12-03 against v1.23.17, and v1.22 on 2026-12-03 against v1.22.17.
 
 ## Summary
 
@@ -38,6 +38,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
 | [v1.24](#v124) | 20 | 15 | 9 | 4 | 2 | 5 |
 | [v1.23](#v123) | 11 | 7 | 3 | 4 | 0 | 4 |
+| [v1.22](#v122) | 14 | 9 | 6 | 2 | 1 | 5 |
 
 Older releases are not reviewed yet.
 
@@ -854,3 +855,48 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 | [1933](https://kep.k8s.io/1933) | Credential logging static analysis | Upstream's CI. |
 | [2420](https://kep.k8s.io/2420) | Build maintenance | Upstream's build. |
 | [2527](https://kep.k8s.io/2527) | Status and non-observable state | Guidance for API authors. |
+
+## v1.22
+
+Not counted here: 1845 (volume capacity priority) was planned GA in v1.22 but is
+still alpha. 1539's and 1797's `kep.yaml` name their gates differently
+(`HugePageStorageMediumSize`, `SetHostnameAsFQDN`).
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [19](https://kep.k8s.io/19) | CronJob `batch/v1` | `src/controllers/cronjob-controller.lisp` `reconcile-cronjob`: concurrency policies, `startingDeadlineSeconds`, missed schedules (latest only, `TooManyMissedTimes` above 100), suspend, history limits, `lastScheduleTime` and `lastSuccessfulTime`. **Tests:** `cronjob-test.lisp` (6 tests, one per policy and limit). |
+| [752](https://kep.k8s.io/752) | EndpointSlice `discovery.k8s.io/v1` | `src/controllers/endpointslice-controller.lisp`: 100 endpoints per slice, by family and port set, `managed-by`; mirroring of custom Endpoints behind selectorless Services (`endpoints-controller.lisp`). **Tests:** `endpointslices-test.lisp` `endpointslices-bound-chunks-and-honor-publish-not-ready`; `networking-test.lisp` `manual-endpoints-survive-and-mirror-only-behind-selectorless-services`. |
+| [1205](https://kep.k8s.io/1205) | Bound service account tokens | `src/resources/service-account-tokens.lisp`: tokens bound to Pod and node, renewed at 80% of their life, refused once the bound object is gone (`service-account-claims-bound-live-p`); `kube-root-ca.crt` in every namespace. **Tests:** `service-account-test.lisp` `deleting-and-recreating-the-secret-revokes-its-token`; `pod-volume-projection-test.lisp` `a-healthy-pods-reconcile-pass-refreshes-its-volumes`. No test that a Pod's token stops working once the Pod is deleted. |
+| [1539](https://kep.k8s.io/1539) | HugePages | `src/kubelet/container-resources.lisp`: sizes and multiples validated, limits to CRI (hugetlb cgroup), real pools as capacity; hugetlbfs emptyDirs (`ensure-pod-hugepage-volume`). **Tests:** `hugepages-test.lisp` (4 tests). |
+| [1797](https://kep.k8s.io/1797) | `setHostnameAsFQDN` | `src/kubelet/pod-hostname.lisp` `pod-sandbox-hostname`, with upstream's 64-character error. **Test:** `pod-hostname-test.lisp` `set-hostname-as-fqdn-names-the-sandbox-by-its-fqdn`. |
+| [2161](https://kep.k8s.io/2161) | `kubernetes.io/metadata.name` namespace label | `src/resources/namespace-lifecycle.lisp` sets it on every write. **Test:** `bootstrap-resource-test.lisp` `namespaces-carry-their-name-as-a-label`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [555](https://kep.k8s.io/555) | Server-side apply | `src/apiserver/server-side-apply.lisp`: managed fields, conflicts until forced, list types and map keys, update managers; built-in, custom and Pod and workload status. **Tests:** `server-side-apply-test.lisp` `apply-reports-conflicts-between-managers-until-forced`, `map-lists-merge-by-key-and-prune-only-what-a-manager-owned`. | Apply to `/scale` (workloads and custom resources), `nodes/status`, `resourcequotas/status`, CSR `/status` and `/approval`, and CRD `/status` answers 415. Scale writes record no manager. No CBOR apply. |
+| [1693](https://kep.k8s.io/1693) | Deprecated API warnings | Warning headers exist (`field-validation.lisp` `add-warning-header`), and webhook warnings are relayed. | A CRD version's `deprecated` and `deprecationWarning` are stored but never produce a warning. No `apiserver_requested_deprecated_apis` metric. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [1855](https://kep.k8s.io/1855) | Service account tokens for CSI drivers | CSIDriver `tokenRequests` is ignored: drivers never get `csi.storage.k8s.io/serviceAccount.tokens` (see 5538 under [v1.36](#v136)). |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [541](https://kep.k8s.io/541) | Client exec credential providers | client-go and kubectl. |
+| [1122](https://kep.k8s.io/1122) | CSI on Windows | No Windows nodes. |
+| [1451](https://kep.k8s.io/1451) | Multiple scheduler profiles | No scheduler configuration. Pods naming another `schedulerName` are left for that scheduler to bind (`pod-for-this-scheduler-p`). |
+| [2818](https://kep.k8s.io/2818) | Container image promoter builds | Upstream's release process. |
+| [2907](https://kep.k8s.io/2907) | Secrets Store CSI driver | An out-of-tree driver; installs as any CSI driver. |
+
+### Smaller differences noticed
+
+- **752:** mirrored slices aren't split at 100 endpoints, and there is no 1000-address
+  cap or `endpoints.kubernetes.io/over-capacity` on Endpoints.
