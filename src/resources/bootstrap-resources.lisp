@@ -756,8 +756,12 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                                                              "KubeletHasDiskPressure" "KubeletHasNoDiskPressure")
                                     (node-pressure-condition "PIDPressure" (node-record-pid-pressure node)
                                                              "KubeletHasInsufficientPID" "KubeletHasSufficientPID"))
-               "addresses" (if (and address (plusp (length address)))
-                               (vector (core-object "type" "InternalIP" "address" address)) #())
+               ;; A cloud controller manager's, once it wrote them; else the underlay's.
+               "addresses" (cond ((node-record-status-addresses node)
+                                  (copy-core-object (node-record-status-addresses node)))
+                                 ((and address (plusp (length address)))
+                                  (vector (core-object "type" "InternalIP" "address" address)))
+                                 (t #()))
                "daemonEndpoints" (core-object "kubeletEndpoint" (core-object "Port" (node-record-kubelet-port node)))
                "capacity" (node-resource-list node)
                "allocatable" (node-resource-list node :allocatable t)
@@ -881,6 +885,54 @@ registered. Returns the node record."
           (publish-node-change-unlocked store old current)
           (note-node-desired-change store current)
           current)))))
+
+(defun validate-node-status-addresses (status)
+  "STATUS's addresses as stored: each a {type, address} pair of strings, none
+   repeated, as upstream's ValidateNode requires. Returns a fresh vector, or NIL
+   when STATUS has none."
+  (let ((addresses (and (hash-table-p status) (gethash "addresses" status))))
+    (cond
+      ((member addresses '(nil null)) nil)
+      ((or (stringp addresses) (not (vectorp addresses)))
+       (core-resource-error 400 "BadRequest" "status.addresses must be a list"))
+      (t
+       (let ((seen nil))
+         (map 'vector
+              (lambda (address index)
+                (let ((type (and (hash-table-p address) (gethash "type" address)))
+                      (value (and (hash-table-p address) (gethash "address" address))))
+                  (unless (and (stringp type) (stringp value))
+                    (core-resource-error 400 "BadRequest"
+                                         "status.addresses[~D] needs a string type and address" index))
+                  (when (member (cons type value) seen :test #'equal)
+                    (core-resource-error 422 "Invalid"
+                                         "status.addresses[~D]: Duplicate value: {\"type\":~S,\"address\":~S}"
+                                         index type value))
+                  (push (cons type value) seen)
+                  (core-object "type" type "address" value)))
+              addresses
+              (loop for index below (length addresses) collect index)))))))
+
+(defun update-node-status-addresses (store name addresses)
+  "Keep ADDRESSES (from VALIDATE-NODE-STATUS-ADDRESSES) as agent Node NAME's
+   status.addresses, which a cloud controller manager writes; NIL goes back to the
+   underlay's. A write that hands back the addresses the Node shows changes
+   nothing, so a status patch about something else doesn't freeze the derived
+   ones. A Node created through the API is left alone. Returns T when it changed."
+  (with-store-lock (store)
+    (let ((current (get-node-unlocked store name)))
+      (when (and current (not (node-record-api-only current))
+                 (not (workload-equal-p
+                       (or addresses #())
+                       (gethash "addresses" (gethash "status" (node-api-object current)))))
+                 (not (workload-equal-p addresses (node-record-status-addresses current))))
+        (let ((updated (copy-node-record current))
+              (old (node-api-object current)))
+          (setf (node-record-status-addresses updated) addresses)
+          (persist-node store updated)
+          (setf (node-record-status-addresses current) addresses)
+          (publish-node-change-unlocked store old current)
+          t)))))
 
 (defun write-node-response (store name method)
   "Apply a Node update or patch to its durable labels and annotations."

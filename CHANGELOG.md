@@ -180,6 +180,11 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- A write to an agent's Node's `nodes/status` keeps its `status.addresses`, as a
+  cloud controller manager writes them; they were ignored, so the Node always showed
+  only its underlay address. They last through the agent's heartbeats and restarts;
+  the rest of the status is still what the agent reports, apart from extended
+  resources. Repeated addresses are refused, as upstream does.
 - Nodes carry `spec.providerID`, which cluster-autoscaler and Cluster API match
   machines by. `gr8s agent --provider-id ID` (and `serve`'s) reports it, a Node
   created or updated through the API may set it, and once set it can't be changed

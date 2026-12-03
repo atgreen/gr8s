@@ -23,6 +23,7 @@
    #:node-record-agent-version
    #:node-record-agent-architecture
    #:node-record-provider-id
+   #:node-record-status-addresses
    #:node-record-last-heartbeat
    #:node-record-lease-deadline
    #:node-record-memory-pressure

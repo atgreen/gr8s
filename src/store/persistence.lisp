@@ -86,6 +86,8 @@
             (gethash "agentArchitecture" object) (node-record-agent-architecture node)))
     (when (node-record-provider-id node)
       (setf (gethash "providerID" object) (node-record-provider-id node)))
+    (when (node-record-status-addresses node)
+      (setf (gethash "statusAddresses" object) (node-record-status-addresses node)))
     (when (plusp (length (node-record-wireguard-public-key node)))
       (setf (gethash "wireguardPublicKey" object)
             (ag-grpc:base64-encode (node-record-wireguard-public-key node))))
@@ -180,6 +182,8 @@
                                             (and (stringp architecture) architecture))
                       :provider-id (let ((id (gethash "providerID" object)))
                                      (and (stringp id) (plusp (length id)) id))
+                      :status-addresses (let ((addresses (gethash "statusAddresses" object)))
+                                          (and (vectorp addresses) (not (stringp addresses)) addresses))
                       :last-heartbeat (when (integerp heartbeat) heartbeat)
                       :lease-deadline (when (integerp deadline) deadline)
                       :ready-since (when (and persisted-ready-p
