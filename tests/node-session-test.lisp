@@ -1548,6 +1548,8 @@ them. A node can't claim another's address or name."
             (lambda (tag payload)
               (push tag commits)
               (ecase tag
+                ;; HA enrollment publishes and spends its join token in core state.
+                (:core-delta (gr8s.resources::install-core-state-delta store payload))
                 (:node-state (gr8s.store::install-node-state-blob store payload))
                 (:node-delta (gr8s.store::install-node-state-delta store payload))
                 (:node-enrollment
@@ -1565,7 +1567,8 @@ them. A node can't claim another's address or name."
               (merge-pathnames "node.key" directory)
               (merge-pathnames "node.crt" directory)
               (merge-pathnames "ca.crt" directory))
-             (is (equal '(:node-enrollment) commits))
+             (is (equal '(:node-enrollment) (remove :core-delta commits))
+                 "the node itself is one ordered enrollment command")
              (is (string= "10.80.16.0/20"
                           (gr8s.model::node-record-pod-cidr
                            (gr8s.controllers::get-node store "worker-ordered"))))

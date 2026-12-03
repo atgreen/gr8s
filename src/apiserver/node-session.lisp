@@ -2090,12 +2090,33 @@ socket are released rather than leaked. Safe to call more than once."
    enough to know a node is gone (podster-htq)."
   (and recordable-since (>= (- now recordable-since) timeout)))
 
+(defparameter +join-token-publish-interval+ 1
+  "Seconds between an HA member's scans for join tokens made on it.")
+
+(defun publish-member-join-tokens (server)
+  "On an HA member with a node CA, publish the worker join tokens `gr8s join-token'
+   wrote here, so an agent can spend them through any member. Never signals: a
+   failed pass is retried on the next."
+  (let ((store (node-grpc-server-store server))
+        (pki (node-grpc-server-pki server)))
+    (when (and pki store (pod-store-consensus-commit-fn store)
+               (not (gr8s.store::store-access-blocked-p store)))
+      (handler-case (gr8s.resources::publish-local-join-tokens store pki)
+        (error (condition)
+          (format *error-output* "~&gr8s: publishing join tokens: ~A~%" condition))))))
+
 (defun monitor-node-heartbeats (server)
   "Until SERVER is stopping, every 50ms expire node leases past the heartbeat
-   timeout and evict sessions that have gone silent."
+   timeout and evict sessions that have gone silent; every
+   +JOIN-TOKEN-PUBLISH-INTERVAL+ publish this member's new join tokens."
   (loop with recordable-since = nil
+        with tokens-published-at = 0
         until (node-grpc-server-stopping-p server)
         do (evict-inadmissible-node-sessions server)
+           (let ((now (get-universal-time)))
+             (when (>= (- now tokens-published-at) +join-token-publish-interval+)
+               (setf tokens-published-at now)
+               (publish-member-join-tokens server)))
            (let ((now (funcall (node-grpc-server-clock server))))
              (setf recordable-since (node-heartbeats-recordable-since server recordable-since now))
              (handler-case
@@ -2128,11 +2149,17 @@ socket are released rather than leaked. Safe to call more than once."
            (node-name (slot-value request 'gr8s.node.v1::node-name))
            (token (slot-value request 'gr8s.node.v1::join-token))
            (csr (slot-value request 'gr8s.node.v1::certificate-request))
+           (revoked-through (gr8s.resources::node-certificate-revoked-through store node-name))
+           ;; In HA the agent may have reached any member: spend the token through
+           ;; consensus, so every member accepts it and only once (C2b).
            (certificate
-             (enroll-node-csr pki node-name token
-                              (cluster-pki-ca-fingerprint pki) csr
-                              :revoked-through (gr8s.resources::node-certificate-revoked-through
-                                                store node-name)))
+             (if (pod-store-consensus-commit-fn store)
+                 (gr8s.resources::enroll-node-with-replicated-token
+                  store pki node-name token (cluster-pki-ca-fingerprint pki) csr
+                  :revoked-through revoked-through)
+                 (enroll-node-csr pki node-name token
+                                  (cluster-pki-ca-fingerprint pki) csr
+                                  :revoked-through revoked-through)))
            ;; A forwarded registration can commit before its gRPC response is
            ;; lost to a leadership change.  A new name-bound token plus the
            ;; agent's persisted key must recover that committed record rather
