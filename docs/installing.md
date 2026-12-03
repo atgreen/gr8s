@@ -95,7 +95,10 @@ a day by default. `--ttl 2h` (or `30m`, `3d`, a number of seconds) sets another
 lifetime, and `--ttl 0` makes a token that never expires.
 
 On the worker, set `TOKEN` and `CA_PIN` to the returned JSON `token` and `caPin`
-values. Set `192.0.2.11` to the worker's reachable address. Run from a checkout
+values. Where the token arrives as a file instead (cloud-init writes one), set
+`INSTALL_GR8S_TOKEN_FILE` to its path and leave `--token` out: the installer moves
+the token into the service's mode-0600 environment file, as it does a `--token`,
+and deletes the file once the install has succeeded. Set `192.0.2.11` to the worker's reachable address. Run from a checkout
 containing the installer and lifecycle scripts plus the binary:
 
 ```sh
