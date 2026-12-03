@@ -309,6 +309,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :serialize-image-pulls t
                        :max-parallel-image-pulls nil
                        :allowed-unsafe-sysctls nil
+                       :container-log-max-size nil
+                       :container-log-max-files nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -505,6 +507,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--serialize-image-pulls must be true or false"))
                 (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--container-log-max-size")
+                (setf (getf options :container-log-max-size) (parse-container-log-max-size value)))
+               ((string= option "--container-log-max-files")
+                (setf (getf options :container-log-max-files) (parse-container-log-max-files value)))
                ((string= option "--allowed-unsafe-sysctls")
                 (setf (getf options :allowed-unsafe-sysctls)
                       (gr8s.kubelet::validate-allowed-unsafe-sysctls
@@ -692,6 +698,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :serialize-image-pulls t
                        :max-parallel-image-pulls nil
                        :allowed-unsafe-sysctls nil
+                       :container-log-max-size nil
+                       :container-log-max-files nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -770,6 +778,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--serialize-image-pulls must be true or false"))
                 (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--container-log-max-size")
+                (setf (getf options :container-log-max-size) (parse-container-log-max-size value)))
+               ((string= option "--container-log-max-files")
+                (setf (getf options :container-log-max-files) (parse-container-log-max-files value)))
                ((string= option "--allowed-unsafe-sysctls")
                 (setf (getf options :allowed-unsafe-sysctls)
                       (gr8s.kubelet::validate-allowed-unsafe-sysctls
@@ -2697,6 +2709,21 @@ administrator's, or with :user that user's, who may do only what RBAC grants it.
                               :ca-certificates (cluster-pki-trust-certificates pki)
                               :client-certificate certificate :client-key key :private t))))))
 
+(defun parse-container-log-max-size (value)
+  "Read --container-log-max-size: a positive quantity of bytes such as 10Mi, as the kubelet's
+containerLogMaxSize."
+  (let ((bytes (ignore-errors (gr8s.resources::storage-quantity value "--container-log-max-size"))))
+    (unless (and bytes (plusp bytes))
+      (error "--container-log-max-size must be a positive quantity such as 10Mi"))
+    (ceiling bytes)))
+
+(defun parse-container-log-max-files (value)
+  "Read --container-log-max-files: at least 2, as the kubelet requires of containerLogMaxFiles."
+  (let ((number (ignore-errors (parse-integer value))))
+    (unless (and number (>= number 2))
+      (error "--container-log-max-files must be at least 2"))
+    number))
+
 (defun parse-max-parallel-image-pulls (value)
   "Read --max-parallel-image-pulls: a positive number of concurrent image pulls."
   (let ((number (ignore-errors (parse-integer value))))
@@ -2725,6 +2752,11 @@ podPidsLimit."
              (> (getf options :max-parallel-image-pulls) 1))
     (error "--max-parallel-image-pulls greater than 1 requires --serialize-image-pulls=false"))
   (setf gr8s.kubelet::*allowed-unsafe-sysctls* (getf options :allowed-unsafe-sysctls))
+  ;; Unset, they keep the kubelet's defaults of 10Mi and 5 files.
+  (when (getf options :container-log-max-size)
+    (setf gr8s.runtime::*container-log-max-bytes* (getf options :container-log-max-size)))
+  (when (getf options :container-log-max-files)
+    (setf gr8s.runtime::*container-log-max-files* (getf options :container-log-max-files)))
   (setf gr8s.kubelet::*serialize-image-pulls* (getf options :serialize-image-pulls)
         gr8s.kubelet::*max-parallel-image-pulls* (getf options :max-parallel-image-pulls))
   (setf gr8s.kubelet::*seccomp-default* (getf options :seccomp-default))
