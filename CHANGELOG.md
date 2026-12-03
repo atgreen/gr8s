@@ -162,6 +162,10 @@ meaning to.
 
 ### Fixed
 
+- `gr8s serve` and `gr8s agent` take `--container-log-max-size` and
+  `--container-log-max-files`, the kubelet's `containerLogMaxSize` and
+  `containerLogMaxFiles` (KEP-2411). Container logs were always rotated at 10Mi, five
+  files kept.
 - `gr8s serve` and `gr8s agent` take `--allowed-unsafe-sysctls`, as the kubelet's
   `allowedUnsafeSysctls` (KEP-34): names or prefixes ending in `*`, which must be
   namespaced. A `hostIPC` Pod is refused IPC sysctls, as a `hostNetwork` one is refused

@@ -162,6 +162,11 @@ list of names or prefixes ending in `*`, each of which must be namespaced
 (`kernel.shm*`, `kernel.msg*`, `kernel.sem`, `fs.mqueue.*` or `net.*`). As upstream,
 a `hostNetwork` Pod can't set a `net.` sysctl and a `hostIPC` Pod an IPC one.
 
+A container's log is rotated once it passes 10Mi, keeping five files, as the
+kubelet's defaults. `--container-log-max-size` (a quantity) and
+`--container-log-max-files` (at least 2), the kubelet's `containerLogMaxSize` and
+`containerLogMaxFiles`, change them.
+
 `admissionregistration.k8s.io/v1` webhook configurations call their backends with
 AdmissionReview on API writes and Pod connections, over TLS verified against the
 `caBundle` and within `timeoutSeconds`, with rules, selectors, `failurePolicy`,

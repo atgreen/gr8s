@@ -376,3 +376,12 @@ split across a P and an F line. Return the log's text."
              (signals error (gr8s.runtime:rotate-log-file path (lambda () (error "no reopen")) :max-bytes 100 :max-files 3))
              (is (= 101 (with-open-file (in path) (file-length in))))))
       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+
+;; KEP-2411: the log size and file count are the kubelet's containerLogMaxSize and containerLogMaxFiles.
+(test container-log-limits-are-configurable
+  (is (= (* 10 1024 1024) (gr8s.server::parse-container-log-max-size "10Mi")))
+  (is (= 500000 (gr8s.server::parse-container-log-max-size "500k")))
+  (signals error (gr8s.server::parse-container-log-max-size "0"))
+  (signals error (gr8s.server::parse-container-log-max-size "lots"))
+  (is (= 3 (gr8s.server::parse-container-log-max-files "3")))
+  (signals error (gr8s.server::parse-container-log-max-files "1")))
