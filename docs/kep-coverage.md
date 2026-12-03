@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, and v1.33 on 2026-12-03 against v1.33.13.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, and v1.32 on 2026-12-03 against v1.32.13.
 
 ## Summary
 
@@ -28,6 +28,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, and 
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
 | [v1.34](#v134) | 26 | 20 | 6 | 8 | 6 | 6 |
 | [v1.33](#v133) | 15 | 13 | 6 | 4 | 3 | 2 |
+| [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
 
 Older releases are not reviewed yet.
 
@@ -381,3 +382,58 @@ Not counted here:
 
 - **4008:** `allOf`, `anyOf`, `oneOf` and `not` branches are checked without the
   old value.
+
+## v1.32
+
+Not counted here:
+
+- 4193 and 4622: some of their gates or options went GA in v1.32, the rest later;
+  they are under [v1.33](#v133) and [v1.35](#v135).
+- 6007 (NUMA utilization topology options) shares the topology manager options gate,
+  which went GA in v1.32, but its options are alpha.
+- Two KEPs name their gates wrongly in `kep.yaml`: 3221
+  (`StructuredAuthorizationConfiguration`) and 4026 (`CronJobsScheduledAnnotation`).
+- `StrictCostEnforcementForVAP` and `StrictCostEnforcementForWebhooks` went GA
+  without a KEP. gr8s enforces upstream's CEL cost limits at run time: a per-call
+  limit, a shared budget per policy binding and one for match conditions
+  (`cel-run-budgeted` in cl-cel; `src/apiserver/admission-policies.lisp`,
+  `admission-webhooks.lisp`). Tests: `admission-webhooks-test.lisp`
+  `cel-errors-follow-its-logic-and-budget`; `crd-validation-rules-test.lisp`
+  `policy-expressions-share-a-runtime-budget`.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [4017](https://kep.k8s.io/4017) | Pod index label | StatefulSet Pods get `apps.kubernetes.io/pod-index` (`src/controllers/statefulset-controller.lisp`); Indexed Job Pods get `batch.kubernetes.io/job-completion-index` as label and annotation (`job-controller.lisp` `apply-job-pod-index`). **Tests:** `statefulset-creates-pods-in-order-with-stable-identity`; `job-indexed-test.lisp` `indexed-pods-carry-index-identity-and-hostname`. |
+| [4026](https://kep.k8s.io/4026) | CronJob scheduled timestamp annotation | `src/controllers/cronjob-controller.lisp` writes `batch.kubernetes.io/cronjob-scheduled-timestamp` in RFC 3339 in the CronJob's time zone. **Test:** `cronjob-test.lisp` `due-schedule-creates-one-owned-annotated-job` (UTC only). |
+| [4358](https://kep.k8s.io/4358) | Custom resource field selectors | **Code:** `src/resources/crd-resources.lisp` `validate-crd-selectable-fields`; `crd-conversion.lisp` `crd-field-selector-test`, applied to list and watch at the requested version. **Test:** `crd-conversion-test.lisp` `field-selectors-read-the-requested-version`. |
+| [4420](https://kep.k8s.io/4420) | Retry `generateName` | `create-core-resource` (`src/resources/core-resources.lisp`) and the Pod path (`assign-generated-pod-name-unlocked`) try 8 names under the store's write lock, then answer 409. **Test:** `generated-pod-names-test.lisp` `generated-pod-name-collisions-retry-without-overwriting-existing-uid`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [1769](https://kep.k8s.io/1769) | Memory manager | With `--topology-manager-policy single-numa-node`, `src/kubelet/resource-manager.lisp` `plan-node-pod-resources` places a Pod's memory and hugepages on one NUMA node with its CPUs and devices, sets CRI `cpuset_mems`, and refuses with `TopologyAffinityError` when nothing fits. **Test:** `resource-manager-test.lisp` `numa-devices-cpus-memory-and-hugepages-share-one-affinity`. | No `--memory-manager-policy` or `--reserved-memory`; per-NUMA capacity ignores system reservations and the eviction threshold. A Pod too big for one NUMA node is refused, where upstream spreads it over a group. Every Pod is pinned, not only Guaranteed ones, so BestEffort Pods, which request no memory, all land on NUMA node 0. |
+| [1847](https://kep.k8s.io/1847) | StatefulSet PVC retention policy | **Code:** `src/resources/statefulset-resources.lisp` defaults and validates the policy; `statefulset-controller.lisp` `statefulset-claim-object` and `statefulset-scaled-claim-references` set claim owners. **Tests:** `statefulset-test.lisp` `statefulset-retention-keeps-or-deletes-claims-on-scale-down`, `statefulset-retention-collects-claims-with-the-set`. | Claim owner references are only reconciled when `whenScaled` is `Delete`; upstream reconciles them on every sync. Changing `whenDeleted` from `Delete` to `Retain` leaves the set owning its claims, so deleting the set still deletes the data. Changing it to `Delete` never takes effect for existing claims. |
+| [1860](https://kep.k8s.io/1860) | LoadBalancer `ipMode` | The eBPF plan skips ingress entries with `ipMode: Proxy` (`service-lb-controller.lisp` `service-external-addresses`), and gr8s's own load balancer publishes `Proxy`. **Tests:** `service-lb-test.lisp` `service-lb-plan-serves-external-addresses-from-shared-slots`. | `status.loadBalancer.ingress` isn't validated or defaulted: any `ipMode` value is accepted, `ipMode` without `ip` too, and anything not exactly `Proxy` is treated as `VIP`. |
+| [1967](https://kep.k8s.io/1967) | Size memory-backed volumes | `src/kubelet/pod-volumes.lisp` `pod-memory-volume-bytes` sizes the tmpfs as the smaller of `sizeLimit` and the Pod's memory limit. **Test:** `pod-volumes-test.lisp` `memory-emptydir-mounts-once-and-keeps-contents-across-container-attempts`. | With neither, the tmpfs has no `size=`, so the kernel's default of half the host's memory applies; upstream uses the node's allocatable memory. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [3221](https://kep.k8s.io/3221) | Structured authorization configuration | The authorizer chain is fixed (`src/resources/service-account.lisp` `service-account-authorized-p`: `system:masters`, default grants, the Node authorizer, RBAC). No `--authorization-config`, no webhook authorizers, so no external policy engine and nothing that can deny what RBAC allows (security). Not listed as a difference. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [3545](https://kep.k8s.io/3545) | Topology manager `prefer-closest-numa-nodes` | Replaced on purpose, as 4622: gr8s supports only `single-numa-node`, so there is no multi-node placement to bring closer. |
+| [3805](https://kep.k8s.io/3805) | kubectl server-side apply by default | kubectl only. |
+
+### Smaller differences noticed
+
+- **Indexed Jobs:** the injected `JOB_COMPLETION_INDEX` reads the Pod's label;
+  upstream reads the annotation. The value is the same.
+- **4358:** selectable field paths can't use bracketed names.
