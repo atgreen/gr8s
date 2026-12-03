@@ -140,6 +140,10 @@ saying why they could not be read. NIL means usage comes from the controller's o
         (reported (and (hash-table-p *hpa-pod-metrics*) (gethash (pod-name pod) *hpa-pod-metrics*))))
     (when (and (hash-table-p *hpa-pod-metrics*) (null reported))
       (return-from hpa-pod-usage nil))
+    ;; A named container the Pod doesn't have has no metric: the Pod is missing one, as
+    ;; upstream's "container not present in metrics", not using nothing.
+    (when (and container (notany (lambda (spec) (equal container (container-spec-name spec))) (pod-containers pod)))
+      (return-from hpa-pod-usage nil))
     (loop for spec across (pod-containers pod)
           for name = (container-spec-name spec)
           do (when (or (null container) (equal name container))
@@ -153,8 +157,10 @@ saying why they could not be read. NIL means usage comes from the controller's o
 
 (defun hpa-pod-request (pod resource container)
   "Return what POD's containers request of RESOURCE, or NIL when one requests none."
-  (let ((total 0))
-    (loop for object across (gethash "containers" (gethash "spec" (pod-to-object pod)))
+  (let ((total 0) (containers (gethash "containers" (gethash "spec" (pod-to-object pod)))))
+    (when (and container (notany (lambda (object) (equal container (gethash "name" object))) containers))
+      (return-from hpa-pod-request nil))
+    (loop for object across containers
           do (when (or (null container) (equal (gethash "name" object) container))
                (let ((request (gethash resource (container-resource-map object "requests"))))
                  (unless request (return-from hpa-pod-request nil))
@@ -229,6 +235,8 @@ FALLBACK gives what a missing Pod is assumed to use when scaling down."
          (resource (gethash "name" source)) (target (gethash "target" source))
          (container (and container-metric (gethash "container" source)))
          (failure (if container-metric "FailedGetContainerResourceMetric" "FailedGetResourceMetric")))
+    (unless (hash-table-p source)
+      (hpa-metric-failure failure "the ~A metric source is missing" (if container-metric "containerResource" "resource")))
     (unless pods (hpa-metric-failure failure "no pods returned by selector while calculating replica count"))
     (unless (member resource '("cpu" "memory") :test #'equal)
       (hpa-metric-failure failure "no metrics are measured for resource ~A" resource))
