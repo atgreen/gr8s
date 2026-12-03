@@ -682,6 +682,7 @@
                              (:file "dashboard-test")
                              (:file "core-resource-http-test")
                              (:file "node-deletion-test")
+                             (:file "provider-id-test")
                              (:file "kube-client-test")
                              (:file "foreign-agent-test")
                              (:file "api-defaults-test")

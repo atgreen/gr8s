@@ -151,6 +151,10 @@ map entries, when not this host's: a browser node offers what its browser does."
 this executable's: a browser node's agent runs here but its containers are arm64
 (podster-57fv).")
 
+(defvar *agent-provider-ids* (make-hash-table :test #'equal :synchronized t)
+  "Node name -> the provider ID (spec.providerID) its agent reports, from
+   --provider-id. A node absent here reports none.")
+
 (defstruct pending-credential-token
   response
   (changed (bt:make-condition-variable :name "gr8s credential token response")))
@@ -926,6 +930,7 @@ node-pressure signals the control plane surfaces as the kubelet Node conditions.
                               :agent-version (gr8s.foundation::kubernetes-git-version)
                               :agent-architecture (or (gethash node-name *agent-architectures*)
                                                       (gr8s.resources::native-node-architecture))
+                              :provider-id (gethash node-name *agent-provider-ids* "")
                               :underlay-address
                               (if (gethash node-name *virtual-agents*)
                                   ""

@@ -46,6 +46,7 @@
    #:node-record-kubelet-port
    #:node-record-agent-version
    #:node-record-agent-architecture
+   #:node-record-provider-id
    #:node-record-labels
    #:node-record-last-heartbeat
    #:node-record-lease-deadline

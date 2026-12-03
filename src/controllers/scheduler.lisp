@@ -1185,6 +1185,28 @@ connecting, which its Node advertises. An agent too old to report them sends the
                   (node-record-agent-architecture node) architecture)
             (publish-node-change-unlocked store old node)))))))
 
+(defun record-node-provider-id (store node-name provider-id)
+  "Persist the PROVIDER-ID NODE-NAME's agent reported, if the Node has none yet. A
+   Node's providerID is set once: a different one reported later is ignored, as
+   upstream's kubelet never changes it, and logged. Returns the Node's providerID."
+  (let ((provider-id (and (stringp provider-id) (plusp (length provider-id)) provider-id)))
+    (with-store-lock (store)
+      (let ((node (get-node-unlocked store node-name)))
+        (when node
+          (let ((current (node-record-provider-id node)))
+            (cond ((or (null provider-id) (equal provider-id current)))
+                  (current
+                   (format *error-output* "~&gr8s: node ~A reports providerID ~A but has ~A; keeping it~%"
+                           node-name provider-id current))
+                  (t
+                   (let ((updated (copy-node-record node))
+                         (old (node-api-object node)))
+                     (setf (node-record-provider-id updated) provider-id)
+                     (persist-node store updated)
+                     (setf (node-record-provider-id node) provider-id)
+                     (publish-node-change-unlocked store old node)))))
+          (node-record-provider-id node))))))
+
 (defun record-node-certificate-issuer (store node-name fingerprint)
   "Persist the CA fingerprint proven by NODE-NAME's authenticated session."
   (with-store-lock (store)

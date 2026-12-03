@@ -1869,6 +1869,9 @@ PATIENCE seconds the 503 is signalled as it stands."
                       (update-node-agent-info (node-grpc-server-store server) node-name
                                               (slot-value hello 'gr8s.node.v1::agent-version)
                                               (slot-value hello 'gr8s.node.v1::agent-architecture))
+                      (gr8s.controllers::record-node-provider-id
+                       (node-grpc-server-store server) node-name
+                       (slot-value hello 'gr8s.node.v1::provider-id))
                       (upgrade-returning-node server node-name (slot-value hello 'gr8s.node.v1::agent-version))
                       (let ((session (make-node-agent-session stream)))
                         (setf (node-agent-session-node-id session) (node-record-id node)
