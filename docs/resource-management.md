@@ -24,6 +24,12 @@ pool, which is updated before newly dedicated containers start. Logical CPUs
 are the allocation unit; full physical core isolation and IRQ/host-daemon
 pinning are not configured by these arguments.
 
+`--pod-pids-limit N` caps the processes a container may run (cgroup `pids.max`),
+as the kubelet's `podPidsLimit` does; `-1`, the default, sets no limit. Upstream
+applies the limit to each Pod's cgroup; gr8s leaves the cgroup layout to the
+runtime, so the limit applies to each container. Without it, one workload can
+exhaust the node's process IDs.
+
 Topology policy defaults to `none`. The supported strict policy is
 `single-numa-node`, with Pod scope: requested exclusive CPUs, ordinary memory, hugepages
 and topology-aware device-plugin allocations must fit the same NUMA node.

@@ -305,6 +305,7 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :cpu-manager-policy "none"
                        :topology-manager-policy "none"
                        :reserved-cpus nil
+                       :pod-pids-limit nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -478,6 +479,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                ((string= option "--reserved-cpus")
                 (gr8s.kubelet::parse-cpu-set value)
                 (setf (getf options :reserved-cpus) value))
+               ((string= option "--pod-pids-limit")
+                (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
                ((string= option "--topology-manager-policy")
                 (unless (member value '("none" "single-numa-node") :test #'equal) (error "Topology policy must be none or single-numa-node"))
                 (setf (getf options :topology-manager-policy) value))
@@ -605,6 +608,7 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :cpu-manager-policy "none"
                        :topology-manager-policy "none"
                        :reserved-cpus nil
+                       :pod-pids-limit nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -665,6 +669,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                ((string= option "--reserved-cpus")
                 (gr8s.kubelet::parse-cpu-set value)
                 (setf (getf options :reserved-cpus) value))
+               ((string= option "--pod-pids-limit")
+                (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
                ((string= option "--topology-manager-policy")
                 (unless (member value '("none" "single-numa-node") :test #'equal) (error "Topology policy must be none or single-numa-node"))
                 (setf (getf options :topology-manager-policy) value))
@@ -2555,12 +2561,21 @@ administrator's, or with :user that user's, who may do only what RBAC grants it.
                               :ca-certificates (cluster-pki-trust-certificates pki)
                               :client-certificate certificate :client-key key :private t))))))
 
+(defun parse-pod-pids-limit (value)
+  "Read --pod-pids-limit: a positive number of processes, or -1 for none, as the kubelet's
+podPidsLimit."
+  (let ((limit (ignore-errors (parse-integer value))))
+    (unless (and limit (or (plusp limit) (= limit -1)))
+      (error "--pod-pids-limit must be a positive number of processes, or -1 for no limit"))
+    (and (plusp limit) limit)))
+
 (defun runtime-from-options (options)
   "Construct the Pod runtime OPTIONS select, returning (values runtime manager).
    For containerd in managed mode MANAGER is a supervised containerd and the
    runtime talks to its socket; in external mode the runtime talks to the
    configured socket and MANAGER is NIL; any other runtime is the fake runtime
    with MANAGER NIL."
+  (setf gr8s.kubelet::*pod-pids-limit* (getf options :pod-pids-limit))
   (cond
     ;; A runtime made for the agent, such as a browser node's (podster-57fv).
     ((getf options :runtime-object)

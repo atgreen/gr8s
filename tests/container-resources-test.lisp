@@ -61,6 +61,18 @@
   ;; An enormous exponent must be refused rather than computed.
   (signals kubernetes-error (gr8s.kubelet::container-quantity-integer (gr8s.kubelet::parse-container-quantity "1e4000"))))
 
+(test pod-pids-limit-becomes-each-containers-pids-max
+  ;; Upstream's podPidsLimit is off by default; when set, a container can't fork past it.
+  (let ((cri (resource-test-cri "{}")))
+    (is (null (gr8s.cri.v1::unified cri))))
+  (let* ((gr8s.kubelet::*pod-pids-limit* 1024)
+         (cri (resource-test-cri "{}")))
+    (is (equal '(("pids.max" . "1024")) (gr8s.cri.v1::unified cri))))
+  (is (= 4096 (gr8s.server::parse-pod-pids-limit "4096")))
+  (is (null (gr8s.server::parse-pod-pids-limit "-1")))
+  (signals error (gr8s.server::parse-pod-pids-limit "0"))
+  (signals error (gr8s.server::parse-pod-pids-limit "many")))
+
 (test limits-become-the-kubelets-cgroup-values
   (let ((cri (resource-test-cri "{\"limits\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"},\"requests\":{\"cpu\":\"100m\"}}")))
     (is (= 100000 (gr8s.cri.v1::cpu-period cri)))

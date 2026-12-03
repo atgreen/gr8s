@@ -279,6 +279,11 @@ Unless POD-LEVEL is false, the Pod's own spec.resources replace those sums for w
           do (setf divisor (* divisor 1024) unit next))
     (format nil "~D~A" (/ bytes divisor) unit)))
 
+(defvar *pod-pids-limit* nil
+  "The most processes a container may have (cgroup pids.max), from --pod-pids-limit, or NIL for
+no limit, upstream's default. Upstream's kubelet limits each Pod's cgroup; gr8s leaves the
+cgroup layout to the runtime, so it sets the limit on each container.")
+
 (defun cri-linux-container-resources (container)
   "Derive actual CFS and memory cgroup settings with the kubelet's formulas.
 A container without a CPU request gets the minimum share, as a kubelet gives it."
@@ -293,6 +298,7 @@ A container without a CPU request gets the minimum share, as a kubelet gives it.
      ;; 1024 shares is one CPU, and the kernel's minimum is 2.
      :cpu-shares (max 2 (floor (* (if cpu-request (container-milli-cpu cpu-request) 0) 1024) 1000))
      :memory-limit-in-bytes (if memory-limit (container-quantity-integer memory-limit) 0)
+     :unified (when *pod-pids-limit* (list (cons "pids.max" (princ-to-string *pod-pids-limit*))))
      :hugepage-limits
      (let ((amounts (node-hugepage-capacity)))
        ;; Unrequested sizes must be zero, or an ordinary container can consume

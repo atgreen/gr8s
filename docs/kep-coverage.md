@@ -74,7 +74,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W1 | [3488](https://kep.k8s.io/3488) | ValidatingAdmissionPolicy finds custom resource parameters (`paramKind` of a CRD); add parameter tests | `src/apiserver/admission-policies.lisp` | S | done |
 | W2 | [2579](https://kep.k8s.io/2579) | Pod Security checks Pod-level seccomp, `runAsNonRoot`, `runAsUser`, `hostProcess` and AppArmor even when containers override them | `src/apiserver/pod-security-admission.lisp` | S | done |
 | W3 | [1698](https://kep.k8s.io/1698) | Generic ephemeral volume claims go through ResourceQuota | `src/resources/storage-controller.lisp`, `resource-quota.lisp` | M | done |
-| W4 | [757](https://kep.k8s.io/757) | Pod PID limit (`pids.max` through CRI, a `--pod-pids-limit` option) and eviction on PID pressure | `src/kubelet/container-resources.lisp`, `reconciler.lisp` | M | open |
+| W4 | [757](https://kep.k8s.io/757) | Pod PID limit (`pids.max` through CRI, a `--pod-pids-limit` option) and eviction on PID pressure | `src/kubelet/container-resources.lisp`, `reconciler.lisp` | M | limit done (per container); PID pressure eviction open |
 | W5 | [3838](https://kep.k8s.io/3838) | Pod spec immutable after creation except what upstream allows (gated scheduling directives, images, `activeDeadlineSeconds`, tolerations additions) | `src/resources/pod-admission-policy.lisp` | M | open |
 | W6 | [1847](https://kep.k8s.io/1847) | StatefulSet claim owner references reconciled on every sync, whatever `whenScaled` is | `src/controllers/statefulset-controller.lisp` | S | done |
 | W7 | [2644](https://kep.k8s.io/2644) | Provisioned volumes get `kubernetes.io/pv-controller`; a PV is reclaimed before it is removed | `src/resources/storage-controller.lisp` | M | open |
@@ -1102,7 +1102,7 @@ Not counted here: 1205's first gates went GA in v1.20. Startup probes (gate
 |---|---|---|---|
 | [177](https://kep.k8s.io/177) | Volume snapshots (in-tree part) | A claim's `dataSource` is accepted, immutable, and left to the CSI provisioner (`storage-claim-provisionable-p`, `annotate-claim-for-external-provisioner`). **Test:** `csi-test.lisp` `claims-of-a-csi-class-are-handed-to-its-external-provisioner` (without a data source). | `dataSource` isn't checked (kind and name required, core kinds only `PersistentVolumeClaim`); see 1495 under [v1.33](#v133). |
 | [614](https://kep.k8s.io/614) | SCTP | Accepted for Services, container ports and NetworkPolicy; ClusterIPs by TC NAT (`service-sctp-nat.lisp`), NodePorts and host ports by a relay, policy compiled for protocol 132. **Tests:** `service-lb-test.lisp` `sctp-nat-compiles-forward-and-reverse-classifiers`; `networking-test.lisp` `sctp-port-forwarder-relays-an-association`. | A Service whose `targetPort` differs from `port` silently drops SCTP; ClusterIP NAT is IPv4 only. No test of SCTP policy enforcement. |
-| [757](https://kep.k8s.io/757) | PID limiting | Nodes report `PIDPressure` and get the `pid-pressure` taint (`agent-node-pid-pressure-p`). | No Pod PID limit (`pids.max`) and no `podPidsLimit`, so one Pod can exhaust the node's PIDs (security). No PID reservation, and PID pressure evicts nothing. Not listed as a difference. |
+| [757](https://kep.k8s.io/757) | PID limiting | Nodes report `PIDPressure` and get the `pid-pressure` taint (`agent-node-pid-pressure-p`). | `--pod-pids-limit` sets `pids.max` on each container, not each Pod (no Pod-level cgroup; [resource management](resource-management.md)). No PID reservation, and PID pressure evicts nothing. |
 
 ### Not applicable
 
