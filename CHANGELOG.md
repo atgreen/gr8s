@@ -166,6 +166,10 @@ meaning to.
   `container.apparmor.security.beta.kubernetes.io/*` annotations must name
   `runtime/default` or a `localhost/` profile. Baseline no longer refuses
   `shareProcessNamespace`, which upstream allows (KEP-2579).
+- A StatefulSet's claim owner references follow its retention policy on every
+  sync, as upstream's controller sets them (KEP-1847). They were reconciled only
+  under `whenScaled: Delete`, so turning `whenDeleted` from Delete to Retain left the
+  set owning its claims, and deleting the set still deleted their data.
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the

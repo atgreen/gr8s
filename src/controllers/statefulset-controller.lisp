@@ -306,10 +306,13 @@ STATUS holds, from PRIOR, the conditions it had."
                                           (gethash "lastTransitionTime" old now)
                                           now))))
 
-;; As upstream: under whenScaled Delete the controller hands a condemned Pod's claims to that
-;; Pod (an owner reference from the Pod, none from the set) and the claims go with it. A claim
-;; is deleted only for a Pod of this set that was scaled away, so a claim made beforehand for
-;; an ordinal the set never ran, or one whose Pod gr8s never saw condemned, is left alone.
+;; As upstream: every sync sets the owner references of each live Pod's claims from the
+;; retention policy. Under whenScaled Delete the controller hands a condemned Pod's claims to
+;; that Pod (an owner reference from the Pod, none from the set) and the claims go with it;
+;; under whenDeleted Delete the set owns the claims of Pods in range, and otherwise it doesn't.
+;; A claim is deleted only for a Pod of this set that was scaled away, so a claim made
+;; beforehand for an ordinal the set never ran, or one whose Pod gr8s never saw condemned, is
+;; left alone.
 
 (defun statefulset-claim-ordinal (set name)
   "Return the ordinal in claim NAME if one of SET's volumeClaimTemplates names it, or NIL."
@@ -326,12 +329,13 @@ STATUS holds, from PRIOR, the conditions it had."
   (and (equal "Pod" (gethash "kind" reference)) (equal pod-name (gethash "name" reference))))
 
 (defun statefulset-scaled-claim-references (references set pod-name pod-uid condemned)
-  "Return the owner references a claim of SET's Pod POD-NAME should have under whenScaled Delete,
-or NIL when REFERENCES already are them. As upstream's updateClaimOwnerRefForSetAndPod does,
-a CONDEMNED Pod (outside the ordinal range) owns the claim and the set does not; a Pod in range
+  "Return the owner references a claim of SET's Pod POD-NAME should have, or NIL when REFERENCES
+already are them. As upstream's updateClaimOwnerRefForSetAndPod does, under whenScaled Delete a
+CONDEMNED Pod (outside the ordinal range) owns the claim and the set does not; otherwise the Pod
 does not own it, and the set does when whenDeleted is Delete."
   (let* ((set-uid (gethash "uid" (workload-metadata set)))
          (policy (gethash "persistentVolumeClaimRetentionPolicy" (gethash "spec" set)))
+         (condemned (and condemned (equal "Delete" (gethash "whenScaled" policy))))
          (list (coerce (if (vectorp references) references #()) 'list))
          (kept (remove-if (lambda (reference)
                             (or (equal set-uid (gethash "uid" reference))
@@ -352,12 +356,11 @@ does not own it, and the set does when whenDeleted is Delete."
         (coerce wanted 'vector)))))
 
 (defun statefulset-delete-scaled-claims (store set members)
-  "Hand the claims of Pods scaled away to those Pods, and delete them once the Pods are gone,
-when retention asks for it."
+  "Set the owner references of SET's claims from its retention policy, handing the claims of Pods
+scaled away to those Pods and deleting them once the Pods are gone when the policy asks for it."
   (let* ((spec (gethash "spec" set)) (start (statefulset-start-ordinal spec)) (end (+ start (gethash "replicas" spec)))
          (set-name (gethash "name" (workload-metadata set))))
-    (when (and (equal "Delete" (gethash "whenScaled" (gethash "persistentVolumeClaimRetentionPolicy" spec)))
-               (plusp (length (gethash "volumeClaimTemplates" spec #()))))
+    (when (plusp (length (gethash "volumeClaimTemplates" spec #())))
       (let ((namespace (gethash "namespace" (workload-metadata set))))
         (dolist (claim (list-core-resources store "persistentvolumeclaims" namespace))
           (let* ((metadata (gethash "metadata" claim)) (name (gethash "name" metadata))
