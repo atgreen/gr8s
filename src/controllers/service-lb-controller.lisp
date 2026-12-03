@@ -70,7 +70,8 @@ load balancer ingress addresses, except ones whose ipMode Proxy says the balance
      :test #'equal :from-end t)))
 
 (defun service-load-balancer-ingress (store)
-  "Return the ready node addresses published by the embedded ServiceLB controller."
+  "Return the ready node addresses published by the embedded ServiceLB controller, leaving out nodes
+labelled node.kubernetes.io/exclude-from-external-load-balancers."
   (coerce
    (loop for node in (list-nodes store)
          ;; The in-process local agent deliberately has no configured
@@ -79,7 +80,12 @@ load balancer ingress addresses, except ones whose ipMode Proxy says the balance
          ;; for that local-node case.
          for address = (node-reported-address node)
          when (and (node-record-runtime-ready-p node)
-                   (stringp address) (plusp (length address)))
+                   (stringp address) (plusp (length address))
+                   ;; As upstream's service controller (KEP-1143): a node carrying this label,
+                   ;; whatever its value, is left out of load balancers.
+                   (not (and (hash-table-p (gr8s.model:node-record-labels node))
+                             (nth-value 1 (gethash "node.kubernetes.io/exclude-from-external-load-balancers"
+                                                   (gr8s.model:node-record-labels node))))))
            collect (core-object "ip" address "ipMode" "Proxy"))
    'vector))
 

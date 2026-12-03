@@ -121,7 +121,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W43 | [1967](https://kep.k8s.io/1967) | Memory-backed emptyDir sized to node allocatable when unbounded | `src/kubelet/pod-volumes.lisp` | S | done |
 | W44 | [3085](https://kep.k8s.io/3085) | PodReadyToStartContainers False once a Pod is terminal | `src/kubelet/pod-conditions.lisp` | S | done |
 | W45 | [3762](https://kep.k8s.io/3762) | PV `lastPhaseTransitionTime` on create and `/status` writes | `src/resources/storage-api.lisp` | S | done |
-| W46 | [1143](https://kep.k8s.io/1143) | Honour `node.kubernetes.io/exclude-from-external-load-balancers` | `src/controllers/service-lb-controller.lisp` | S | open |
+| W46 | [1143](https://kep.k8s.io/1143) | Honour `node.kubernetes.io/exclude-from-external-load-balancers` | `src/controllers/service-lb-controller.lisp` | S | done |
 | W47 | [614](https://kep.k8s.io/614) | SCTP Services with `targetPort` different from `port` | `src/network/service-sctp-nat.lisp` | M | open |
 | W48 | [4876](https://kep.k8s.io/4876) | Scheduler volume limits from CSINode (also attach limits, v1.17) | `src/controllers/scheduler.lisp` | M | open |
 | W49 | [1472](https://kep.k8s.io/1472) | Scheduler checks CSIStorageCapacity | `src/controllers/scheduler.lisp` | M | open |
@@ -1054,13 +1054,13 @@ later; they are under later releases. Several KEPs here don't list their gates i
 | [213](https://kep.k8s.io/213) | `runAsGroup` | `src/kubelet/pod-volumes.lisp` `containerd-pod-security-context` sets CRI `run_as_group` from the Pod or container. **Test:** `pod-volumes-test.lisp` `effective-cri-identity-and-downward-environment-follow-pod-fields`. |
 | [1412](https://kep.k8s.io/1412) | Immutable Secrets and ConfigMaps | `src/resources/core-resources.lisp` `core-resource-immutable-p`: only metadata may change. **Test:** `core-resources-test.lisp` `immutable-core-resources-permit-only-metadata-updates`. |
 | [2200](https://kep.k8s.io/2200) | Block `externalIPs` | Stricter than upstream's default, on purpose: a new external IP needs `create` on `services/externalips` (`src/controllers/services.lisp` `confirm-service-external-ips-authorized`), against CVE-2020-8554; special and colliding addresses are refused. No test of the refusal; not listed in [security deviations](security-deviations.md). |
+| [1143](https://kep.k8s.io/1143) | Node role labels | Role labels have no special meaning; nodes can't write Node objects at all, which is stricter than NodeRestriction. A node labelled `node.kubernetes.io/exclude-from-external-load-balancers` is left out of the load balancer's published addresses (`service-lb-controller.lisp` `service-load-balancer-ingress`). **Test:** `service-lb-test.lisp` `service-lb-status-leaves-out-excluded-nodes`. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
 | [34](https://kep.k8s.io/34) | Sysctls | Validated (`pod-host-settings.lisp` `validate-pod-sysctls`) and passed to the sandbox; nodes accept only the safe set (`pod-forbidden-sysctl-failure`). **Tests:** `pod-runtime-gaps-test.lisp` `nodes-refuse-sysctls-beyond-the-safe-set`. | No `--allowed-unsafe-sysctls`, so unsafe ones can never be enabled. IPC sysctls aren't refused for `hostIPC` Pods. |
-| [1143](https://kep.k8s.io/1143) | Node role labels | Role labels have no special meaning; nodes can't write Node objects at all, which is stricter than NodeRestriction. | `node.kubernetes.io/exclude-from-external-load-balancers` is ignored: gr8s's load balancer publishes every ready node (`service-lb-controller.lisp` `service-load-balancer-ingress`). |
 | [1393](https://kep.k8s.io/1393) | Service account issuer discovery | `/.well-known/openid-configuration` and `/openid/v1/jwks` are served (`service-account-tokens.lisp` `openid-configuration-response`); the `system:service-account-issuer-discovery` ClusterRole exists. **Test:** `bootstrap-cluster-roles-grant-oidc-discovery-when-bound`. | No default binding of that role to `system:serviceaccounts`, so a workload verifying service account tokens in-cluster gets 403 on the JWKS unless an administrator binds it. |
 | [2411](https://kep.k8s.io/2411) | CRI container log rotation | `src/runtime/log-files.lisp` `rotate-log-file`, CRI `ReopenContainerLog`. **Test:** `pod-logs-test.lisp` `a-log-past-its-size-is-rotated-and-the-newest-kept`. | 10 MiB and 5 files are fixed; no `containerLogMaxSize` or `containerLogMaxFiles` setting. |
 
