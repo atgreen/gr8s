@@ -397,3 +397,23 @@
       (is (equal "widgets.example.test/v1" (gethash "apiVersion" object)))
       ;; Nothing from the schema, such as defaults, belongs on a bookmark.
       (is (null (gethash "spec" object))))))
+
+;; KEP-1693: a deprecated CRD version warns, with its own text or upstream's default.
+(test deprecated-crd-versions-warn-their-clients
+  (flet ((definition (&rest versions)
+           (gr8s.resources::core-object
+            "spec" (gr8s.resources::core-object
+                    "group" "example.com"
+                    "names" (gr8s.resources::core-object "kind" "Widget")
+                    "versions" (coerce versions 'vector))))
+         (version (name &rest fields) (apply #'gr8s.resources::core-object "name" name "served" t fields)))
+    (let ((crd (definition (version "v1alpha1" "deprecated" t)
+                           (version "v1beta1" "deprecated" t "deprecationWarning" "use v1, v1beta1 goes in 2027")
+                           (version "v1") (version "v2beta1") (version "v1beta2"))))
+      (is (null (gr8s.apiserver::crd-deprecation-warning crd "v1")))
+      (is (equal "use v1, v1beta1 goes in 2027" (gr8s.apiserver::crd-deprecation-warning crd "v1beta1")))
+      ;; The default names the newest served version that isn't deprecated, in Kubernetes order.
+      (is (equal "example.com/v1alpha1 Widget is deprecated; use example.com/v1 Widget"
+                 (gr8s.apiserver::crd-deprecation-warning crd "v1alpha1"))))
+    (is (equal "example.com/v1 Widget is deprecated"
+               (gr8s.apiserver::crd-deprecation-warning (definition (version "v1" "deprecated" t)) "v1")))))

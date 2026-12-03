@@ -337,6 +337,31 @@ group/version/kind, base64 encoded, with the core group spelled core."
                        :dry-run dry-run)))
                (scale-response (crd-scale-view (crd-api-view updated) definition))))))))))
 
+(defun crd-deprecation-warning (definition version)
+  "Return the warning a request for DEFINITION's VERSION carries when that version is deprecated, as
+upstream's CRD handler: its deprecationWarning, or by default `<group>/<version> <Kind> is
+deprecated`, naming the newest served version that isn't deprecated as the one to use."
+  (let* ((spec (gethash "spec" definition))
+         (versions (coerce (gethash "versions" spec #()) 'list))
+         (entry (find version versions :test #'equal :key (lambda (entry) (gethash "name" entry)))))
+    (when (and entry (eq t (gethash "deprecated" entry)))
+      (let ((custom (gethash "deprecationWarning" entry)))
+        (if (stringp custom)
+            custom
+            (let* ((group (gethash "group" spec))
+                   (kind (gethash "kind" (gethash "names" spec)))
+                   (current (sort (loop for other in versions
+                                        when (and (eq t (gethash "served" other)) (not (eq t (gethash "deprecated" other))))
+                                          collect (gethash "name" other))
+                                  #'crd-version-preferred-p)))
+              (format nil "~A/~A ~A is deprecated~@[; use ~A~]" group version kind
+                      (and current (format nil "~A/~A ~A" group (first current) kind)))))))))
+
+(defun crd-add-deprecation-warning (definition version)
+  "Warn the client when it uses a deprecated version of DEFINITION (KEP-1693)."
+  (let ((warning (crd-deprecation-warning definition version)))
+    (when warning (add-warning-header warning))))
+
 (defun dispatch-crd-request (store path method)
   "Handle one real served route using a store-scoped descriptor and version context."
   (let ((route (crd-special-route store path)))
@@ -357,6 +382,7 @@ group/version/kind, base64 encoded, with the core group spelled core."
                 (*crd-view-definition* definition) (*crd-request-version* version)
                 (*crd-view-store* store) (*crd-conversion-memo* (make-hash-table :test #'equal))
                 (resource (crd-custom-key definition)) (*crd-route* (list resource namespace name)))
+           (crd-add-deprecation-warning definition version)
            (when (and (equal "Namespaced" (gethash "scope" (gethash "spec" definition))) (null namespace)
                       (or name (not (eq method :get))))
              (core-resource-error 405 "MethodNotAllowed" "Namespaced writes require a namespace"))

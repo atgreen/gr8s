@@ -177,3 +177,13 @@ silently at run time too. Run it locally before every code push.
   subresource, needs `gr8s.resources::*crd-status-write*` bound to T around
   `update-core-resource`, as the HTTP status route does; otherwise the stored
   status is kept and the write silently changes nothing.
+
+## Match test results anywhere in the line
+Some tests write binary bytes to the shared output, which can glue the runner's `DONE N failed:`
+line onto the end of a garbled one, so `grep '^DONE'` misses it and a passing run looks cut short.
+Filter with `grep -a -o -E "(DONE [0-9]+ failed:.*|Running [0-9]+ tests|FAIL [A-Z0-9-]+)"`.
+
+## Rebase the other open PRs after each merge
+Every PR adds to the top of the CHANGELOG, so each merge leaves the other open PRs
+conflicting, and a conflicting PR gets no CI run. Merge with `~/scratch/merge-pr-wt.sh`
+(rebases in a spare worktree), then rebase the remaining open PRs straight away.

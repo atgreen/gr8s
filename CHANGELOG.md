@@ -167,6 +167,10 @@ meaning to.
   `system:service-account-issuer-discovery` is bound to `system:serviceaccounts` by
   default, as upstream's bootstrap policy does (KEP-1393). Workloads verifying service
   account tokens in-cluster got 403 unless an administrator bound it.
+- A request for a deprecated CustomResourceDefinition version carries a warning, as
+  upstream (KEP-1693): the version's `deprecationWarning`, or by default
+  `<group>/<version> <Kind> is deprecated; use <group>/<newest version> <Kind>`. The
+  fields were stored but never warned.
 - A node labelled `node.kubernetes.io/exclude-from-external-load-balancers` is left out
   of LoadBalancer Services' published addresses, as upstream leaves it out of load
   balancers (KEP-1143). Every ready node was published.
