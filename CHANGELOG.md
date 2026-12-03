@@ -158,6 +158,10 @@ meaning to.
 
 ### Fixed
 
+- Nodes take `--seccomp-default true`, the kubelet's `seccompDefault`: a container
+  that names no seccomp profile gets the runtime's default rather than `Unconfined`
+  (privileged containers excepted). It is off by default, as upstream's is; before,
+  operators had no way to confine such containers (KEP-2413).
 - A provisioned volume with `reclaimPolicy: Delete` keeps upstream's
   `kubernetes.io/pv-controller` finalizer until its storage has been deleted
   (KEP-2644). If the PV was deleted before its claim, or while Released, it was

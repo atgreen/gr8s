@@ -145,6 +145,11 @@ headers, and supports namespace, username, and RuntimeClass exemptions. These
 checks run alongside the existing typed `SecurityContext` validation rather
 than replacing it.
 
+A container that names no seccomp profile runs `Unconfined`, as upstream's
+kubelet does by default. `gr8s serve` and `gr8s agent` take
+`--seccomp-default true`, the kubelet's `seccompDefault`, to give such containers
+the runtime's default profile instead; privileged containers are left alone.
+
 `admissionregistration.k8s.io/v1` webhook configurations call their backends with
 AdmissionReview on API writes and Pod connections, over TLS verified against the
 `caBundle` and within `timeoutSeconds`, with rules, selectors, `failurePolicy`,

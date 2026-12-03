@@ -232,6 +232,21 @@
     (is (= gr8s.cri.v1::|+PROFILETYPE-RuntimeDefault+| (gr8s.cri.v1::profile-type (getf sandbox :seccomp))))
     (is (equal "s0:c1,c2" (gr8s.cri.v1::level (getf sandbox :selinux-options))))))
 
+(test seccomp-default-confines-containers-that-name-no-profile
+  ;; The kubelet's seccompDefault: off, an unset profile is Unconfined (no CRI profile);
+  ;; on, it is RuntimeDefault, except for privileged containers and explicit profiles.
+  (flet ((type-of-profile (context)
+           (let ((profile (gr8s.kubelet::cri-seccomp-profile context)))
+             (and profile (gr8s.cri.v1::profile-type profile)))))
+    (let ((gr8s.kubelet::*seccomp-default* nil))
+      (is (null (type-of-profile (gr8s.resources::core-object)))))
+    (let ((gr8s.kubelet::*seccomp-default* t))
+      (is (eql gr8s.cri.v1::|+PROFILETYPE-RuntimeDefault+| (type-of-profile (gr8s.resources::core-object))))
+      (is (null (type-of-profile (gr8s.resources::core-object "privileged" t))))
+      (is (eql gr8s.cri.v1::|+PROFILETYPE-Unconfined+|
+               (type-of-profile (gr8s.resources::core-object
+                                 "seccompProfile" (gr8s.resources::core-object "type" "Unconfined"))))))))
+
 (test runtime-default-seccomp-survives-the-cri-wire
   ;; RuntimeDefault is enum zero: the profile must still be present on the wire,
   ;; or containerd would silently run the container Unconfined.
