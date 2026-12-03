@@ -40,15 +40,17 @@ v1.37.2 tag of `kubernetes/kubernetes`. The scripts are in `scripts/kep-coverage
 git clone --depth 1 https://github.com/kubernetes/enhancements.git /tmp/enhancements
 git clone --depth 1 --branch v1.37.2 --filter=blob:none --sparse \
     https://github.com/kubernetes/kubernetes.git /tmp/k8s
-git -C /tmp/k8s sparse-checkout set --no-cone '/pkg/features/kube_features.go' \
-    '/staging/src/k8s.io/*/pkg/features/kube_features.go'
+git -C /tmp/k8s sparse-checkout set --no-cone '/pkg/features/*.go' \
+    '/staging/src/k8s.io/*/pkg/features/*.go'
 python3 -I scripts/kep-coverage/kep_metadata.py /tmp/enhancements keps.json
-python3 -I scripts/kep-coverage/feature_gates.py gates.json $(find /tmp/k8s -name kube_features.go)
+python3 -I scripts/kep-coverage/feature_gates.py gates.json $(find /tmp/k8s -path '*features/*.go' ! -name '*_test.go')
 ```
 
 For an older release, clone that release's tag and pass `--release` (for example
 `--release 1.36`): upstream removes a gate a few releases after it goes GA, so a
-newer source no longer lists it. A gate is dated by the release it reached its
+newer source no longer lists it. Before v1.33 most gates
+have no release in their spec; pass `--previous` with the output for the release
+before, and a gate is dated by when its stage changed. A gate is dated by the release it reached its
 stage in: upstream adds a second GA entry when it locks a gate to its default, and
 that later entry doesn't count. A KEP whose gates went GA in different releases is
 filed under the last one. Some kubelet KEPs add a CPU or topology manager policy

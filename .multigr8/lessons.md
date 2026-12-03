@@ -38,7 +38,11 @@ Document the next older release not yet reviewed.
 5. Gates matched to no KEP: `kep.yaml` names gates by their string value, and the
    script maps upstream's Go identifiers to it. A gate still unmatched has no KEP,
    or a KEP that misspells it. Find it by searching the KEP READMEs and note it.
-6. Kubelet CPU and topology manager options share a gate. Their stage is in
+6. Before v1.33, gate specs are partly in `pkg/features/versioned_kube_features.go`
+   and partly unversioned. Sparse-check out `pkg/features/*.go`, pass every file,
+   and pass `--previous` with the output for the release before. A suspiciously
+   small gate count means a file or format was missed.
+7. Kubelet CPU and topology manager options share a gate. Their stage is in
    `pkg/kubelet/cm/{cpumanager,topologymanager}/policy_options.go`
    (`stableOptions`), so add those files to the sparse checkout.
 
