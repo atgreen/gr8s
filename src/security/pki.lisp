@@ -336,21 +336,40 @@ TEXT is a string, or a function that writes the text to the stream it is given."
       (pki-fail "invalid-token-role" "Unknown join-token role ~A" role))
     name))
 
-(defun token-record-json (node-name salt digest state role)
-  "Serialize node and role binding, salted digest and one-time enrollment state."
+(defun token-record-json (node-name salt digest state role &key expires-at)
+  "Serialize node and role binding, salted digest, one-time enrollment state and,
+   when EXPIRES-AT (a universal time) is given, the time the token stops working."
   (let ((record (make-hash-table :test #'equal)))
     (setf (gethash "nodeName" record) node-name
           (gethash "role" record) (join-token-role-name role)
           (gethash "salt" record) (octets-to-hex salt)
           (gethash "digest" record) (octets-to-hex digest)
           (gethash "state" record) state)
+    (when expires-at (setf (gethash "expiresAt" record) expires-at))
     (with-output-to-string (stream)
       (com.inuoe.jzon:stringify record :stream stream))))
 
-(defun create-join-token (pki node-name &key (role :node))
-  "Persist a new unused node-and-role-bound token digest and return its one-time secret."
+(defun write-token-record-state (path record state)
+  "Durably move the token RECORD stored at PATH to STATE (\"used\" or \"revoked\"),
+   keeping every other field."
+  (setf (gethash "state" record) state)
+  (write-private-text-atomically
+   path (with-output-to-string (stream) (com.inuoe.jzon:stringify record :stream stream))))
+
+(defun join-token-identifier (token)
+  "The public half of TOKEN, which names its record; safe to log and to revoke by."
+  (nth-value 0 (split-join-token token)))
+
+(defun create-join-token (pki node-name &key (role :node) ttl)
+  "Persist a new unused node-and-role-bound token digest and return its one-time
+   secret. With TTL (seconds), the token is refused once that time has passed;
+   without, it never expires."
   (ensure-valid-node-name node-name)
-  (let ((role (join-token-role-name role)))
+  (when ttl
+    (unless (and (integerp ttl) (plusp ttl))
+      (pki-fail "invalid-token-ttl" "A join token's lifetime must be a positive number of seconds")))
+  (let ((role (join-token-role-name role))
+        (expires-at (and ttl (+ (get-universal-time) ttl))))
     (bt:with-lock-held ((cluster-pki-lock pki))
       (loop
         for identifier = (octets-to-hex (ironclad:random-data 12))
@@ -360,7 +379,8 @@ TEXT is a string, or a function that writes the text to the stream it is given."
           do (let* ((salt (ironclad:random-data 16))
                     (digest (token-digest salt secret)))
                (write-private-text-exclusively
-                path (token-record-json node-name salt digest "unused" role))
+                path (token-record-json node-name salt digest "unused" role
+                                        :expires-at expires-at))
                (return (format nil "~A.~A" identifier secret)))))))
 
 (defun split-join-token (token)
@@ -406,9 +426,29 @@ TEXT is a string, or a function that writes the text to the stream it is given."
                      (not (string= role (join-token-role-name expected-role))))
             (pki-fail "token-role-mismatch"
                       "Join token is bound to role ~A, not ~A" role expected-role)))
-        (unless (string= "unused" (gethash "state" record))
-          (pki-fail "token-already-used" "Join token has already been used"))
+        (let ((state (gethash "state" record)))
+          (when (equal state "revoked")
+            (pki-fail "token-revoked" "Join token was revoked"))
+          (unless (equal state "unused")
+            (pki-fail "token-already-used" "Join token has already been used")))
+        (let ((expires-at (gethash "expiresAt" record)))
+          (when (and expires-at
+                     (or (not (integerp expires-at)) (>= (get-universal-time) expires-at)))
+            (pki-fail "token-expired" "Join token has expired")))
         (values record path salt stored-digest)))))
+
+(defun revoke-join-token (pki identifier)
+  "Refuse the unused join token named by IDENTIFIER (its public half; see
+   JOIN-TOKEN-IDENTIFIER) from now on. Returns T when it was unused and is now
+   revoked, NIL when it was already used or revoked. Signals for an unknown token."
+  (bt:with-lock-held ((cluster-pki-lock pki))
+    (hex-to-octets identifier)
+    (unless (= 24 (length identifier))
+      (pki-fail "invalid-token" "Malformed join token identifier"))
+    (multiple-value-bind (record path) (load-token-record pki identifier)
+      (when (equal "unused" (gethash "state" record))
+        (write-token-record-state path record "revoked")
+        t))))
 
 (defun generate-node-key-and-csr (node-name private-key-path)
   "Reuse or create the private RSA node key and return its signed enrollment request."
@@ -510,16 +550,13 @@ TEXT is a string, or a function that writes the text to the stream it is given."
                (string-equal ca-fingerprint (cluster-pki-ca-fingerprint pki)))
     (pki-fail "ca-pin-mismatch" "Presented cluster CA fingerprint does not match"))
   (bt:with-lock-held ((cluster-pki-lock pki))
-    (multiple-value-bind (record path salt digest)
+    (multiple-value-bind (record path)
         (validate-token pki token node-name :expected-role :node)
       (multiple-value-bind (requested-subject subject-public-key)
           (parse-and-verify-node-csr csr node-name)
         (declare (ignore requested-subject))
         (wait-past-revocation revoked-through)
-        (setf (gethash "state" record) "used")
-        (write-private-text-atomically
-         path
-         (token-record-json node-name salt digest "used" (gethash "role" record)))
+        (write-token-record-state path record "used")
         (pure-tls/acme::wrap-pem
          "CERTIFICATE"
          (node-certificate-der pki (pure-tls/acme::encode-subject node-name) subject-public-key))))))

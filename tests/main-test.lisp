@@ -668,7 +668,22 @@ does; --kubelet-port moves them, and 0 turns them off."
         (declare (ignore secret))
         (let ((record (gr8s.security::load-token-record pki identifier)))
           (is (string= "worker-b" (gethash "nodeName" record)))
-          (is (string= "unused" (gethash "state" record))))))))
+          (is (string= "unused" (gethash "state" record)))
+          (is (<= (abs (- (gethash "expiresAt" record) (+ (get-universal-time) (* 24 60 60)))) 5)
+              "a token works for a day unless --ttl says otherwise")
+          (is (string= (gr8s.controllers::cm-rfc3339 (gethash "expiresAt" record))
+                       (gethash "expiresAt" result))))))))
+
+(test join-token-ttl-option
+  (flet ((ttl (&rest arguments)
+           (getf (parse-cli-options (list* "join-token" "--node-name" "worker-b" arguments)) :ttl)))
+    (is (= 86400 (ttl)))
+    (is (= 5400 (ttl "--ttl" "90m")))
+    (is (= 15 (ttl "--ttl" "15")))
+    (is (= (* 2 86400) (ttl "--ttl" "2d")))
+    (is (null (ttl "--ttl" "0")) "0 means the token never expires")
+    (dolist (bad '("1w" "" "h" "-5" "1.5h"))
+      (signals error (ttl "--ttl" bad)))))
 
 (test join-token-command-does-not-bootstrap-a-new-cluster
   (with-temporary-store (store path)
