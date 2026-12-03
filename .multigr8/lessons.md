@@ -187,3 +187,10 @@ Filter with `grep -a -o -E "(DONE [0-9]+ failed:.*|Running [0-9]+ tests|FAIL [A-
 Every PR adds to the top of the CHANGELOG, so each merge leaves the other open PRs
 conflicting, and a conflicting PR gets no CI run. Merge with `~/scratch/merge-pr-wt.sh`
 (rebases in a spare worktree), then rebase the remaining open PRs straight away.
+- Pods in the project namespace have no outbound network access, though the
+  cluster pulls their images. The sandbox reaches `github.com` but is refused
+  `release-assets.githubusercontent.com`, where release downloads redirect, so a
+  released gr8s binary can't be fetched here at all.
+- CI job logs can't be read from here, but check-run annotations can
+  (`gh api repos/atgreen/gr8s/check-runs/JOB/annotations`). A new CI job that must
+  be debugged from here should report its findings as `::error::` workflow commands.
