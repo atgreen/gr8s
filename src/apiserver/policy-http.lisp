@@ -98,7 +98,9 @@ allocatable amount given for one of them is the one charged."
     resources))
 
 (defun dispatch-node-status-request (store path method)
-  "Serve Node status, whose writes advertise the extended resources the scheduler charges."
+  "Serve Node status. A write advertises the extended resources the scheduler
+   charges, and sets status.addresses, which a cloud controller manager writes
+   (see UPDATE-NODE-STATUS-ADDRESSES); the rest of the status is the agent's."
   (let* ((name (node-status-route path))
          (current (node-api-object (get-node store name))))
     (when (eq method :get)
@@ -119,9 +121,12 @@ allocatable amount given for one of them is the one charged."
            (metadata (require-object (gethash "metadata" requested (core-object)) "metadata")))
       (when (and (gethash "name" metadata) (not (equal name (gethash "name" metadata))))
         (core-resource-error 400 "BadRequest" "Node status metadata does not match its URL"))
-      (let ((resources (node-status-extended-resources (require-object (gethash "status" requested (core-object)) "status"))))
+      (let* ((status (require-object (gethash "status" requested (core-object)) "status"))
+             (resources (node-status-extended-resources status))
+             (addresses (gr8s.resources::validate-node-status-addresses status)))
         (unless (core-resource-dry-run-p)
-          (update-node-extended-resources store name (and (plusp (hash-table-count resources)) resources))))
+          (update-node-extended-resources store name (and (plusp (hash-table-count resources)) resources))
+          (gr8s.resources::update-node-status-addresses store name addresses)))
       (json-response (node-api-object (get-node store name))))))
 
 (defun add-policy-openapi-paths (paths version)

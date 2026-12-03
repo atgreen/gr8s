@@ -114,6 +114,10 @@
   ;; The cloud provider's ID for the machine (spec.providerID), or NIL. Set once,
   ;; by the node's agent or an API write, and never changed afterwards.
   provider-id
+  ;; status.addresses written through nodes/status (a cloud controller manager's),
+  ;; as a vector of {type, address} objects, or NIL to derive them from the
+  ;; underlay address.
+  status-addresses
   (ready-p nil)
   ;; Why the node's container runtime is down while its agent still holds the
   ;; lease, or NIL. Not persisted: the next heartbeat reports it again.

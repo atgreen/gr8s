@@ -165,3 +165,7 @@ CI's suite step starts with `make check-undefined`, which fails the job in about
 any undefined function or variable (a STYLE-WARNING, so a grep for "caught WARNING" misses it).
 A cross-package call left unqualified is the usual cause, and inside `ignore-errors` it fails
 silently at run time too. Run it locally before every code push.
+- Before saying an API path isn't served, find its route the way the dispatcher
+  does. Node and other status subresources are routed early in `http.lisp` by
+  predicates such as `node-status-route` (in `policy-http.lisp`), so grepping for
+  the URL string finds only discovery. Request the path in a test first.

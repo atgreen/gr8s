@@ -151,3 +151,67 @@
       "a server that doesn't echo Metadata-Flavor: Google isn't GCE's")
     (signals error (resolve nil) "nothing answered")
     (is (equal "auto" (gr8s.server::parse-provider-id "auto")))))
+
+(test node-status-subresource-keeps-a-cloud-controller-managers-addresses
+  (with-core-api (store directory)
+    (gr8s.controllers::register-node
+     store (gr8s.model::make-node-record :id "w" :name "worker-a" :pod-cidr "10.88.0.0/24"
+                                         :underlay-address "192.0.2.10"))
+    (flet ((addresses (object)
+             (map 'list (lambda (address) (list (gethash "type" address) (gethash "address" address)))
+                  (gethash "addresses" (gethash "status" object))))
+           (patch (path object &optional (expected 200))
+             (check-core-status expected path :method :patch
+                                :content-type "application/merge-patch+json" :object object)))
+      (is (equal '(("InternalIP" "192.0.2.10"))
+                 (addresses (check-core-status 200 "/api/v1/nodes/worker-a/status")))
+          "GET nodes/status is served, with the underlay's address")
+      ;; A status patch about something else hands back the derived address; it
+      ;; mustn't freeze it, so the Node still follows its underlay.
+      (patch "/api/v1/nodes/worker-a/status"
+             (gr8s.resources::core-object
+              "status" (gr8s.resources::core-object
+                        "capacity" (gr8s.resources::core-object "example.com/dongle" "2"))))
+      (is (null (gr8s.model::node-record-status-addresses (gr8s.controllers::get-node store "worker-a"))))
+      (gr8s.controllers::update-node-underlay-address store "worker-a" "192.0.2.20")
+      (is (equal '(("InternalIP" "192.0.2.20"))
+                 (addresses (check-core-status 200 "/api/v1/nodes/worker-a/status"))))
+      (let ((cloud (vector (gr8s.resources::core-object "type" "InternalIP" "address" "10.0.0.5")
+                           (gr8s.resources::core-object "type" "ExternalIP" "address" "203.0.113.7")
+                           (gr8s.resources::core-object "type" "Hostname" "address" "ip-10-0-0-5"))))
+        (patch "/api/v1/nodes/worker-a/status"
+               (gr8s.resources::core-object
+                "spec" (gr8s.resources::core-object "unschedulable" t)
+                "status" (gr8s.resources::core-object "addresses" cloud)))
+        (let ((node (check-core-status 200 "/api/v1/nodes/worker-a")))
+          (is (equal '(("InternalIP" "10.0.0.5") ("ExternalIP" "203.0.113.7") ("Hostname" "ip-10-0-0-5"))
+                     (addresses node)))
+          (is (not (eq t (gethash "unschedulable" (gethash "spec" node))))
+              "a status write leaves the spec alone"))
+        ;; The agent's heartbeats and a restart keep them.
+        (gr8s.controllers::mark-node-ready store "worker-a" (+ (get-universal-time) 2208988800))
+        (is (equal "10.0.0.5" (gethash "address" (aref (gr8s.model::node-record-status-addresses
+                                                        (gr8s.controllers::get-node store "worker-a")) 0))))
+        (is (equal "203.0.113.7"
+                   (gethash "address" (aref (gr8s.model::node-record-status-addresses
+                                             (gr8s.controllers::get-node (open-store directory) "worker-a"))
+                                            1))))
+        ;; Upstream refuses a repeated address.
+        (let ((refused (patch "/api/v1/nodes/worker-a/status"
+                              (gr8s.resources::core-object
+                               "status" (gr8s.resources::core-object
+                                         "addresses" (vector (aref cloud 0) (aref cloud 0))))
+                              422)))
+          (is (search "status.addresses[1]: Duplicate value" (gethash "message" refused)))))
+      ;; What a cloud controller manager also does, through the Node itself.
+      (patch "/api/v1/nodes/worker-a"
+             (gr8s.resources::core-object
+              "metadata" (gr8s.resources::core-object
+                          "labels" (gr8s.resources::core-object
+                                    "topology.kubernetes.io/region" "us-east-1"
+                                    "topology.kubernetes.io/zone" "us-east-1a"
+                                    "node.kubernetes.io/instance-type" "m6i.large"))
+              "spec" (gr8s.resources::core-object "providerID" +test-provider-id+)))
+      (let ((node (check-core-status 200 "/api/v1/nodes/worker-a")))
+        (is (equal "us-east-1a" (gethash "topology.kubernetes.io/zone" (gethash "labels" (gethash "metadata" node)))))
+        (is (equal +test-provider-id+ (gethash "providerID" (gethash "spec" node))))))))
