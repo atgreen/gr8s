@@ -8,6 +8,14 @@ implements them, with evidence. [kep-loop.md](kep-loop.md) is the standing goal:
 document the remaining releases, rank the gaps into a work list, then implement
 them one pull request at a time. Run it with `/loop` as that file says.
 
+## Standing goal: cloud node provisioning
+
+[cloud-provisioning-loop.md](cloud-provisioning-loop.md) works the work list in
+[docs/design-cloud-node-provisioning.md](../docs/design-cloud-node-provisioning.md):
+workers that cloud machines provide and remove on demand, through Cluster API.
+Node certificates have no revocation check yet, and join tokens don't expire
+(work items C1, C2): don't rely on either until those merge.
+
 ## Documenting a release
 
 Document the next older release not yet reviewed.
