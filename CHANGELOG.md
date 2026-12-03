@@ -162,6 +162,13 @@ meaning to.
   that names no seccomp profile gets the runtime's default rather than `Unconfined`
   (privileged containers excepted). It is off by default, as upstream's is; before,
   operators had no way to confine such containers (KEP-2413).
+- `jobs/status` writes are validated as upstream validates them (KEP-4368):
+  non-negative counts, `completionTime` only with `Complete`, `Failed` only after
+  `FailureTarget`, no active or terminating Pods once finished, well-formed and
+  non-overlapping index sets, and no taking back a terminal condition or lowering a
+  counter. Each rule applies when the fields it reads change, as upstream's does.
+  Only the status's shape was checked, so an external controller (`managedBy`) could
+  write contradictory terminal state that CronJobs and TTL cleanup then acted on.
 - A provisioned volume with `reclaimPolicy: Delete` keeps upstream's
   `kubernetes.io/pv-controller` finalizer until its storage has been deleted
   (KEP-2644). If the PV was deleted before its claim, or while Released, it was
