@@ -607,7 +607,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
 
 (defun parse-provider-id (value)
   "The --provider-id VALUE, the cloud provider's ID for this machine, which the
-   Node carries as spec.providerID (aws:///us-east-1a/i-0123..., gce://project/zone/name)."
+   Node carries as spec.providerID (aws:///us-east-1a/i-0123..., gce://project/zone/name),
+   or \"auto\" to read it from the cloud's instance metadata when the agent starts."
   (unless (and (stringp value) (plusp (length value)) (<= (length value) 1024)
                (every (lambda (c) (char< #\Space c (code-char 127))) value))
     (error "--provider-id must be 1 to 1024 printable characters without spaces"))
@@ -2812,9 +2813,13 @@ agent masquerades Pod->apiserver traffic toward.")
           ;; serve's own agent on a single-machine server keeps these on loopback (podster-o7bo).
           (listener-address (getf options :listener-address "0.0.0.0")))
       ;; The hello reports it; the control plane records it once (spec.providerID).
-      (if (getf options :provider-id)
-          (setf (gethash node-name gr8s.agent::*agent-provider-ids*) (getf options :provider-id))
-          (remhash node-name gr8s.agent::*agent-provider-ids*))
+      (let ((provider-id (getf options :provider-id)))
+        (when (equal provider-id "auto")
+          (setf provider-id (gr8s.agent::provider-id-from-instance-metadata))
+          (format t "~&gr8s agent: provider ID ~A from instance metadata~%" provider-id))
+        (if provider-id
+            (setf (gethash node-name gr8s.agent::*agent-provider-ids*) provider-id)
+            (remhash node-name gr8s.agent::*agent-provider-ids*)))
       (unless (and (probe-file private-key)
                    (probe-file certificate)
                    (probe-file ca-certificate))
@@ -4824,7 +4829,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--token-file FILE" "Read the join token from FILE, kept out of the process list (or set GR8S_JOIN_TOKEN)")
                         ("--node-name NAME" "Node name") ("--state-directory DIR" "Folder holding node state")
                         ("--node-address IPV4" "Node address to advertise")
-                        ("--provider-id ID" "The cloud provider's ID for this machine, set once as the Node's spec.providerID")
+                        ("--provider-id ID" "The cloud provider's ID for this machine, set once as the Node's spec.providerID; auto reads it from AWS, Azure or GCE instance metadata")
                         ("--node-gateway IPV4" "Link-local node gateway, as the server's (default 169.254.1.1, or 169.254.2.1 inside a gr8s Pod or VM)")
                         ("--kubelet-port PORT" "Port of the kubelet's endpoints (default 10250; 0 turns them off)")
                         ("--wireguard-endpoint NAME=IPV4:PORT" "WireGuard endpoint; repeatable")

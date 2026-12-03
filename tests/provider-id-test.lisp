@@ -101,3 +101,53 @@
                         (gr8s.model::node-record-provider-id (gr8s.controllers::get-node store "worker-p")))))
         (remhash "worker-p" gr8s.agent::*agent-provider-ids*)
         (gr8s.apiserver::stop-node-grpc-server server)))))
+
+(defun fake-instance-metadata (answers)
+  "A metadata fetch answering ANSWERS, a list of (METHOD PATH BODY &key HEADERS REQUIRE),
+   where REQUIRE is a request header (name . value) the answer insists on. Anything
+   else gets no answer, as from an unreachable service."
+  (lambda (method path headers)
+    (let ((answer (find-if (lambda (answer)
+                             (and (eq method (first answer)) (equal path (second answer))))
+                           answers)))
+      (when answer
+        (destructuring-bind (method path body &key response-headers require) answer
+          (declare (ignore method path))
+          (if (and require (not (equal (cdr require) (cdr (assoc (car require) headers :test #'equal)))))
+              (values "denied" 401 nil)
+              (values body 200 response-headers)))))))
+
+(test provider-id-auto-reads-each-clouds-instance-metadata
+  (flet ((resolve (answers)
+           (gr8s.agent::provider-id-from-instance-metadata
+            :fetch (fake-instance-metadata answers) :attempts 1 :delay 0)))
+    (let ((token '("X-aws-ec2-metadata-token" . "tok")))
+      (is (equal "aws:///us-east-1a/i-0123456789abcdef0"
+                 (resolve `((:put "/latest/api/token" "tok"
+                             :require ("X-aws-ec2-metadata-token-ttl-seconds" . "60"))
+                            (:get "/latest/meta-data/placement/availability-zone" "us-east-1a"
+                             :require ,token)
+                            (:get "/latest/meta-data/instance-id" "i-0123456789abcdef0"
+                             :require ,token))))
+          "AWS IMDSv2, as CAPA's GenerateProviderID formats it"))
+    (is (equal "azure:///subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/vm-0"
+               (resolve '((:get "/metadata/instance/compute?api-version=2021-02-01"
+                           "{\"resourceId\":\"/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/vm-0\"}"
+                           :require ("Metadata" . "true")))))
+        "Azure: azure:// and the VM's resource ID, as CAPZ does")
+    (let ((google '((:metadata-flavor . "Google"))))
+      (is (equal "gce://my-project/us-central1-a/vm-1"
+                 (resolve `((:get "/computeMetadata/v1/project/project-id" "my-project"
+                             :response-headers ,google :require ("Metadata-Flavor" . "Google"))
+                            (:get "/computeMetadata/v1/instance/zone" "projects/123/zones/us-central1-a"
+                             :response-headers ,google :require ("Metadata-Flavor" . "Google"))
+                            (:get "/computeMetadata/v1/instance/name" "vm-1"
+                             :response-headers ,google :require ("Metadata-Flavor" . "Google")))))
+          "GCE, as CAPG does, keeping only the zone's last part"))
+    (signals error
+      (resolve '((:get "/computeMetadata/v1/project/project-id" "p")
+                 (:get "/computeMetadata/v1/instance/zone" "z")
+                 (:get "/computeMetadata/v1/instance/name" "n")))
+      "a server that doesn't echo Metadata-Flavor: Google isn't GCE's")
+    (signals error (resolve nil) "nothing answered")
+    (is (equal "auto" (gr8s.server::parse-provider-id "auto")))))

@@ -501,6 +501,7 @@
                               ;; agent/package is hoisted earlier (see above).
                               :components ((:file "integration")
                                            (:file "session")
+                                           (:file "provider-id")
                                            (:file "runtime")
                                            (:file "gateway-config")
                                            (:file "trace")
