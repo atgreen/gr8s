@@ -171,3 +171,44 @@
   (let ((spec (gr8s.resources::core-object "backoffLimit" 0 "completions" 1 "parallelism" 1)))
     (is (null (gr8s.controllers::job-terminal-decision spec (gr8s.resources::core-object) 0 nil 1)))
     (is (equal "Failed" (gr8s.controllers::job-terminal-decision spec (gr8s.resources::core-object) 1 nil 1)))))
+
+(test job-status-writes-are-validated-as-upstream
+  ;; KEP-4368: with managedBy, external controllers write Job status, so the API server
+  ;; refuses contradictory status, checking each rule when the fields it reads change.
+  (labels ((job (&rest status)
+             (let ((object (batch-test-job)))
+               (setf (gethash "status" object) (apply #'gr8s.resources::core-object status))
+               object))
+           (condition (type) (gr8s.resources::core-object "type" type "status" "True"))
+           (refused (new old)
+             (handler-case (progn (gr8s.resources::validate-job-status-update new old) nil)
+               (gr8s.model:kubernetes-error (e) (= 422 (gr8s.model:kubernetes-error-status-code e))))))
+    (let ((running (job "active" 1 "startTime" "2026-01-01T00:00:00Z")))
+      ;; An ordinary update passes.
+      (is-false (refused (job "active" 2 "startTime" "2026-01-01T00:00:00Z") running))
+      ;; completionTime without Complete, negative counts, more ready than active.
+      (is-true (refused (job "active" 1 "startTime" "2026-01-01T00:00:00Z" "completionTime" "2026-01-01T01:00:00Z") running))
+      (is-true (refused (job "active" -1 "startTime" "2026-01-01T00:00:00Z") running))
+      (is-true (refused (job "active" 1 "ready" 2 "startTime" "2026-01-01T00:00:00Z") running))
+      ;; Failed needs FailureTarget first, and a finished Job has no active Pods.
+      (is-true (refused (job "active" 0 "startTime" "2026-01-01T00:00:00Z" "conditions" (vector (condition "Failed"))) running))
+      (is-true (refused (job "active" 1 "startTime" "2026-01-01T00:00:00Z"
+                             "conditions" (vector (condition "FailureTarget") (condition "Failed"))) running))
+      (let ((done (job "active" 0 "startTime" "2026-01-01T00:00:00Z"
+                       "conditions" (vector (condition "FailureTarget") (condition "Failed")))))
+        (is-false (refused done running))
+        ;; A terminal condition can't be taken back, nor a counter lowered.
+        (is-true (refused (job "active" 0 "startTime" "2026-01-01T00:00:00Z"
+                               "conditions" (vector (condition "FailureTarget"))) done))
+        (is-true (refused (job "active" 0 "failed" 0 "startTime" "2026-01-01T00:00:00Z"
+                               "conditions" (vector (condition "FailureTarget") (condition "Failed")))
+                          (job "active" 0 "failed" 3 "startTime" "2026-01-01T00:00:00Z"
+                               "conditions" (vector (condition "FailureTarget") (condition "Failed")))))))
+    ;; completedIndexes only for Indexed Jobs, and within completions.
+    (let ((indexed (job "active" 1)) (next (job "active" 1 "completedIndexes" "0-2")))
+      (setf (gethash "completionMode" (gethash "spec" indexed)) "Indexed" (gethash "completions" (gethash "spec" indexed)) 3
+            (gethash "completionMode" (gethash "spec" next)) "Indexed" (gethash "completions" (gethash "spec" next)) 3)
+      (is-false (refused next indexed))
+      (setf (gethash "completedIndexes" (gethash "status" next)) "0-5")
+      (is-true (refused next indexed)))
+    (is-true (refused (job "active" 1 "completedIndexes" "0") (job "active" 1)))))

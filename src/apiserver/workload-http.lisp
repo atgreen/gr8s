@@ -93,6 +93,7 @@ An APPLIED write brings the ownership it recorded; any other write's manager com
         (when (and (gethash "name" metadata) (not (equal name (gethash "name" metadata))))
           (core-resource-error 400 "BadRequest" "metadata.name does not match request name"))
         (setf (gethash "status" copy) (copy-core-object status))
+        (when (equal resource "jobs") (gr8s.resources::validate-job-status-update copy existing))
         ;; Kubernetes status writes may also change these, but never the spec.
         (dolist (field '("labels" "annotations"))
           (multiple-value-bind (value present) (gethash field metadata)
