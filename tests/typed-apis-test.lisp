@@ -128,6 +128,39 @@
         (typed-check 200 item :method :put :object held))
       (typed-check 404 item))))
 
+;; KEP-4816: firstAvailable subrequests are validated and defaulted like exact requests.
+(test dra-subrequests-are-validated-and-defaulted
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (labels ((claim (&rest subrequests)
+               (gr8s.resources::core-object
+                "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+                "metadata" (gr8s.resources::core-object "name" "device" "namespace" "default")
+                "spec" (gr8s.resources::core-object
+                        "devices" (gr8s.resources::core-object
+                                   "requests" (vector (gr8s.resources::core-object
+                                                       "name" "gpu" "firstAvailable" (coerce subrequests 'vector)))))))
+             (sub (name &rest fields)
+               (apply #'gr8s.resources::core-object "name" name "deviceClassName" "accelerator" fields))
+             (normalize (object)
+               (gr8s.resources::normalize-typed-api-resource "resourceclaims" object "default" "device" store))
+             (refused-p (object)
+               (handler-case (progn (normalize object) nil) (error () t))))
+      (let* ((stored (normalize (claim (sub "large") (sub "every" "allocationMode" "All"))))
+             (subrequests (gethash "firstAvailable"
+                                   (aref (gethash "requests" (gethash "devices" (gethash "spec" stored))) 0))))
+        (is (equal "ExactCount" (gethash "allocationMode" (aref subrequests 0))))
+        (is (eql 1 (gethash "count" (aref subrequests 0))))
+        (is (null (gethash "count" (aref subrequests 1)))))
+      (is-true (refused-p (claim (sub "Bad_Name"))))
+      (is-true (refused-p (claim (sub "twin") (sub "twin"))))
+      (is-true (refused-p (claim (gr8s.resources::core-object "name" "classless"))))
+      (is-true (refused-p (claim (sub "zero" "count" 0))))
+      (is-true (refused-p (claim (sub "all" "allocationMode" "All" "count" 2))))
+      (is-true (refused-p (claim (sub "odd" "allocationMode" "Some"))))
+      (is-false (refused-p (apply #'claim (loop for i below 8 collect (sub (format nil "s~D" i))))))
+      (is-true (refused-p (apply #'claim (loop for i below 9 collect (sub (format nil "s~D" i)))))))))
+
 (test dra-admin-access-requires-the-namespace-opt-in-label
   (with-temporary-store (store path)
     (declare (ignore path))
