@@ -170,6 +170,11 @@ meaning to.
   sync, as upstream's controller sets them (KEP-1847). They were reconciled only
   under `whenScaled: Delete`, so turning `whenDeleted` from Delete to Retain left the
   set owning its claims, and deleting the set still deleted their data.
+- Claims for generic ephemeral volumes are admitted against ResourceQuota, as
+  upstream's controller creates them through the API (KEP-1698). They were written
+  straight to the store, so creating Pods got claims and storage past a namespace's
+  `persistentvolumeclaims` and `requests.storage` limits. A claim over quota waits
+  and is tried again.
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the

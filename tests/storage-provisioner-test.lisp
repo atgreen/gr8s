@@ -550,6 +550,29 @@
       (gr8s.store::remove-pod store "default" "worker")
       (is-true (gr8s.controllers::api-object-orphaned-p store (claim-object store "worker-scratch"))))))
 
+(test generic-ephemeral-claims-are-held-to-resource-quota
+  ;; Upstream's ephemeral volume controller creates claims through the API, so quota
+  ;; admission counts them; Pods must not get claims past a namespace's limit.
+  (with-temporary-store (store path)
+    (values path)
+    (gr8s.resources::create-core-resource store "storageclasses" (nfs-class) nil)
+    (gr8s.resources::create-core-resource
+     store "resourcequotas"
+     (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "claims")
+                                  "spec" (gr8s.resources::core-object
+                                          "hard" (gr8s.resources::core-object "persistentvolumeclaims" "1")))
+     "default")
+    (create-pod store (ephemeral-test-pod "first"))
+    (create-pod store (ephemeral-test-pod "second"))
+    (flet ((claims ()
+             (loop for key being the hash-keys of (gr8s.store::pod-store-resources store)
+                   when (equal "persistentvolumeclaims" (first key)) collect (third key))))
+      (gr8s.resources::reconcile-storage-bindings store)
+      (is (= 1 (length (claims))))
+      ;; A later pass still holds the second claim back while the quota is used up.
+      (gr8s.resources::reconcile-storage-bindings store)
+      (is (= 1 (length (claims)))))))
+
 (test generic-ephemeral-volumes-never-adopt-an-existing-claim
   (with-temporary-store (store path)
     (values path)

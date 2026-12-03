@@ -143,6 +143,10 @@
         ((equal resource "persistentvolumeclaims") (quota-claim-usage name object))
         (t 1)))
 
+(defvar *quota-resource-index* nil
+  "The resource index quota usage is counted over, when not the store's own: a controller
+admitting several objects in one pass counts the ones it has already added.")
+
 (defun quota-used-amount-unlocked (store namespace spec name)
   "Sum hard resource NAME over NAMESPACE's live objects, or return NIL when NAME is untracked."
   (let ((resource (quota-key-resource name)))
@@ -151,7 +155,8 @@
           (loop for pod being the hash-values of (pod-store-pods store)
                 when (and (equal namespace (pod-namespace pod)) (quota-pod-charged-p store pod))
                   sum (quota-object-usage spec name resource (pod-to-object pod)))
-          (loop for key being the hash-keys of (pod-store-resources store) using (hash-value object)
+          (loop for key being the hash-keys of (or *quota-resource-index* (pod-store-resources store))
+                  using (hash-value object)
                 when (and (equal resource (first key)) (equal namespace (second key)))
                   sum (quota-object-usage spec name resource object))))))
 
