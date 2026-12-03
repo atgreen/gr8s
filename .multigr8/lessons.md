@@ -120,4 +120,7 @@ Document the next older release not yet reviewed.
 - The job logs are served from `productionresultssa0.blob.core.windows.net`, which
   this sandbox can't reach; the check-run annotations give only the exit code. Judge
   a failure by its duration, and reproduce locally.
+- GitHub starts no `pull_request` run while a pull request conflicts with `main`
+  (`mergeable_state` dirty): rebase a pull request as soon as one before it merges,
+  or it waits with no CI at all.
 
