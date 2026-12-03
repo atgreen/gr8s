@@ -175,6 +175,9 @@ meaning to.
   straight to the store, so creating Pods got claims and storage past a namespace's
   `persistentvolumeclaims` and `requests.storage` limits. A claim over quota waits
   and is tried again.
+- Ephemeral containers may not set `resources` or mount with `subPath` or
+  `subPathExpr`, as upstream refuses (KEP-277). gr8s accepted resources and applied
+  them to the debug container.
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the
