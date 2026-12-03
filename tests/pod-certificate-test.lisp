@@ -122,6 +122,47 @@
               (is (search "BEGIN CERTIFICATE" chain))
               (is (string= bundle (gr8s.kubelet::pod-certificate-credential-bundle key chain))))))))))
 
+(test pod-certificate-rotates-at-begin-refresh-at
+  ;; KEP-4317: past beginRefreshAt the kubelet asks for the next certificate under a fresh
+  ;; key, keeps serving the current one until it is issued, then switches.
+  (with-projection (runtime store directory)
+    (let* ((pod (create-pod store (projection-pod *pod-certificate-volume*)))
+           (volume (aref (gethash "volumes" (gethash "spec" (gr8s.model::pod-to-object pod))) 0)))
+      (flet ((issue (claim leaf begin)
+               (let ((name (getf claim :name)))
+                 (gr8s.resources::create-core-resource
+                  store "podcertificaterequests"
+                  (gr8s.kubelet::build-pod-certificate-request :name name :namespace "sonobuoy"
+                                                               :signer-name "podidentity.podcert.ate.dev/identity"
+                                                               :pkix-public-key (getf claim :pkix-public-key)
+                                                               :pod-name "projected" :pod-uid (gr8s.model::pod-uid pod))
+                  "sonobuoy")
+                 (gr8s.resources::update-core-resource store "podcertificaterequests" "sonobuoy" name
+                   (lambda (current)
+                     (setf (gethash "status" current)
+                           (gr8s.resources::core-object
+                            "certificateChain" (format nil "-----BEGIN CERTIFICATE-----~%~A~%-----END CERTIFICATE-----~%" leaf)
+                            "beginRefreshAt" begin))
+                     current))))
+             (chain-text ()
+               (trivial-utf-8:utf-8-bytes-to-string
+                (second (find "chain.pem" (gr8s.kubelet::pod-volume-desired-files runtime pod volume)
+                              :key #'first :test #'equal)))))
+        (signals gr8s.runtime::runtime-error (gr8s.kubelet::pod-volume-desired-files runtime pod volume))
+        ;; Issued with its refresh time already past.
+        (issue (first (gr8s.kubelet::node-pending-pod-certificate-claims store)) "FIRST" "2000-01-01T00:00:00Z")
+        (is (search "FIRST" (chain-text)))
+        ;; A second claim, for the next certificate, under a new name and key.
+        (let ((claims (gr8s.kubelet::node-pending-pod-certificate-claims store)))
+          (is (= 2 (length claims)))
+          (is (string/= (getf (first claims) :name) (getf (second claims) :name)))
+          (is (string/= (getf (first claims) :stub-pkcs10-request) (getf (second claims) :stub-pkcs10-request)))
+          ;; Once the next one is issued, the volume carries it.
+          (issue (find-if (lambda (claim) (search "-1" (getf claim :name) :from-end t)) claims)
+                 "SECOND" "2999-01-01T00:00:00Z")
+          (is (search "SECOND" (chain-text)))
+          (is (= 1 (length (gr8s.kubelet::node-pending-pod-certificate-claims store)))))))))
+
 ;;; --- control plane: claim -> request, built-in signer -----------------------
 
 (defun pod-certificate-pod-on (node)
