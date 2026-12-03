@@ -140,3 +140,8 @@ Document the next older release not yet reviewed.
   `*internal-stored-resource-types*`. Without it, writes and Raft replication still
   work, but the next restart fails with "Invalid stored resource kind". Test a
   reopen of the store, not just the write.
+- Some tests stand in for HA with a hand-made `pod-store-consensus-commit-fn`
+  whose `ecase` knows only the commands that code path used to make. A change that
+  adds a core write to that path needs `:core-delta` added there
+  (`gr8s.resources::install-core-state-delta`). Grep `tests/` for
+  `consensus-commit-fn` next to the code you touched.

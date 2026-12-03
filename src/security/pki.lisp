@@ -407,35 +407,63 @@ TEXT is a string, or a function that writes the text to the stream it is given."
       (error ()
         (pki-fail "invalid-token" "Unreadable join-token record")))))
 
+(defun check-token-record (record secret node-name &key expected-role)
+  "Check a stored token RECORD against the presented SECRET: digest, exact node and
+   optional role binding, unused state, and expiry. Signals a PKI failure naming
+   the first check that fails; returns RECORD's salt and digest otherwise."
+  (let* ((salt (hex-to-octets (gethash "salt" record)))
+         (stored-digest (hex-to-octets (gethash "digest" record)))
+         (presented-digest (token-digest salt secret)))
+    (unless (ironclad:constant-time-equal stored-digest presented-digest)
+      (pki-fail "invalid-token" "Join token secret does not match"))
+    (unless (string= node-name (gethash "nodeName" record))
+      (pki-fail "node-name-mismatch" "Join token belongs to a different node"))
+    (let ((role (gethash "role" record)))
+      (unless role
+        (pki-fail "invalid-token-role" "Legacy unscoped join tokens are not accepted"))
+      (join-token-role-name role)
+      (when (and expected-role
+                 (not (string= role (join-token-role-name expected-role))))
+        (pki-fail "token-role-mismatch"
+                  "Join token is bound to role ~A, not ~A" role expected-role)))
+    (let ((state (gethash "state" record)))
+      (when (equal state "revoked")
+        (pki-fail "token-revoked" "Join token was revoked"))
+      (when (equal state "published")
+        (pki-fail "token-published"
+                  "Join token is held by the replicated control plane, not this file"))
+      (unless (equal state "unused")
+        (pki-fail "token-already-used" "Join token has already been used")))
+    (let ((expires-at (gethash "expiresAt" record)))
+      (when (and expires-at
+                 (or (not (integerp expires-at)) (>= (get-universal-time) expires-at)))
+        (pki-fail "token-expired" "Join token has expired")))
+    (values salt stored-digest)))
+
 (defun validate-token (pki token node-name &key expected-role)
-  "Check secret digest, exact node and optional role binding, and unused state."
+  "Check TOKEN against its record in PKI's token directory (see CHECK-TOKEN-RECORD)."
   (multiple-value-bind (identifier secret) (split-join-token token)
     (multiple-value-bind (record path) (load-token-record pki identifier)
-      (let* ((salt (hex-to-octets (gethash "salt" record)))
-             (stored-digest (hex-to-octets (gethash "digest" record)))
-             (presented-digest (token-digest salt secret)))
-        (unless (ironclad:constant-time-equal stored-digest presented-digest)
-          (pki-fail "invalid-token" "Join token secret does not match"))
-        (unless (string= node-name (gethash "nodeName" record))
-          (pki-fail "node-name-mismatch" "Join token belongs to a different node"))
-        (let ((role (gethash "role" record)))
-          (unless role
-            (pki-fail "invalid-token-role" "Legacy unscoped join tokens are not accepted"))
-          (join-token-role-name role)
-          (when (and expected-role
-                     (not (string= role (join-token-role-name expected-role))))
-            (pki-fail "token-role-mismatch"
-                      "Join token is bound to role ~A, not ~A" role expected-role)))
-        (let ((state (gethash "state" record)))
-          (when (equal state "revoked")
-            (pki-fail "token-revoked" "Join token was revoked"))
-          (unless (equal state "unused")
-            (pki-fail "token-already-used" "Join token has already been used")))
-        (let ((expires-at (gethash "expiresAt" record)))
-          (when (and expires-at
-                     (or (not (integerp expires-at)) (>= (get-universal-time) expires-at)))
-            (pki-fail "token-expired" "Join token has expired")))
-        (values record path salt stored-digest)))))
+      (multiple-value-bind (salt digest)
+          (check-token-record record secret node-name :expected-role expected-role)
+        (values record path salt digest)))))
+
+(defun local-unused-join-tokens (pki &key (role "node"))
+  "The unused, unexpired tokens of ROLE in PKI's token directory, as a list of
+   (identifier record path). A record that can't be read yet (the CLI may be
+   writing it) is skipped, to be found next time."
+  (let ((now (get-universal-time)))
+    (loop for path in (directory (merge-pathnames "*.json" (cluster-pki-token-directory pki)))
+          for identifier = (pathname-name path)
+          for record = (and (= 24 (length identifier))
+                            (every (lambda (c) (digit-char-p c 16)) identifier)
+                            (handler-case (com.inuoe.jzon:parse path) (error () nil)))
+          when (and (hash-table-p record)
+                    (equal "unused" (gethash "state" record))
+                    (equal role (gethash "role" record))
+                    (let ((expires-at (gethash "expiresAt" record)))
+                      (or (null expires-at) (and (integerp expires-at) (< now expires-at)))))
+            collect (list identifier record path))))
 
 (defun revoke-join-token (pki identifier)
   "Refuse the unused join token named by IDENTIFIER (its public half; see
@@ -541,25 +569,37 @@ TEXT is a string, or a function that writes the text to the stream it is given."
      (cluster-pki-ca-private-key pki)
      :issuer-certificate (cluster-pki-ca-certificate pki))))
 
+(defun check-ca-pin (pki ca-fingerprint)
+  "Refuse an enrollment whose CA-FINGERPRINT pin isn't PKI's cluster CA."
+  (unless (and (stringp ca-fingerprint)
+               (string-equal ca-fingerprint (cluster-pki-ca-fingerprint pki)))
+    (pki-fail "ca-pin-mismatch" "Presented cluster CA fingerprint does not match")))
+
 (defun enroll-node-csr (pki node-name token ca-fingerprint csr &key revoked-through)
   "Issue only the validated internal node name and key; requested subject attributes
    cannot grant API user groups. With REVOKED-THROUGH, the time NODE-NAME's earlier
-   certificates were revoked, the new one is signed after it, so it is accepted."
+   certificates were revoked, the new one is signed after it, so it is accepted.
+   The token is checked and spent in PKI's token directory: a single server's way.
+   An HA member spends replicated tokens instead (ENROLL-NODE-WITH-REPLICATED-TOKEN)."
   (ensure-valid-node-name node-name)
-  (unless (and (stringp ca-fingerprint)
-               (string-equal ca-fingerprint (cluster-pki-ca-fingerprint pki)))
-    (pki-fail "ca-pin-mismatch" "Presented cluster CA fingerprint does not match"))
+  (check-ca-pin pki ca-fingerprint)
   (bt:with-lock-held ((cluster-pki-lock pki))
     (multiple-value-bind (record path)
         (validate-token pki token node-name :expected-role :node)
-      (multiple-value-bind (requested-subject subject-public-key)
-          (parse-and-verify-node-csr csr node-name)
-        (declare (ignore requested-subject))
-        (wait-past-revocation revoked-through)
-        (write-token-record-state path record "used")
-        (pure-tls/acme::wrap-pem
-         "CERTIFICATE"
-         (node-certificate-der pki (pure-tls/acme::encode-subject node-name) subject-public-key))))))
+      (parse-and-verify-node-csr csr node-name)
+      (wait-past-revocation revoked-through)
+      (write-token-record-state path record "used")
+      (sign-node-csr pki node-name csr))))
+
+(defun sign-node-csr (pki node-name csr)
+  "Sign CSR as NODE-NAME's internal node certificate. Its caller has already
+   checked the right to: a spent join token, or an authenticated renewal."
+  (multiple-value-bind (requested-subject subject-public-key)
+      (parse-and-verify-node-csr csr node-name)
+    (declare (ignore requested-subject))
+    (pure-tls/acme::wrap-pem
+     "CERTIFICATE"
+     (node-certificate-der pki (pure-tls/acme::encode-subject node-name) subject-public-key))))
 
 (defun renew-authenticated-node-csr (pki node-name authenticated-certificate csr &key revoked-through)
   "Renew the exact identity proven by an authenticated node session and CSR. A
