@@ -74,9 +74,10 @@ machine. Nothing else.
 5. **Publish.** It stores the user data in a Secret and sets
    `status.dataSecretName` and `ready`. The infrastructure provider waits for
    that, then launches the instance with the Secret as user data.
-6. **Maintain.** If the machine hasn't joined before the token expires (slow
-   boot, no capacity), it issues a new token and rewrites the Secret. When a
-   Machine is deleted, it revokes any token that was never used.
+6. **Maintain.** While the machine hasn't joined (slow boot, no capacity), it
+   extends the token's expiry, as CAPI's kubeadm provider extends its bootstrap
+   token: the machine may already have booted with it, so it is never replaced
+   (C11b). When a Machine's `GR8sConfig` is deleted, it revokes the token if unused.
 
 *As built (C9):* the resources follow Cluster API's v1beta2 bootstrap contract
 (`docs/book/src/developer/providers/contracts/bootstrap-config.md` in cluster-api):
