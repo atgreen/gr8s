@@ -10,10 +10,13 @@
 (def-suite csi :in gr8s)
 (in-suite csi)
 
-(defun csi-test-driver-object (name &key (attach-required t attach-supplied) modes)
+(defun csi-test-driver-object (name &key (attach-required t attach-supplied) modes pod-info token-requests tokens-in-secrets)
   (let ((spec (gr8s.resources::core-object)))
     (when attach-supplied (setf (gethash "attachRequired" spec) attach-required))
     (when modes (setf (gethash "volumeLifecycleModes" spec) modes))
+    (when pod-info (setf (gethash "podInfoOnMount" spec) t))
+    (when token-requests (setf (gethash "tokenRequests" spec) token-requests))
+    (when tokens-in-secrets (setf (gethash "serviceAccountTokenInSecrets" spec) t))
     (gr8s.resources::core-object "apiVersion" "storage.k8s.io/v1" "kind" "CSIDriver"
                        "metadata" (gr8s.resources::core-object "name" name) "spec" spec)))
 
@@ -793,7 +796,8 @@
             (is (equal (string-right-trim "/" (namestring path)) (gr8s.csi.v1::target-path publish)))
             (is (equal '(("lun" . "3")) (gr8s.csi.v1::publish-context publish)))
             (is (equal "gold" (cdr (assoc "tier" (gr8s.csi.v1::volume-context publish) :test #'equal))))
-            (is (equal "first" (cdr (assoc "csi.storage.k8s.io/pod.name" (gr8s.csi.v1::volume-context publish) :test #'equal))))
+            ;; Without a CSIDriver asking for it (podInfoOnMount), no Pod details go to the driver.
+            (is (null (assoc "csi.storage.k8s.io/pod.name" (gr8s.csi.v1::volume-context publish) :test #'equal)))
             (is (eq :mount (gr8s.csi.v1::access-type-case capability)))
             (is (equal "ext4" (gr8s.csi.v1::fs-type (gr8s.csi.v1::mount capability))))
             (is (equal '("noatime") (gr8s.csi.v1::mount-flags (gr8s.csi.v1::mount capability))))
@@ -861,7 +865,7 @@
         (setf (gethash "csi.example.test" gr8s.kubelet::*csi-plugins*)
               (gr8s.kubelet::make-csi-plugin :name "csi.example.test" :endpoint "/run/csi.sock" :stage-unstage-p t))
         (gr8s.resources::create-core-resource store "csidrivers"
-                                    (csi-test-driver-object "csi.example.test" :modes #("Ephemeral")) nil)
+                                    (csi-test-driver-object "csi.example.test" :modes #("Ephemeral") :pod-info t) nil)
         (multiple-value-bind (path readonly)
             (gr8s.kubelet::materialize-inline-csi-volume
              store (csi-test-pod "first" "uid-1")
@@ -874,6 +878,38 @@
           (is (equal "true" (cdr (assoc "csi.storage.k8s.io/ephemeral"
                                         (gr8s.csi.v1::volume-context (third (first calls))) :test #'equal))))
           (is (eq t (gr8s.csi.v1::readonly (third (first calls))))))))))
+
+(test csi-drivers-get-pod-details-and-tokens-only-when-they-ask
+  ;; As upstream's kubelet: Pod details with podInfoOnMount, and with tokenRequests a token per
+  ;; audience, in the volume context or, under serviceAccountTokenInSecrets, the secrets.
+  (with-temporary-store (store directory)
+    (values directory)
+    (let ((pod (csi-test-pod "first" "uid-1")))
+      (flet ((fields (&rest driver-keys)
+               (multiple-value-list
+                (gr8s.kubelet::csi-driver-request-fields
+                 store pod (apply #'csi-test-driver-object "csi.example.test" driver-keys) t))))
+        (is (equal '(nil nil) (fields)))
+        (destructuring-bind (attributes secrets) (fields :pod-info t)
+          (is (equal "first" (cdr (assoc "csi.storage.k8s.io/pod.name" attributes :test #'equal))))
+          (is (equal "true" (cdr (assoc "csi.storage.k8s.io/ephemeral" attributes :test #'equal))))
+          (is (null secrets)))
+        ;; Tokens wait for the control plane, then go where the driver asks.
+        (signals runtime-error (fields :token-requests (vector (gr8s.resources::core-object "audience" "vault"))))
+        (gr8s.resources::create-core-resource
+         store "secrets"
+         (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" (gr8s.resources::projected-token-secret-name pod))
+                                      "data" (gr8s.resources::core-object
+                                              (gr8s.resources::csi-token-data-key "csi.example.test")
+                                              (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes "{\"vault\":{}}"))))
+         "default")
+        (destructuring-bind (attributes secrets) (fields :token-requests (vector (gr8s.resources::core-object "audience" "vault")))
+          (is (equal "{\"vault\":{}}" (cdr (assoc "csi.storage.k8s.io/serviceAccount.tokens" attributes :test #'equal))))
+          (is (null secrets)))
+        (destructuring-bind (attributes secrets) (fields :token-requests (vector (gr8s.resources::core-object "audience" "vault"))
+                                                         :tokens-in-secrets t)
+          (is (null (assoc "csi.storage.k8s.io/serviceAccount.tokens" attributes :test #'equal)))
+          (is (equal "{\"vault\":{}}" (cdr (assoc "csi.storage.k8s.io/serviceAccount.tokens" secrets :test #'equal)))))))))
 
 (test csi-requests-use-the-specifications-field-numbers
   ;; Field 4 target_path, field 1 volume_id: a driver decodes these, so they must not drift.
