@@ -12,9 +12,11 @@ work list built, or one work item implemented and merged. Read
 They hold the state. Don't rely on memory of earlier iterations.
 
 The maintainer has authorized committing, pushing and merging into `atgreen/gr8s`
-without asking. Every change still goes through a pull request with green CI,
-squash-merged. Never push to `main` directly, and never force-push a branch
-someone else is working on.
+without asking. Every change still goes through a pull request, squash-merged.
+A pull request that changes code waits for green CI. One that changes only
+documentation (`docs/`, `.multigr8/`, `scripts/kep-coverage/`) merges at once: CI
+builds and tests the Lisp, which it doesn't touch. Never push to `main` directly,
+and never force-push a branch someone else is working on.
 
 ## Phase 1: document (while releases remain)
 
@@ -25,7 +27,7 @@ in lessons.md:
 - gates from that release's own source;
 - one entry per GA KEP, with scope, status, evidence and what is missing;
 - smaller differences noticed;
-- one pull request, merged once CI is green.
+- one pull request, merged at once (documentation only).
 
 Hand KEP reading to read-only agents if it helps. They must not build; check their
 main claims against the code yourself before writing them down.

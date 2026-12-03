@@ -33,8 +33,8 @@ Document the next older release not yet reviewed.
 3. Add the release's section and its summary row, newest first. Note KEPs that
    were planned for GA in that release but didn't ship, and differences you
    notice in passing.
-4. Open one pull request for the release, documentation only, and merge it once
-   CI is green. The stop rules are in [kep-loop.md](kep-loop.md).
+4. Open one pull request for the release, documentation only, and merge it
+   without waiting for CI. The stop rules are in [kep-loop.md](kep-loop.md).
 5. Gates matched to no KEP: `kep.yaml` names gates by their string value, and the
    script maps upstream's Go identifiers to it. A gate still unmatched has no KEP,
    or a KEP that misspells it. Find it by searching the KEP READMEs and note it.
