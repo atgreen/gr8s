@@ -164,6 +164,11 @@ pair as given, without comparing class, size or modes, as e2epv's pre-bound pair
   (and (equal (gethash "volumeName" (gethash "spec" claim)) (storage-resource-name volume))
        (storage-claim-ref-matches-p volume claim :allow-unbound t)))
 
+(defun storage-volume-attributes-class (spec)
+  "Return SPEC's volumeAttributesClassName, or NIL when unset or null."
+  (let ((name (gethash "volumeAttributesClassName" spec)))
+    (and (stringp name) name)))
+
 (defun storage-volume-matches-claim-p (volume claim &optional node)
   "Check capacity, class, modes, reservation UID and affinity before allocating a PV."
   (let* ((spec (gethash "spec" volume)) (wanted (gethash "spec" claim))
@@ -179,6 +184,9 @@ pair as given, without comparing class, size or modes, as e2epv's pre-bound pair
          (or (not ref) (storage-claim-ref-matches-p volume claim :allow-unbound t))
          (or (not requested-name) (equal requested-name (storage-resource-name volume)))
          (equal (gethash "storageClassName" spec "") (gethash "storageClassName" wanted ""))
+         ;; As upstream's checkVolumeAttributesClassMatch (KEP-3751): a claim without a class takes
+         ;; only volumes without one, and a claim with one only volumes of that class.
+         (equal (storage-volume-attributes-class spec) (storage-volume-attributes-class wanted))
          (equal (gethash "volumeMode" spec "Filesystem") (gethash "volumeMode" wanted "Filesystem"))
          (<= (storage-quantity (gethash "storage" (gethash "requests" (gethash "resources" wanted))) "claim capacity")
              (storage-quantity (gethash "storage" (gethash "capacity" spec)) "volume capacity"))
