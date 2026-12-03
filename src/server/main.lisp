@@ -306,6 +306,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :topology-manager-policy "none"
                        :reserved-cpus nil
                        :pod-pids-limit nil
+                       :serialize-image-pulls t
+                       :max-parallel-image-pulls nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -498,6 +500,12 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                   (setf (getf options :cpu-manager-policy-options) options-list)))
                ((string= option "--pod-pids-limit")
                 (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
+               ((string= option "--serialize-image-pulls")
+                (unless (member value '("true" "false") :test #'string=)
+                  (error "--serialize-image-pulls must be true or false"))
+                (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--max-parallel-image-pulls")
+                (setf (getf options :max-parallel-image-pulls) (parse-max-parallel-image-pulls value)))
                ((string= option "--seccomp-default")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--seccomp-default must be true or false"))
@@ -676,6 +684,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :topology-manager-policy "none"
                        :reserved-cpus nil
                        :pod-pids-limit nil
+                       :serialize-image-pulls t
+                       :max-parallel-image-pulls nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -750,6 +760,12 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                   (setf (getf options :cpu-manager-policy-options) options-list)))
                ((string= option "--pod-pids-limit")
                 (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
+               ((string= option "--serialize-image-pulls")
+                (unless (member value '("true" "false") :test #'string=)
+                  (error "--serialize-image-pulls must be true or false"))
+                (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--max-parallel-image-pulls")
+                (setf (getf options :max-parallel-image-pulls) (parse-max-parallel-image-pulls value)))
                ((string= option "--seccomp-default")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--seccomp-default must be true or false"))
@@ -2671,6 +2687,13 @@ administrator's, or with :user that user's, who may do only what RBAC grants it.
                               :ca-certificates (cluster-pki-trust-certificates pki)
                               :client-certificate certificate :client-key key :private t))))))
 
+(defun parse-max-parallel-image-pulls (value)
+  "Read --max-parallel-image-pulls: a positive number of concurrent image pulls."
+  (let ((number (ignore-errors (parse-integer value))))
+    (unless (and number (plusp number))
+      (error "--max-parallel-image-pulls must be a positive number"))
+    number))
+
 (defun parse-pod-pids-limit (value)
   "Read --pod-pids-limit: a positive number of processes, or -1 for none, as the kubelet's
 podPidsLimit."
@@ -2687,6 +2710,12 @@ podPidsLimit."
    with MANAGER NIL."
   (setf gr8s.kubelet::*pod-pids-limit* (getf options :pod-pids-limit))
   (setf gr8s.kubelet::*cpu-manager-policy-options* (getf options :cpu-manager-policy-options))
+  ;; As the kubelet validates them: a parallel limit needs pulls not to be serialized.
+  (when (and (getf options :serialize-image-pulls) (getf options :max-parallel-image-pulls)
+             (> (getf options :max-parallel-image-pulls) 1))
+    (error "--max-parallel-image-pulls greater than 1 requires --serialize-image-pulls=false"))
+  (setf gr8s.kubelet::*serialize-image-pulls* (getf options :serialize-image-pulls)
+        gr8s.kubelet::*max-parallel-image-pulls* (getf options :max-parallel-image-pulls))
   (setf gr8s.kubelet::*seccomp-default* (getf options :seccomp-default))
   (cond
     ;; A runtime made for the agent, such as a browser node's (podster-57fv).

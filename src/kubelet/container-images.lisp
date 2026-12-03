@@ -41,10 +41,32 @@ forgets an entry idle for twice the maximum, does a failure older than 600s."
              (< (- now (image-pull-job-finished-at previous)) (* 2 +image-pull-max-backoff-seconds+)))
     (image-pull-job-backoff previous)))
 
+(defvar *serialize-image-pulls* t
+  "Pull one image at a time, as the kubelet's serializeImagePulls, which defaults to true.")
+
+(defvar *max-parallel-image-pulls* nil
+  "When pulls aren't serialized, the most that run at once, as the kubelet's maxParallelImagePulls;
+NIL for no limit.")
+
+(defun image-pull-limit ()
+  "Return how many image pulls may run at once, or NIL for no limit (KEP-3673)."
+  (if *serialize-image-pulls* 1 *max-parallel-image-pulls*))
+
 (defstruct image-pull-manager
   "Own one runtime's background image pulls by image name."
   (jobs (make-hash-table :test #'equal))
-  (lock (bt:make-lock "native image pulls")))
+  (lock (bt:make-lock "native image pulls"))
+  ;; Admits at most the configured number of pulls at once; made when the first pull starts.
+  (slots nil))
+
+(defun image-pull-slots (manager)
+  "Return MANAGER's semaphore admitting concurrent pulls, or NIL when they're unlimited.
+The caller holds MANAGER's lock, as ensure-container-image does around start-image-pull."
+  (or (image-pull-manager-slots manager)
+      (let ((limit (image-pull-limit)))
+        (when limit
+          (setf (image-pull-manager-slots manager)
+                (bt:make-semaphore :name "image pull slots" :count limit))))))
 
 (defun prepare-image-mirror-host (runtime image)
   "Install IMAGE's containerd hosts.toml just before PullImage. A runtime with
@@ -65,7 +87,9 @@ REQUESTER, the container asking, waits for."
   (let* ((key (image-pull-job-key image credentials)) (clock *container-lifecycle-clock*)
          (job (make-image-pull-job
                :prior-backoff (retried-image-pull-backoff
-                               (gethash key (image-pull-manager-jobs manager)) (funcall clock)))))
+                               (gethash key (image-pull-manager-jobs manager)) (funcall clock))))
+         ;; Read the limit here: the pull thread doesn't see this thread's bindings.
+         (slots (image-pull-slots manager)))
     (setf (gethash requester (image-pull-job-waiting job)) t)
     (setf (gethash key (image-pull-manager-jobs manager)) job
           (image-pull-job-thread job)
@@ -73,8 +97,14 @@ REQUESTER, the container asking, waits for."
            (lambda ()
              (handler-case
                  (progn
-                   (prepare-image-mirror-host runtime image)
-                   (pull-image-with-credentials (containerd-runtime-socket-path runtime) image credentials)
+                   ;; A pull waiting for a slot stays Pulling, as a kubelet's queued pull does.
+                   (progn
+                     (when slots (bt:wait-on-semaphore slots))
+                     (unwind-protect
+                          (progn
+                            (prepare-image-mirror-host runtime image)
+                            (pull-image-with-credentials (containerd-runtime-socket-path runtime) image credentials))
+                       (when slots (bt:signal-semaphore slots))))
                    (bt:with-lock-held ((image-pull-manager-lock manager))
                      (setf (image-pull-job-state job) :done
                            (image-pull-job-finished-at job) (funcall clock))))

@@ -150,6 +150,12 @@ kubelet does by default. `gr8s serve` and `gr8s agent` take
 `--seccomp-default true`, the kubelet's `seccompDefault`, to give such containers
 the runtime's default profile instead; privileged containers are left alone.
 
+Images are pulled one at a time, as upstream's kubelet does by default
+(`serializeImagePulls`). `gr8s serve` and `gr8s agent` take
+`--serialize-image-pulls false` to pull in parallel, and
+`--max-parallel-image-pulls N`, the kubelet's `maxParallelImagePulls`, to cap
+how many run at once; a pull waiting for its turn shows as still pulling.
+
 `admissionregistration.k8s.io/v1` webhook configurations call their backends with
 AdmissionReview on API writes and Pod connections, over TLS verified against the
 `caBundle` and within `timeoutSeconds`, with rules, selectors, `failurePolicy`,
