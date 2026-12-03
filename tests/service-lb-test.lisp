@@ -999,6 +999,23 @@
       (gr8s.controllers::reconcile-service-load-balancer-status store)
       (is (equal '("192.0.2.10" "192.0.2.11") (addresses "managed"))))))
 
+;; KEP-1143: a node labelled exclude-from-external-load-balancers, with any value, isn't published.
+(test service-lb-status-leaves-out-excluded-nodes
+  (with-temporary-store (store directory)
+    (declare (ignore directory))
+    (let ((labels (make-hash-table :test #'equal)))
+      (setf (gethash "node.kubernetes.io/exclude-from-external-load-balancers" labels) "")
+      (dolist (node (list (gr8s.model::make-node-record :id "node-a" :name "node-a"
+                                                        :pod-cidr "10.88.0.0/24" :underlay-address "192.0.2.10"
+                                                        :labels labels)
+                          (gr8s.model::make-node-record :id "node-b" :name "node-b"
+                                                        :pod-cidr "10.88.1.0/24" :underlay-address "192.0.2.11")))
+        (gr8s.controllers::register-node store node)
+        (gr8s.controllers::mark-node-ready store (gr8s.model::node-record-name node) (get-universal-time))))
+    (is (equal '("192.0.2.11")
+               (map 'list (lambda (entry) (gethash "ip" entry))
+                    (gr8s.controllers::service-load-balancer-ingress store))))))
+
 (test service-lb-status-advertises-the-local-node-discovered-address
   (with-temporary-store (store directory)
     (declare (ignore directory))

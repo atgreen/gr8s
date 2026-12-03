@@ -158,6 +158,9 @@ meaning to.
 
 ### Fixed
 
+- A node labelled `node.kubernetes.io/exclude-from-external-load-balancers` is left out
+  of LoadBalancer Services' published addresses, as upstream leaves it out of load
+  balancers (KEP-1143). Every ready node was published.
 - A Pod that has Succeeded or Failed reports `PodReadyToStartContainers` False, as
   upstream does once its kubelet stops the sandbox (KEP-3085). It kept True.
 - A PersistentVolume's `lastPhaseTransitionTime` is set when it is created and when a
