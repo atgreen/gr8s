@@ -41,18 +41,24 @@
      (pod-namespace pod) name store)))
 
 (defun storage-ensure-ephemeral-claims (store index)
-  "Add each missing generic ephemeral claim to INDEX; an existing claim is never adopted."
-  (loop for pod being the hash-values of (pod-store-pods store)
+  "Add each missing generic ephemeral claim to INDEX; an existing claim is never adopted.
+A claim is admitted against ResourceQuota as one created through the API is, and one over
+quota waits, to be tried again on a later pass, as upstream's ephemeral volume controller does."
+  (let ((*quota-resource-index* index))
+   (loop for pod being the hash-values of (pod-store-pods store)
         unless (gethash "deletionTimestamp" (gethash "metadata" (pod-to-object pod)))
           do (loop for volume across (gethash "volumes" (gethash "spec" (pod-to-object pod)) #())
                    when (gethash "ephemeral" volume)
                      do (let ((key (core-resource-key "persistentvolumeclaims" (pod-namespace pod)
                                                       (ephemeral-claim-name (pod-name pod) (gethash "name" volume)))))
                           (unless (gethash key index)
-                            (handler-case (setf (gethash key index) (storage-ephemeral-claim store pod volume))
+                            (handler-case
+                                (let ((claim (storage-ephemeral-claim store pod volume)))
+                                  (enforce-resource-quotas-unlocked store "persistentvolumeclaims" (pod-namespace pod) claim)
+                                  (setf (gethash key index) claim))
                               (kubernetes-error (condition)
                                 (format *error-output* "gr8s Pod ~A/~A ephemeral volume rejected: ~A~%"
-                                        (pod-namespace pod) (pod-name pod) condition))))))))
+                                        (pod-namespace pod) (pod-name pod) condition)))))))))
 
 (defun storage-pod-active-p (store pod)
   "Keep storage protected until a Pod is terminal or actually removed."
