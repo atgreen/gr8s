@@ -77,3 +77,141 @@
     (ensure "customresourcedefinitions" (cluster-api-bootstrap-crd "GR8sConfig"))
     (ensure "customresourcedefinitions" (cluster-api-bootstrap-crd "GR8sConfigTemplate"))
     (ensure "clusterroles" (cluster-api-bootstrap-cluster-role))))
+
+;;; Bootstrap data (C10)
+;;;
+;;; A GR8sConfig's spec names the gr8s release a machine installs: its version and,
+;;; per architecture, the SHA-256 of the release tarball (which holds install.sh,
+;;; its lifecycle scripts and the binary). The data downloads that one tarball,
+;;; checks it, and runs the install.sh inside on the binary beside it, so nothing
+;;; unchecked runs. The join token is written to a 0600 file install.sh moves into
+;;; the agent's environment file (INSTALL_GR8S_TOKEN_FILE) and deletes; it appears
+;;; nowhere else. The data is cloud-config written as JSON, which YAML parsers
+;;; read, so no value needs YAML quoting; every value reaching the shell is checked
+;;; against a narrow character set first and single-quoted as well.
+
+(defparameter +gr8s-release-base+ "https://github.com/atgreen/gr8s/releases/download")
+(defparameter +bootstrap-token-path+ "/run/gr8s/join-token")
+(defparameter +bootstrap-sentinel-path+ "/run/cluster-api/bootstrap-success.complete"
+  "The file Cluster API's contract has bootstrap data create on success.")
+(defparameter +default-registration-taints+ '("node.cluster.x-k8s.io/uninitialized:NoSchedule")
+  "Taints a machine's Node registers with unless its GR8sConfig says otherwise: the
+   one Cluster API removes once it has synced the Machine to the Node.")
+
+(defun bootstrap-spec-error (control &rest arguments)
+  (error 'kubernetes-error :status-code 422 :reason "Invalid"
+                           :message (apply #'format nil control arguments)))
+
+(defun shell-safe-word-p (value &optional (extra ""))
+  "VALUE is a non-empty string of letters, digits and -._/:=@+, or EXTRA."
+  (and (stringp value) (plusp (length value)) (<= (length value) 1024)
+       (every (lambda (c) (or (alphanumericp c) (find c "-._/:=@+,") (find c extra)))
+              value)
+       (every (lambda (c) (< (char-code c) 128)) value)))
+
+(defun bootstrap-release (spec)
+  "SPEC's release as (values version sha256-by-architecture release-base), checked."
+  (let ((version (gethash "version" spec))
+        (sha256 (gethash "sha256" spec))
+        (base (gethash "releaseBase" spec +gr8s-release-base+)))
+    (unless (and (shell-safe-word-p version)
+                 (let ((bare (string-left-trim "v" version)))
+                   (and (plusp (length bare)) (digit-char-p (char bare 0)))))
+      (bootstrap-spec-error "spec.version must be a gr8s release version, such as v1.37.2-gr8s.1"))
+    (unless (and (hash-table-p sha256) (plusp (hash-table-count sha256)))
+      (bootstrap-spec-error "spec.sha256 must map architectures to their release tarball's SHA-256"))
+    (maphash (lambda (architecture digest)
+               (unless (member architecture '("amd64" "arm64") :test #'equal)
+                 (bootstrap-spec-error "spec.sha256 has an unknown architecture ~S" architecture))
+               (unless (and (stringp digest) (= 64 (length digest))
+                            (every (lambda (c) (digit-char-p c 16)) digest))
+                 (bootstrap-spec-error "spec.sha256.~A must be 64 hexadecimal digits" architecture)))
+             sha256)
+    (unless (and (shell-safe-word-p base) (uiop:string-prefix-p "https://" base))
+      (bootstrap-spec-error "spec.releaseBase must be an https URL"))
+    (values version sha256 (string-right-trim "/" base))))
+
+(defun bootstrap-agent-arguments (spec node-name servers ca-pin)
+  "The agent command line install.sh runs, checked word by word."
+  (let ((taints (let ((value (gethash "registerWithTaints" spec 'absent)))
+                  (cond ((eq value 'absent) +default-registration-taints+)
+                        ((member value '(nil null)) nil)
+                        (t (coerce value 'list)))))
+        (cloud-provider (gethash "cloudProvider" spec))
+        (extra (coerce (gethash "agentArgs" spec #()) 'list)))
+    (when taints
+      (handler-case (gr8s.resources::parse-registration-taints taints)
+        (kubernetes-error (condition)
+          (bootstrap-spec-error "spec.registerWithTaints: ~A" (gr8s.model::kubernetes-error-message condition)))))
+    (unless (member cloud-provider '(nil null "" "external") :test #'equal)
+      (bootstrap-spec-error "spec.cloudProvider must be external or empty"))
+    (dolist (word extra)
+      (unless (and (shell-safe-word-p word) (not (member word '("--token" "--token-file") :test #'equal)))
+        (bootstrap-spec-error "spec.agentArgs entry ~S is not allowed" word)))
+    (dolist (server servers)
+      (unless (shell-safe-word-p server)
+        (error "control-plane endpoint ~S can't be put in bootstrap data" server)))
+    (unless (and (stringp ca-pin) (= 64 (length ca-pin)) (every (lambda (c) (digit-char-p c 16)) ca-pin))
+      (error "the CA pin must be a SHA-256 fingerprint"))
+    (append (list "agent" "--server" (format nil "~{~A~^,~}" servers)
+                  "--node-name" node-name "--ca-pin" ca-pin
+                  "--state-directory" "/var/lib/gr8s/agent" "--provider-id" "auto")
+            (when (equal cloud-provider "external") (list "--cloud-provider" "external"))
+            (when taints (list "--register-with-taints" (format nil "~{~A~^,~}" taints)))
+            extra)))
+
+(defun shell-quote (word)
+  "WORD single-quoted for sh. Callers only pass checked words, which hold no quote."
+  (format nil "'~A'" word))
+
+(defun render-bootstrap-data (spec &key node-name token ca-pin servers)
+  "The cloud-config a machine boots with to join as NODE-NAME: install SPEC's gr8s
+   release, then run the agent against SERVERS (host:port strings) with TOKEN and the
+   cluster CA pinned to CA-PIN, and on success create Cluster API's sentinel file.
+   Signals a 422 KUBERNETES-ERROR for an invalid SPEC."
+  (unless (and (stringp node-name) (dns-subdomain-p node-name))
+    (bootstrap-spec-error "the node name ~S is not a DNS subdomain" node-name))
+  (gr8s.security::split-join-token token)
+  (unless servers (error "bootstrap data needs at least one control-plane endpoint"))
+  (multiple-value-bind (version sha256 base) (bootstrap-release spec)
+    (let* ((arguments (bootstrap-agent-arguments spec node-name servers ca-pin))
+           (cases (with-output-to-string (out)
+                    (maphash (lambda (architecture digest)
+                               (format out "  ~A) want=~A ;;~%"
+                                       (if (equal architecture "amd64") "x86_64|amd64" "aarch64|arm64")
+                                       (shell-quote (format nil "~A:~A" architecture digest))))
+                             sha256)))
+           (script
+             (format nil "set -eu
+umask 077
+case \"$(uname -m)\" in
+~A  *) echo \"gr8s bootstrap: no release for $(uname -m)\" >&2; exit 1 ;;
+esac
+architecture=${want%%:*}
+digest=${want#*:}
+version=~A
+work=/run/gr8s/install
+rm -rf \"$work\"; mkdir -p \"$work\"
+tarball=\"$work/gr8s-${version#v}-linux-$architecture.tar.gz\"
+curl --fail --location --retry 5 --output \"$tarball\" ~A/\"$version\"/\"gr8s-${version#v}-linux-$architecture.tar.gz\"
+echo \"$digest  $tarball\" | sha256sum -c -
+tar -xzf \"$tarball\" -C \"$work\"
+bundle=\"$work/gr8s-${version#v}-linux-$architecture\"
+INSTALL_GR8S_MODE=agent INSTALL_GR8S_BINARY=\"$bundle/gr8s\" INSTALL_GR8S_TOKEN_FILE=~A \\
+  INSTALL_GR8S_EXEC_ARGS=~A sh \"$bundle/install.sh\"
+mkdir -p ~A
+touch ~A
+"
+                     cases (shell-quote version) (shell-quote base)
+                     (shell-quote +bootstrap-token-path+)
+                     (shell-quote (format nil "~{~A~^ ~}" arguments))
+                     (shell-quote (directory-namestring +bootstrap-sentinel-path+))
+                     (shell-quote +bootstrap-sentinel-path+))))
+      (concatenate
+       'string "#cloud-config" (string #\Newline)
+       (com.inuoe.jzon:stringify
+        (core-object
+         "write_files" (vector (core-object "path" +bootstrap-token-path+ "permissions" "0600"
+                                            "owner" "root:root" "content" token))
+         "runcmd" (vector (vector "sh" "-c" script))))
+       (string #\Newline)))))

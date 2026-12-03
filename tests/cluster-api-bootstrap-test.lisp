@@ -56,3 +56,128 @@
 (test cluster-api-bootstrap-is-a-serve-flag
   (is (eq t (getf (parse-cli-options '("serve" "--cluster-api-bootstrap")) :cluster-api-bootstrap)))
   (is (null (getf (parse-cli-options '("serve")) :cluster-api-bootstrap))))
+
+(defun test-bootstrap-spec (&rest pairs)
+  (let ((spec (gr8s.resources::core-object
+               "version" "v1.37.2-gr8s.1"
+               "sha256" (gr8s.resources::core-object "amd64" (make-string 64 :initial-element #\a)
+                                                     "arm64" (make-string 64 :initial-element #\b)))))
+    (loop for (key value) on pairs by #'cddr do (setf (gethash key spec) value))
+    spec))
+
+(defun rendered-bootstrap (data)
+  "DATA's cloud-config as parsed JSON, after checking its header."
+  (is (uiop:string-prefix-p (format nil "#cloud-config~%") data))
+  (com.inuoe.jzon:parse (subseq data (length (format nil "#cloud-config~%")))))
+
+(defun bootstrap-script (config)
+  (aref (aref (gethash "runcmd" config) 0) 2))
+
+(defun bootstrap-install-arguments (script)
+  "The words of INSTALL_GR8S_EXEC_ARGS in SCRIPT."
+  (let* ((start (+ (search "INSTALL_GR8S_EXEC_ARGS='" script) (length "INSTALL_GR8S_EXEC_ARGS='")))
+         (end (position #\' script :start start)))
+    (uiop:split-string (subseq script start end) :separator '(#\Space))))
+
+(defun argument-after (words flag)
+  (second (member flag words :test #'equal)))
+
+(test bootstrap-data-installs-a-checked-release-and-keeps-the-token-in-a-private-file
+  (with-temporary-pki (pki path)
+    (assert path)
+    (let* ((token (gr8s.security::create-join-token pki "machine-0"))
+           (pin (gr8s.security::cluster-pki-ca-fingerprint pki))
+           (data (gr8s.controllers::render-bootstrap-data
+                  (test-bootstrap-spec "cloudProvider" "external" "agentArgs" #("--kubelet-port" "10250"))
+                  :node-name "machine-0" :token token :ca-pin pin
+                  :servers '("10.0.0.10:7443" "10.0.0.11:7443")))
+           (config (rendered-bootstrap data))
+           (file (aref (gethash "write_files" config) 0))
+           (script (bootstrap-script config))
+           (words (bootstrap-install-arguments script)))
+      (is (equal "/run/gr8s/join-token" (gethash "path" file)))
+      (is (equal "0600" (gethash "permissions" file)))
+      (is (equal token (gethash "content" file)))
+      (is (= 1 (count-matches token data)) "the token appears once, in its private file")
+      (is (search "sha256sum -c -" script))
+      (is (< (search "sha256sum -c -" script) (search "tar -xzf" script) (search "install.sh" script))
+          "the tarball is checked before anything from it runs")
+      (is (search (make-string 64 :initial-element #\a) script))
+      (is (search "INSTALL_GR8S_TOKEN_FILE='/run/gr8s/join-token'" script))
+      (is (uiop:string-suffix-p (string-right-trim '(#\Newline) script)
+                                "touch '/run/cluster-api/bootstrap-success.complete'")
+          "the sentinel file is created last, after install.sh succeeded")
+      (is (equal "agent" (first words)))
+      (is (equal "10.0.0.10:7443,10.0.0.11:7443" (argument-after words "--server")))
+      (is (equal "machine-0" (argument-after words "--node-name")))
+      (is (equal pin (argument-after words "--ca-pin")))
+      (is (equal "auto" (argument-after words "--provider-id")))
+      (is (equal "external" (argument-after words "--cloud-provider")))
+      (is (equal "node.cluster.x-k8s.io/uninitialized:NoSchedule" (argument-after words "--register-with-taints")))
+      (is (equal "10250" (argument-after words "--kubelet-port")))
+      (is (zerop (nth-value 2 (uiop:run-program '("sh" "-n") :input (make-string-input-stream script)
+                                                             :ignore-error-status t)))
+          "the script is valid sh"))))
+
+(defun count-matches (needle haystack)
+  (loop with start = 0 for found = (search needle haystack :start2 start)
+        while found count t do (setf start (1+ found))))
+
+(test bootstrap-data-refuses-an-invalid-spec
+  (with-temporary-pki (pki path)
+    (assert path)
+    (let ((token (gr8s.security::create-join-token pki "machine-0"))
+          (pin (gr8s.security::cluster-pki-ca-fingerprint pki)))
+      (flet ((refused-p (spec &key (node-name "machine-0"))
+               (handler-case
+                   (progn (gr8s.controllers::render-bootstrap-data
+                           spec :node-name node-name :token token :ca-pin pin :servers '("10.0.0.10:7443"))
+                          nil)
+                 (gr8s.model::kubernetes-error (condition)
+                   (eql 422 (gr8s.model::kubernetes-error-status-code condition))))))
+        (dolist (spec (list (test-bootstrap-spec "version" "v")
+                            (test-bootstrap-spec "version" "v1.0;reboot")
+                            (test-bootstrap-spec "sha256" (gr8s.resources::core-object "amd64" "abc"))
+                            (test-bootstrap-spec "sha256" (gr8s.resources::core-object "riscv64" (make-string 64 :initial-element #\a)))
+                            (test-bootstrap-spec "releaseBase" "http://example.com/releases")
+                            (test-bootstrap-spec "agentArgs" #("--token" "x"))
+                            (test-bootstrap-spec "agentArgs" #("--flag" "two words"))
+                            (test-bootstrap-spec "agentArgs" #("$(reboot)"))
+                            (test-bootstrap-spec "cloudProvider" "aws")
+                            (test-bootstrap-spec "registerWithTaints" #("k=v:Sometimes"))))
+          (is-true (refused-p spec) "refused: ~S" (com.inuoe.jzon:stringify spec)))
+        (is-true (refused-p (test-bootstrap-spec) :node-name "Machine_0"))
+        (is (not (search "--register-with-taints"
+                         (gr8s.controllers::render-bootstrap-data
+                          (test-bootstrap-spec "registerWithTaints" #())
+                          :node-name "machine-0" :token token :ca-pin pin :servers '("10.0.0.10:7443"))))
+            "an empty list registers with no taints")))))
+
+(test a-node-enrolls-with-what-its-bootstrap-data-holds
+  (with-temporary-store (store path)
+    (let* ((pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki/" path)))
+           (server (gr8s.apiserver::start-node-grpc-server
+                    store :host "127.0.0.1" :port 0 :pki pki
+                    :cluster-pod-cidr "10.96.0.0/12" :node-prefix 20))
+           (port (gr8s.apiserver::node-grpc-server-port server))
+           (directory (merge-pathnames "machine-0/" path)))
+      (unwind-protect
+           (let* ((config (rendered-bootstrap
+                           (gr8s.controllers::render-bootstrap-data
+                            (test-bootstrap-spec)
+                            :node-name "machine-0"
+                            :token (gr8s.security::create-join-token pki "machine-0" :ttl 600)
+                            :ca-pin (gr8s.security::cluster-pki-ca-fingerprint pki)
+                            :servers (list (format nil "127.0.0.1:~D" port)))))
+                  (words (bootstrap-install-arguments (bootstrap-script config)))
+                  (server-address (argument-after words "--server"))
+                  (colon (position #\: server-address)))
+             (gr8s.agent::enroll-node-over-grpc
+              (subseq server-address 0 colon) (parse-integer server-address :start (1+ colon))
+              (argument-after words "--node-name")
+              (gethash "content" (aref (gethash "write_files" config) 0))
+              (argument-after words "--ca-pin")
+              (merge-pathnames "node.key" directory) (merge-pathnames "node.crt" directory)
+              (merge-pathnames "ca.crt" directory))
+             (is (gr8s.controllers::get-node store "machine-0")))
+        (gr8s.apiserver::stop-node-grpc-server server)))))
