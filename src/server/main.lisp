@@ -479,6 +479,12 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                ((string= option "--reserved-cpus")
                 (gr8s.kubelet::parse-cpu-set value)
                 (setf (getf options :reserved-cpus) value))
+               ((string= option "--cpu-manager-policy-options")
+                (let ((options-list (remove "" (uiop:split-string value :separator ",") :test #'string=)))
+                  (dolist (option options-list)
+                    (unless (string= option "full-pcpus-only")
+                      (error "--cpu-manager-policy-options supports only full-pcpus-only")))
+                  (setf (getf options :cpu-manager-policy-options) options-list)))
                ((string= option "--pod-pids-limit")
                 (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
                ((string= option "--seccomp-default")
@@ -673,6 +679,12 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                ((string= option "--reserved-cpus")
                 (gr8s.kubelet::parse-cpu-set value)
                 (setf (getf options :reserved-cpus) value))
+               ((string= option "--cpu-manager-policy-options")
+                (let ((options-list (remove "" (uiop:split-string value :separator ",") :test #'string=)))
+                  (dolist (option options-list)
+                    (unless (string= option "full-pcpus-only")
+                      (error "--cpu-manager-policy-options supports only full-pcpus-only")))
+                  (setf (getf options :cpu-manager-policy-options) options-list)))
                ((string= option "--pod-pids-limit")
                 (setf (getf options :pod-pids-limit) (parse-pod-pids-limit value)))
                ((string= option "--seccomp-default")
@@ -2584,6 +2596,7 @@ podPidsLimit."
    configured socket and MANAGER is NIL; any other runtime is the fake runtime
    with MANAGER NIL."
   (setf gr8s.kubelet::*pod-pids-limit* (getf options :pod-pids-limit))
+  (setf gr8s.kubelet::*cpu-manager-policy-options* (getf options :cpu-manager-policy-options))
   (setf gr8s.kubelet::*seccomp-default* (getf options :seccomp-default))
   (cond
     ;; A runtime made for the agent, such as a browser node's (podster-57fv).

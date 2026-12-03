@@ -35,6 +35,41 @@
     (signals error (gr8s.kubelet::make-node-resource-manager path :policy "static" :topology (rm-test-topology)))
     (signals error (test-resource-manager path :reserved-cpus "9"))))
 
+(defun rm-smt-topology ()
+  "Four cores with two threads each, numbered as Linux numbers them: core N is CPUs N and N+4."
+  (let ((cpus (gr8s.resources::core-object)))
+    (dotimes (cpu 8)
+      (setf (gethash (write-to-string cpu) cpus) (gr8s.resources::core-object "node" 0 "core" (mod cpu 4) "socket" 0)))
+    (gr8s.resources::core-object "online" #(0 1 2 3 4 5 6 7) "cpus" cpus
+      "nodes" (vector (gr8s.resources::core-object "id" 0 "cpus" #(0 1 2 3 4 5 6 7) "memory" (* 1024 1024 1024)
+                                                   "hugepages" (gr8s.resources::core-object "hugepages-2Mi" "0"))))))
+
+(test exclusive-cpus-take-whole-cores-and-full-pcpus-only-refuses-a-split
+  ;; KEP-2625 and upstream's static policy: siblings go together, so a dedicated container
+  ;; doesn't share a physical core with another; full-pcpus-only refuses a request that would.
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (flet ((manager (&rest options)
+             (apply #'gr8s.kubelet::make-node-resource-manager path :policy "static"
+                    :topology (rm-smt-topology) :reserved-cpus "0,4" options))
+           (cpus-of (manager pod)
+             (coerce (gethash "cpus" (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager))) 'list)))
+      (let ((manager (manager)) (pod (rm-test-pod "pair" (list (rm-test-container "main" "2")))))
+        (gr8s.kubelet::prepare-node-pod-resources manager pod)
+        (is (equal '(1 5) (cpus-of manager pod)))
+        (gr8s.kubelet::release-node-pod-resources manager pod))
+      (let ((manager (manager :policy-options '("full-pcpus-only"))))
+        (handler-case (progn (gr8s.kubelet::prepare-node-pod-resources
+                              manager (rm-test-pod "odd" (list (rm-test-container "main" "3"))))
+                             (fail "an odd CPU count was admitted under full-pcpus-only"))
+          (gr8s.runtime::resource-admission-error (condition)
+            (is (search "SMT Alignment Error" (princ-to-string condition)))))
+        (let ((pod (rm-test-pod "four" (list (rm-test-container "main" "4")))))
+          (gr8s.kubelet::prepare-node-pod-resources manager pod)
+          (is (equal '(1 2 5 6) (cpus-of manager pod)))))
+      (signals error (gr8s.kubelet::make-node-resource-manager path :policy "none" :topology (rm-smt-topology)
+                                                               :policy-options '("full-pcpus-only"))))))
+
 (test dedicated-cpus-are-exclusive-persistent-and-released
   (with-temporary-store (store path)
     (declare (ignore store))

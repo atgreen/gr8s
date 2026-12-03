@@ -20,8 +20,12 @@ The same policy arguments work with `gr8s agent`. CPU policy defaults to `none`;
 one CPU left for exclusive workloads. Reserved CPUs remain in the shared pool
 and reduce Node allocatable CPU. Exclusive assignments apply to integer CPU
 requests in Guaranteed Pods. Fractional and Burstable workloads use the shared
-pool, which is updated before newly dedicated containers start. Logical CPUs
-are the allocation unit; full physical core isolation and IRQ/host-daemon
+pool, which is updated before newly dedicated containers start. As upstream's
+static policy does, exclusive CPUs are taken a whole physical core at a time where
+they can be, so a dedicated container's hyperthread siblings aren't handed to
+another. `--cpu-manager-policy-options full-pcpus-only` makes that a rule: a
+container must ask for a multiple of the threads per core, or it is refused with
+`SMTAlignmentError`, and only whole cores are allocated. IRQ and host-daemon
 pinning are not configured by these arguments.
 
 `--pod-pids-limit N` caps the processes a container may run (cgroup `pids.max`),
