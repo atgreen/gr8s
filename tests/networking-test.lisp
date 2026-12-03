@@ -186,7 +186,16 @@ another Service's. It is checked as any requested node port is."
                                                "metadata" (gr8s.resources::core-object "annotations" (gr8s.resources::core-object "patchedstatus" "true"))
                                                "status" (gr8s.resources::core-object "loadBalancer" (gr8s.resources::core-object "ingress" (vector (gr8s.resources::core-object "ip" "203.0.113.1"))))))))
       (is (equal "true" (gethash "patchedstatus" (gethash "annotations" (gethash "metadata" patched)))))
-      (is (= 1 (length (gethash "ingress" (gethash "loadBalancer" (gethash "status" patched)))))))
+      (is (= 1 (length (gethash "ingress" (gethash "loadBalancer" (gethash "status" patched))))))
+      ;; As upstream: an ip without ipMode gets VIP (KEP-1860).
+      (is (equal "VIP" (gethash "ipMode" (aref (gethash "ingress" (gethash "loadBalancer" (gethash "status" patched))) 0)))))
+    ;; ipMode is VIP or Proxy, and needs an ip.
+    (dolist (entry (list (gr8s.resources::core-object "ip" "203.0.113.1" "ipMode" "proxy")
+                         (gr8s.resources::core-object "hostname" "lb.example.com" "ipMode" "Proxy")))
+      (check-core-status 422 "/api/v1/namespaces/alpha/services/lb/status" :method :patch
+                         :content-type "application/merge-patch+json"
+                         :object (gr8s.resources::core-object
+                                  "status" (gr8s.resources::core-object "loadBalancer" (gr8s.resources::core-object "ingress" (vector entry))))))
     ;; The stored status survives a later spec write.
     (let ((relabelled (check-core-status 200 "/api/v1/namespaces/alpha/services/lb" :method :patch
                                          :content-type "application/strategic-merge-patch+json"
