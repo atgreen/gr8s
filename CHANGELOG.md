@@ -185,6 +185,10 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- `install.sh` takes the join token from a file, `INSTALL_GR8S_TOKEN_FILE`, as
+  cloud-init writes it: the token moves into the service's 0600 environment file
+  and the file is deleted once the install has succeeded. A symlink, an empty file,
+  or a token also given as `--token` is refused before anything is written.
 - `gr8s agent --cloud-provider external` (and `serve`'s) registers the Node for an
   external cloud controller manager, as upstream's kubelet does: tainted
   `node.cloudprovider.kubernetes.io/uninitialized=true:NoSchedule` when it first

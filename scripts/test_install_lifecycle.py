@@ -230,6 +230,63 @@ class InstallLifecycleTest(unittest.TestCase):
             ),
         )
 
+    AGENT_ARGUMENTS = (
+        "agent --server 192.0.2.10:18090 --node-name worker-1 "
+        "--state-directory /var/lib/gr8s/agent --provider-id auto"
+    )
+    JOIN_TOKEN = "a" * 24 + "." + "b" * 64
+
+    def token_file(self, contents):
+        path = Path(self.temporary.name) / "cloud-init-token"
+        path.write_text(contents, encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
+    def test_token_file_moves_into_the_environment_file_and_is_deleted(self):
+        token_file = self.token_file(self.JOIN_TOKEN + "\n")
+        result = self.run_installer(
+            "agent", self.AGENT_ARGUMENTS, INSTALL_GR8S_TOKEN_FILE=str(token_file)
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        environment = (self.root / "etc/gr8s/agent.env").read_text(encoding="utf-8")
+        self.assertIn("GR8S_JOIN_TOKEN=" + self.JOIN_TOKEN + "\n", environment)
+        self.assertIn("--provider-id auto", environment)
+        self.assertEqual(0o600, (self.root / "etc/gr8s/agent.env").stat().st_mode & 0o777)
+        unit = (self.root / "etc/systemd/system/gr8s-agent.service").read_text(encoding="utf-8")
+        self.assertNotIn(self.JOIN_TOKEN, unit)
+        self.assertFalse(token_file.exists(), "the token file is deleted after the install")
+
+    def test_token_file_survives_a_failed_install(self):
+        token_file = self.token_file(self.JOIN_TOKEN)
+        result = self.run_installer(
+            "agent",
+            self.AGENT_ARGUMENTS,
+            INSTALL_GR8S_TOKEN_FILE=str(token_file),
+            INSTALL_GR8S_SHA256="0" * 64,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertTrue(token_file.exists(), "a failed install keeps the token for a retry")
+
+    def test_token_file_refusals_change_nothing(self):
+        real = self.token_file(self.JOIN_TOKEN)
+        link = Path(self.temporary.name) / "token-link"
+        link.symlink_to(real)
+        empty = Path(self.temporary.name) / "empty-token"
+        empty.write_text("\n", encoding="utf-8")
+        cases = (
+            ("symlink", self.AGENT_ARGUMENTS, link, "regular file"),
+            ("missing", self.AGENT_ARGUMENTS, Path(self.temporary.name) / "absent", "regular file"),
+            ("empty", self.AGENT_ARGUMENTS, empty, "no join token"),
+            ("both", self.AGENT_ARGUMENTS + " --token " + self.JOIN_TOKEN, real, "not both"),
+        )
+        for name, arguments, path, message in cases:
+            with self.subTest(case=name):
+                result = self.run_installer("agent", arguments, INSTALL_GR8S_TOKEN_FILE=str(path))
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.root.exists())
+        self.assertTrue(real.exists())
+
     def test_changing_roles_retires_the_previous_service(self):
         server = self.install("server", "serve --state-directory /var/lib/gr8s/server")
         agent = self.install(

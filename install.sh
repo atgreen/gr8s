@@ -133,6 +133,27 @@ if [ "$token_follows" = true ]; then
   echo "install-gr8s: --token in INSTALL_GR8S_EXEC_ARGS requires a value" >&2
   exit 2
 fi
+
+# cloud-init writes the token to a file rather than into a command line. Take
+# it from there into the 0600 environment file like a --token, and delete the
+# file once the install has succeeded (a failed install leaves it for a retry).
+token_file=${INSTALL_GR8S_TOKEN_FILE:-}
+if [ -n "$token_file" ]; then
+  if [ -n "$join_token" ]; then
+    echo "install-gr8s: give the join token in INSTALL_GR8S_TOKEN_FILE or as --token, not both" >&2
+    exit 2
+  fi
+  if [ -L "$token_file" ] || [ ! -f "$token_file" ]; then
+    echo "install-gr8s: INSTALL_GR8S_TOKEN_FILE must name a regular file" >&2
+    exit 2
+  fi
+  IFS= read -r join_token <"$token_file" || :
+  join_token=$(printf '%s' "$join_token" | tr -d ' \t\r')
+  if [ -z "$join_token" ]; then
+    echo "install-gr8s: INSTALL_GR8S_TOKEN_FILE holds no join token" >&2
+    exit 2
+  fi
+fi
 case "$join_token" in
   *[!0-9A-Za-z._-]*)
     echo "install-gr8s: the --token value in INSTALL_GR8S_EXEC_ARGS is not a join token" >&2
@@ -527,4 +548,6 @@ trap - EXIT HUP INT TERM
 published=false
 cleanup_temporaries
 cleanup_acquisition
+# The token now lives only in the 0600 environment file.
+[ -z "$token_file" ] || rm -f -- "$token_file"
 exit 0
