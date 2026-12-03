@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11.
+v1.35 on 2026-12-03 against v1.35.11, and v1.34 on 2026-12-03 against v1.34.13.
 
 ## Summary
 
@@ -26,6 +26,7 @@ v1.35 on 2026-12-03 against v1.35.11.
 | [v1.37](#v137) | 20 | 14 | 3 | 8 | 3 | 6 |
 | [v1.36](#v136) | 16 | 13 | 2 | 8 | 3 | 3 |
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
+| [v1.34](#v134) | 26 | 20 | 6 | 8 | 6 | 6 |
 
 Older releases are not reviewed yet.
 
@@ -257,3 +258,71 @@ Not counted here:
 - **5504:** Pods and Nodes share one counter and everything else another, where
   etcd has one; a Pod's resourceVersion can't be compared with a ConfigMap's,
   which the KEP doesn't promise.
+
+## v1.34
+
+Not counted here:
+
+- 3695 and 4568: some of their gates went GA in v1.34, the last ones later, so
+  they are under [v1.36](#v136) and [v1.37](#v137).
+- 3288 (split stdout and stderr logs): planned GA in v1.34, but its gate is still
+  alpha. gr8s ignores `stream`, as upstream does with the gate off.
+- 3063's classic control-plane controller mode was removed before v1.34; only
+  structured allocation counts.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [2340](https://kep.k8s.io/2340) | Consistent reads from cache | gr8s has no watch cache; the contract is that a read with no resourceVersion is current. `src/apiserver/server.lisp` `linearizable-read-request-p` waits for a Raft ReadIndex round (`raft-member-await-linearizable-read`) and answers 503 if it can't get one. **Tests:** `raft-read-test.lisp` `a-follower-reads-only-what-the-leader-says-is-current`, `only-a-read-that-names-no-version-must-be-current`. |
+| [3939](https://kep.k8s.io/3939) | Job Pod replacement policy | **Code:** `src/resources/batch-resources.lisp` defaults and validates `podReplacementPolicy`; `src/controllers/job-controller.lisp` `job-only-replace-failed-p` holds back replacements; `status.terminating` is published. **Test:** `job-indexed-test.lisp` `replacement-policy-failed-waits-for-a-deleted-pod-to-stop`. |
+| [4427](https://kep.k8s.io/4427) | Relaxed DNS search validation | **Code:** `src/kubelet/pod-dns-config.lisp` `valid-pod-dns-search-p` accepts `_` and a lone `.`. **Test:** `pod-dns-config-test.lisp` `pod-dns-config-validates-literal-addresses-searches-and-required-none-servers`. |
+| [4818](https://kep.k8s.io/4818) | Zero-second sleep action | `sleep.seconds` of 0 is accepted and returns at once (`src/kubelet/container-hooks.lisp`). No test for 0 or for refusing -1. |
+| [4940](https://kep.k8s.io/4940) | Pod Security baseline forbids probe and lifecycle `host` | **Code:** `src/apiserver/pod-security-admission.lisp` `psa-host-probe-p`, from policy version v1.34, for every probe and handler of every container kind. **Tests:** `pod-security-admission-test.lisp` `pod-security-versioned-policy-fixtures-match-upstream-boundaries`. |
+| [5080](https://kep.k8s.io/5080) | Ordered namespace deletion | **Code:** `src/resources/namespace-lifecycle.lisp` `reconcile-namespace-deletion` deletes Pods first and everything else once none remain. **Test:** `typed-apis-test.lisp` `namespaces-terminate-through-their-finalizer`, which has no Pods, so the order itself is untested. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [1880](https://kep.k8s.io/1880) | Multiple Service CIDRs | **API:** ServiceCIDR and IPAddress at `networking.k8s.io/v1`, validated. **Code:** `src/controllers/services.lisp`: `ensure-default-service-cidr`; `allocate-service-ip-unlocked` allocates from every ServiceCIDR and records an IPAddress per ClusterIP; `reconcile-service-ip-addresses` repairs them. **Tests:** `networking-test.lisp` `cluster-ips-come-from-every-service-cidr-and-are-claimed`. | No `networking.k8s.io/service-cidr-finalizer`, so a ServiceCIDR, the default included, can be deleted while its addresses are in use. Status is always `Ready=True`: no terminating or overlap conditions. |
+| [3063](https://kep.k8s.io/3063) | Dynamic resource allocation | **API:** DeviceClass, ResourceClaim, ResourceClaimTemplate and ResourceSlice at `resource.k8s.io/v1`. **Code:** `src/controllers/resource-claim-controller.lisp` makes claims from templates, owned by the Pod; the kubelet registers drivers and calls `NodePrepareResources`/`NodeUnprepareResources` with CDI (`src/kubelet/dra-node.lisp`). **Tests:** `csi-test.lisp` `upstream-dra-driver-registers-publishes-prepares-and-unprepares`, `dra-claims-are-projected-only-to-their-reserved-pod`. | Nothing removes a finished or deleted Pod from `reservedFor` or deallocates a claim; only the scheduler writes them. A claim not generated from a template stays allocated for good, and its devices leak. No `resource.kubernetes.io/delete-protection` finalizer, so an allocated claim in use can be deleted and its devices given to another Pod while the first still holds them (security). |
+| [4381](https://kep.k8s.io/4381) | DRA structured parameters | **Code:** `src/controllers/scheduler.lisp` allocates from complete ResourceSlice pools with CEL selectors and constraints, then writes the allocation and `reservedFor`. **Tests:** `scheduler-test.lisp` `scheduler-allocates-an-unallocated-dra-claim-from-a-node-resource-slice`, `scheduler-applies-device-class-cel-selectors`. | A claim can't be shared: `pod-dra-claims-unlocked` refuses any Pod not already in a non-empty `reservedFor`; upstream allows up to 256 consumers. Not checked: whether a node can write only its own ResourceSlices. |
+| [3751](https://kep.k8s.io/3751) | VolumeAttributesClass | **API:** `storage.k8s.io/v1` with immutable `driverName` and `parameters`; the `kubernetes.io/vac-protection` finalizer (`src/controllers/storage-controller.lisp`). **Test:** `storage-http-test.lisp` `volume-attributes-classes-follow-the-kubernetes-lifecycle`. | gr8s doesn't act on a claim's `volumeAttributesClassName` ([storage](persistent-storage.md)); modification needs the CSI sidecars. The static binder (`storage-volume-matches-claim-p`) ignores the class, so a claim for one class can bind a volume of another. No `VolumeAttributesClass` ResourceQuota scope. |
+| [3902](https://kep.k8s.io/3902) | Taint eviction controller | **Code:** `src/resources/node-taints.lisp` `reconcile-node-taint-evictions`, with `tolerationSeconds` and the disruption guard. **Test:** `upstream-parity-test.lisp` `lifecycle-taints-evict-pods-from-a-node-that-has-gone`. | Evicted Pods get no `DisruptionTarget` condition (reason `DeletionByTaintManager`), so Job `podFailurePolicy` rules on it never match. No `TaintManagerEviction` event. |
+| [3960](https://kep.k8s.io/3960) | Sleep lifecycle action | **Code:** `src/kubelet/container-hooks.lisp` `validate-container-lifecycle-handler`, `run-container-hook`; preStop stops waiting at the grace deadline. **Test:** `pod-runtime-gaps-test.lisp` `lifecycle-handlers-need-one-supported-action`. | `seconds` isn't bounded by `terminationGracePeriodSeconds` (upstream: "must be non-negative and less than terminationGracePeriodSeconds"). The sleep can't be interrupted, so an abandoned hook keeps a node thread for as long as it asks, and a long postStart sleep holds the container not started. |
+| [4369](https://kep.k8s.io/4369) | Special characters in environment variable names | **Code:** `src/kubelet/env-files.lisp` `relaxed-environment-name-p` has upstream's rule (printable ASCII except `=`). | Only `fileKeyRef` uses it. `env[].name` is only checked to be non-empty (`src/model/parsing.lisp` `parse-environment`), so `=`, control and non-ASCII characters pass, and a `=` corrupts the runtime's `NAME=value` entry. `envFrom.prefix` only refuses `=`. Keys skipped from ConfigMaps and Secrets raise no `InvalidEnvironmentVariableNames` event. |
+| [4601](https://kep.k8s.io/4601) | Authorize with field and label selectors | A list scoped by `metadata.name` is authorized as that name (`in-cluster-api.lisp` `field-selector-exact-name`), as upstream does. | SubjectAccessReview echoes `fieldSelector` and `labelSelector` but doesn't validate them: `rawSelector` with `requirements` isn't refused. CEL has no `fieldSelector()` or `labelSelector()`, so policies using them fail. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [647](https://kep.k8s.io/647) | API server tracing | `src/otel/traces.lisp` exports OTLP spans, but only the gateway proxy makes any. The API server creates no spans, ignores `traceparent` and has no tracing configuration. |
+| [1790](https://kep.k8s.io/1790) | Recover from volume expansion failure | `validate-storage-update` (`src/resources/storage-api.lisp`) refuses any decrease of a bound claim's request, so a failed expansion can't be walked back to anything at or above capacity. `status.allocatedResources` and `allocatedResourceStatuses` are never written. |
+| [2400](https://kep.k8s.io/2400) | Node swap | Nothing about swap: no `swapBehavior`, no `failSwapOn`, no swap detection, and the CRI swap limit is never set (`container-resources.lisp` `cri-linux-container-resources`). On a node with swap, containers without a memory limit can swap without bound, where upstream's default `NoSwap` sets `memory.swap.max=0` (security: memory isolation and eviction). No swap in node status or metrics. |
+| [2831](https://kep.k8s.io/2831) | Kubelet tracing | No kubelet spans and no tracing configuration; the managed containerd's `OTEL_*` variables are removed on purpose (`managed-containerd.lisp`). |
+| [3331](https://kep.k8s.io/3331) | Structured authentication configuration | Only cluster-CA client certificates and gr8s's own service account tokens authenticate (`in-cluster-api.lisp` `authorize-in-cluster-request`). No `--authentication-config`, no external JWT issuers or claim rules, not even `--oidc-*`. People can only use client certificates, which can't be revoked ([F11](security-deviations.md)). Not listed as a difference. |
+| [4633](https://kep.k8s.io/4633) | Anonymous access only for configured endpoints | gr8s refuses every anonymous request, as upstream does with `anonymous.enabled: false`; there are no `anonymous.conditions`. Safe, but anonymous health probes and OIDC discovery (`/.well-known/openid-configuration`, `/openid/v1/jwks`) used by cloud workload identity get 401. Not listed as a difference. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [4033](https://kep.k8s.io/4033) | Cgroup driver from CRI | Replaced on purpose: gr8s writes the managed containerd's configuration itself and leaves the cgroup layout to the runtime, so there's no kubelet driver to choose. Not written down yet. |
+| [4247](https://kep.k8s.io/4247) | Scheduler queueing hints | Scheduler internals. gr8s retries pending Pods on every pass, about once a second. |
+| [4330](https://kep.k8s.io/4330) | Compatibility versions | gr8s is one binary for one version; there is no `--emulated-version`. |
+| [5100](https://kep.k8s.io/5100) | Windows kube-proxy DSR and overlay | gr8s has no Windows nodes and no kube-proxy. |
+| [5116](https://kep.k8s.io/5116) | Streaming JSON for LIST | No wire change. gr8s still builds a whole list as one string (`src/apiserver/http.lisp` `json-response`). |
+| [5241](https://kep.k8s.io/5241) | Beta feature gate promotion requirements | Upstream process. |
+
+### Smaller differences noticed
+
+- **Lifecycle `tcpSocket`:** gr8s refuses it in postStart and preStop; upstream
+  accepts it (and it does nothing).
+- **Indexed Jobs:** with `TerminatingOrFailed`, a terminating Pod's index isn't
+  replaced until it stops; upstream replaces it at once.
+- **5080:** a Pod deletion failing for a reason other than 404 or 409 raises
+  instead of setting `NamespaceDeletionContentFailure`.
+- **3902:** webhooks see taint evictions from `node-lifecycle-controller`, not
+  `taint-eviction-controller`.
