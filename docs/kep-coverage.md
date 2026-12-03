@@ -15,14 +15,15 @@ on: GA features, which no one can turn off. Releases are listed newest
 first. A KEP is filed under the release in which it reached GA. Going newest first
 also settles superseded KEPs: their replacement is met before them.
 
-Reviewed on 2026-12-02 against v1.37.2 and gr8s `main` as of
-[#747](https://github.com/atgreen/gr8s/pull/747).
+Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
+v1.37 on 2026-12-02 against v1.37.2, and v1.36 on 2026-12-03 against v1.36.7.
 
 ## Summary
 
 | Release | GA KEPs | In scope | Implemented | Partial | Missing | Not applicable |
 |---|---|---|---|---|---|---|
 | [v1.37](#v137) | 20 | 14 | 3 | 8 | 3 | 6 |
+| [v1.36](#v136) | 16 | 13 | 2 | 8 | 3 | 3 |
 
 Older releases are not reviewed yet.
 
@@ -43,7 +44,10 @@ python3 -I scripts/kep-coverage/feature_gates.py gates.json $(find /tmp/k8s -nam
 
 For an older release, clone that release's tag and pass `--release` (for example
 `--release 1.36`): upstream removes a gate a few releases after it goes GA, so a
-newer source no longer lists it.
+newer source no longer lists it. A gate is dated by the release it reached its
+stage in: upstream adds a second GA entry when it locks a gate to its default, and
+that later entry doesn't count. A KEP whose gates went GA in different releases is
+filed under the last one.
 
 A KEP's milestones in `kep.yaml` say what its authors planned, not what shipped.
 So a KEP counts as GA in a release only when its feature gates went GA in that
@@ -125,3 +129,65 @@ SELinux host that is a security-relevant difference, and it should move to
   string matches ignore case, unlike upstream.
 - **5501:** a Pod waiting for a ResourceClaim gets `PodScheduled=False/Unschedulable`,
   where v1.37 writes no condition.
+
+## v1.36
+
+Not counted here:
+
+- 1710 (SELinux relabeling): two of its gates went GA in v1.36, but the last,
+  `SELinuxMount`, went GA in v1.37, so it is listed under [v1.37](#v137).
+- 3751 (VolumeAttributesClass): its gate got a second GA entry in v1.36, but it
+  went GA in v1.34.
+- Four KEPs planned GA for v1.36 didn't ship it:
+  - 3243 `matchLabelKeys` in PodTopologySpread: gates still beta
+  - 4800 CPU manager uncore cache: its policy option still beta
+  - 5234 DRA ResourceSlice mixins: gate not in v1.36.7
+  - 5307 Container restart rules: gate still beta
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [4639](https://kep.k8s.io/4639) | OCI images as a volume source (`volumes[].image`) | **Code:** `src/kubelet/pod-runtime-model.lisp` `validate-image-volume-source`; `src/kubelet/pod-volumes.lisp` `container-image-volume-mount` pulls by the volume's pull policy with the Pod's pull secrets and mounts read-only through CRI, with `subPath`. **Tests:** `pod-volumes-test.lisp` `pods-reject-malformed-image-volumes`, `image-volumes-mount-the-pulled-image-read-only`, `image-volume-pull-failures-hold-the-container-as-its-own-image-would`. No integration test on a real node yet ([gaps](k3s-gap-inventory.md)). |
+| [5018](https://kep.k8s.io/5018) | DRA admin access | **Code:** `src/resources/typed-apis.lisp` `validate-dra-admin-access` refuses `adminAccess` in a claim, template or allocation unless the namespace is labelled `resource.kubernetes.io/admin-access=true`, on every write including status. The scheduler doesn't count admin allocations as using a device. **Tests:** `typed-apis-test.lisp` `dra-admin-access-requires-the-namespace-opt-in-label`; `scheduler-test.lisp` `scheduler-shares-dra-devices-through-admin-access`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [127](https://kep.k8s.io/127) | User namespaces (`hostUsers: false`) | **Code:** `src/kubelet/user-namespaces.lisp`: `validate-pod-host-users`, `containerd-user-namespace-host-id` (a stable 65536-ID block per Pod), `containerd-pod-user-namespace`, `map-mounts-into-user-namespace` (idmapped mounts); the started-Pods metrics. Pod Security relaxes `runAsNonRoot` for such Pods (`psa-user-namespace-p`). **Tests:** `user-namespaces-test.lisp` (5 tests); `pod-security-admission-test.lisp`. | Nodes don't report `status.runtimeHandlers[].features.userNamespaces`. The ID range is fixed: `/etc/subuid` and `/etc/subgid` (the `kubelet` entry) and `userNamespaces.idsPerPod` aren't read, so Pod IDs from 65536 up can overlap host users' subordinate ranges, with no way to configure that away (security). |
+| [2862](https://kep.k8s.io/2862) | Fine-grained kubelet API authorization | **Code:** `src/apiserver/kubelet-server.lisp` `kubelet-request-subresources` checks `nodes/pods`, `nodes/healthz` and `nodes/configz` before `nodes/proxy`; `kubelet-authorized-p` asks a SubjectAccessReview. **Tests:** `kubelet-server-test.lisp` `kubelet-paths-map-to-the-kubelet-subresources`, `kubelet-listener-authenticates-authorizes-and-serves`. | No `system:kubelet-api-admin` ClusterRole at all, so nothing grants the new subresources by default. Of the endpoints guarded, only `/healthz` and `/healthz/ping` are served; `/pods`, `/runningpods`, `/configz`, `/healthz/log` and `/healthz/syncloop` give 404 after authorization. |
+| [3695](https://kep.k8s.io/3695) | PodResources API: DRA resources and `Get` | **Code:** `src/kubelet/pod-resources.lisp`: `start-podresources-server` serves `List`, `Get` and `GetAllocatableResources` on the standard socket; `podresources-dynamic-resources` reports prepared claims per container. **Tests:** `resource-manager-test.lisp` `independent-upstream-client-decodes-dra-podresources`, `dra-reporting-requires-preparation-for-this-pod-and-filters-request-scopes`, `podresources-unix-endpoint-uses-standard-status-and-stops-with-open-client`. | `Get` answers for a terminated Pod, where upstream returns an error (`List` does skip them). No `pod_resources_endpoint_*` metrics. |
+| [3962](https://kep.k8s.io/3962) | Mutating admission policies | **API:** `MutatingAdmissionPolicy` and its binding served at `admissionregistration.k8s.io/v1`. **Code:** `src/apiserver/admission-policies.lisp` `admission-run-mutating-policies`, `admission-mutation-result`: match constraints, bindings, params, variables, match conditions, failure policy, ApplyConfiguration and JSONPatch, run before mutating webhooks. **Test:** `typed-apis-test.lisp` `mutating-admission-policy-applies-configurations`. | ApplyConfiguration is applied as a JSON merge patch (`merge-json-object`), not with apply's merge rules, so a policy adding a container or env entry replaces the list instead of merging by key. `reinvocationPolicy: IfNeeded` is stored but policies never run again after a webhook changes the object, so a webhook can undo a policy (security). Mutations aren't type-checked in `status.typeChecking`. Policies run only on CREATE and UPDATE. One test, a happy path. |
+| [4205](https://kep.k8s.io/4205) | PSI metrics | **Code:** `src/kubelet/kubelet-cadvisor.lisp` `parse-pressure-totals` emits `container_pressure_{cpu,memory,io}_{waiting,stalled}_seconds_total`. **Tests:** `kubelet-cadvisor-test.lisp` `pressure-files-parse-as-the-kernel-writes-them`, `oom-kills-and-pressure-stalls-render-as-cadvisor-names-them`. | The Summary API (`/stats/summary`, `src/kubelet/kubelet-stats.lisp`) has no `psi` for CPU, memory or IO at node, Pod or container level. |
+| [4265](https://kep.k8s.io/4265) | `procMount: Unmasked` | **Code:** `src/kubelet/pod-runtime-model.lisp` `validate-linux-security-context` validates the enum; Pod Security baseline refuses `Unmasked` (`pod-security-admission.lisp`). **Test:** `pod-security-context-test.lisp` `security-context-policy-fields-are-validated`. | `Unmasked` is always refused, even with `hostUsers: false`, where upstream allows it (the check predates user namespace support). It fails closed. |
+| [4816](https://kep.k8s.io/4816) | DRA prioritized list (`firstAvailable`) | **Code:** `src/controllers/scheduler.lisp` `dra-map-request-options-unlocked` tries subrequests in order and names results `request/subrequest`; constraints and config accept either name. `normalize-resource-claim-spec` requires exactly one of `exactly` and `firstAvailable`. **Tests:** `scheduler-test.lisp` `scheduler-uses-the-first-satisfiable-dra-subrequest`, `scheduler-advances-first-available-after-constraint-rejection`. | Subrequests aren't validated (name format and uniqueness, required `deviceClassName`, at most 8) or defaulted (`allocationMode: ExactCount`, `count: 1`), so stored claims differ from upstream's. |
+| [4876](https://kep.k8s.io/4876) | Mutable CSINode allocatable count | **Code:** `src/kubelet/csi-node.lisp` `register-csi-plugin` reads `NodeGetInfo` once; `src/resources/csi-api.lisp` `update-node-csi-registrations` publishes `allocatable.count`. **Test:** `csi-test.lisp` `node-registrations-publish-a-csinode-only-when-they-change`. | The count is never refreshed: CSIDriver `nodeAllocatableUpdatePeriodSeconds` is stored but unused, and a `ResourceExhausted` attach doesn't update it. The scheduler doesn't read CSINode limits at all (no volume-limits filter), so the count has no effect either way. CSINode updates aren't validated, so `nodeID` and `topologyKeys` are mutable. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [740](https://kep.k8s.io/740) | External signing of service account tokens | gr8s signs tokens with its own keys (`src/resources/service-account-tokens.lisp`, with staged rotation) and has no external signer endpoint. Not listed as a deliberate difference; it should be implemented or recorded in the [gaps](k3s-gap-inventory.md). |
+| [2258](https://kep.k8s.io/2258) | Node log query | `/api/v1/nodes/<node>/proxy/logs/` serves the `/var/log` listing (`kubelet-server.lisp` `kubelet-logs-response`), but `query`, `pattern`, `boot`, `sinceTime`, `untilTime` and `tailLines` are ignored and there is no `enableSystemLogQuery`. Upstream has it off by default, so the default behaviour matches, but it can't be turned on. |
+| [5538](https://kep.k8s.io/5538) | Service account tokens for CSI drivers in the secrets field | CSIDriver `serviceAccountTokenInSecrets` is stored but unused. The feature it extends, `tokenRequests` (GA in v1.22), is missing too: `publish-csi-volume` never passes `csi.storage.k8s.io/serviceAccount.tokens`, so drivers that rely on workload identity get no token. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [3476](https://kep.k8s.io/3476) | Volume group snapshots | Out-of-tree CRDs (`groupsnapshot.storage.k8s.io`) and controller from external-snapshotter, with no in-tree gate. gr8s doesn't ship them; they would install as ordinary CRDs (not tried). |
+| [5073](https://kep.k8s.io/5073) | Declarative validation | How upstream generates its validation code; the API is unchanged. gr8s validates by hand, and only message wording can differ. |
+| [4153](https://kep.k8s.io/4153) | Declarative validation (first design) | Superseded by 5073. |
+
+### Smaller differences noticed
+
+- **CSI Pod info:** `csi-pod-context` sends the Pod's name, namespace, UID and
+  service account to every driver; upstream sends them only when the CSIDriver
+  sets `podInfoOnMount: true`.
+- **CSINode:** a node heartbeat whose driver list differs replaces
+  `spec.drivers` wholesale, so a manual edit is reverted.
+- **CSIDriver:** only `attachRequired`, `volumeLifecycleModes` and
+  `fsGroupPolicy` are immutable.
+- **Kubelet API:** the kubelet authorizes `/pods`, `/configz`, `/runningpods`,
+  `/checkpoint`, `/statusz` and `/flagz` but doesn't serve them.
