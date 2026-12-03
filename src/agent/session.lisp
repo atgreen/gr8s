@@ -151,6 +151,10 @@ map entries, when not this host's: a browser node offers what its browser does."
 this executable's: a browser node's agent runs here but its containers are arm64
 (podster-57fv).")
 
+(defvar *agent-registration-taints* (make-hash-table :test #'equal :synchronized t)
+  "Node name -> the --register-with-taints entries (KEY=VALUE:EFFECT strings) its
+   agent reports, for the Node's first registration.")
+
 (defvar *agent-cloud-providers* (make-hash-table :test #'equal :synchronized t)
   "Node name -> \"external\" when its agent runs with --cloud-provider external.")
 
@@ -935,6 +939,7 @@ node-pressure signals the control plane surfaces as the kubelet Node conditions.
                                                       (gr8s.resources::native-node-architecture))
                               :provider-id (gethash node-name *agent-provider-ids* "")
                               :cloud-provider (gethash node-name *agent-cloud-providers* "")
+                              :register-with-taints (gethash node-name *agent-registration-taints*)
                               :underlay-address
                               (if (gethash node-name *virtual-agents*)
                                   ""

@@ -1216,6 +1216,38 @@ connecting, which its Node advertises. An agent too old to report them sends the
             (publish-node-change-unlocked store old node)
             t))))))
 
+(defun apply-node-registration-taints (store node-name entries)
+  "On NODE-NAME's first registration, give it the taints its agent's
+   --register-with-taints names (ENTRIES, KEY=VALUE:EFFECT strings), as upstream's
+   kubelet does only when it creates its Node; mark the registration done either
+   way, so no later one adds taints and one removed since (Cluster API removes
+   node.cluster.x-k8s.io/uninitialized) stays removed. Invalid entries are logged
+   and skipped: an agent's option parser refuses them first. Returns the taints added."
+  (let ((taints (handler-case (gr8s.resources::parse-registration-taints entries)
+                  (kubernetes-error (condition)
+                    (format *error-output* "~&gr8s: node ~A's registration taints are invalid: ~A~%"
+                            node-name (gr8s.model::kubernetes-error-message condition))
+                    #()))))
+    (with-store-lock (store)
+      (let ((node (get-node-unlocked store node-name)))
+        (when (and node (not (gr8s.model::node-record-registration-taints-applied node)))
+          (let* ((updated (copy-node-record node))
+                 (old (node-api-object node))
+                 (existing (or (gr8s.model::node-record-taints node) #()))
+                 (added (remove-if (lambda (taint)
+                                     (find-if (lambda (have)
+                                                (and (equal (gethash "key" have) (gethash "key" taint))
+                                                     (equal (gethash "effect" have) (gethash "effect" taint))))
+                                              existing))
+                                   taints)))
+            (setf (gr8s.model::node-record-registration-taints-applied updated) t
+                  (gr8s.model::node-record-taints updated) (concatenate 'vector existing added))
+            (persist-node store updated)
+            (setf (gr8s.model::node-record-registration-taints-applied node) t
+                  (gr8s.model::node-record-taints node) (gr8s.model::node-record-taints updated))
+            (publish-node-change-unlocked store old node)
+            added))))))
+
 (defun record-node-provider-id (store node-name provider-id)
   "Persist the PROVIDER-ID NODE-NAME's agent reported, if the Node has none yet. A
    Node's providerID is set once: a different one reported later is ignored, as

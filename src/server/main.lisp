@@ -399,6 +399,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                       (setf (getf options :provider-id) (parse-provider-id value)))
                      ((string= option "--cloud-provider")
                       (setf (getf options :cloud-provider) (parse-cloud-provider value)))
+                     ((string= option "--register-with-taints")
+                      (setf (getf options :register-with-taints) (parse-register-with-taints value)))
                      ((string= option "--wireguard-endpoint")
                       (setf (getf options :wireguard-endpoints)
                             (add-wireguard-endpoint
@@ -608,6 +610,16 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
         (error "WireGuard relay UDP port range exceeds 65535")))
     (validate-node-resource-options (validate-cni-options options))))
 
+(defun parse-register-with-taints (value)
+  "The --register-with-taints VALUE, comma-separated KEY=VALUE:EFFECT or KEY:EFFECT
+   entries as the kubelet takes them, as a list of those strings once each checks
+   out as a Node taint."
+  (let ((entries (remove "" (uiop:split-string value :separator '(#\,)) :test #'equal)))
+    (handler-case (gr8s.resources::parse-registration-taints entries)
+      (gr8s.model::kubernetes-error (condition)
+        (error "--register-with-taints: ~A" (gr8s.model::kubernetes-error-message condition))))
+    entries))
+
 (defun parse-cloud-provider (value)
   "The --cloud-provider VALUE: \"external\", as upstream's kubelet takes now that
    in-tree providers are gone, or \"\" for none (NIL)."
@@ -668,6 +680,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (setf (getf options :provider-id) (parse-provider-id value)))
                ((string= option "--cloud-provider")
                 (setf (getf options :cloud-provider) (parse-cloud-provider value)))
+               ((string= option "--register-with-taints")
+                (setf (getf options :register-with-taints) (parse-register-with-taints value)))
                ((string= option "--wireguard-endpoint")
                 (setf (getf options :wireguard-endpoints)
                       (add-wireguard-endpoint
@@ -2827,6 +2841,9 @@ agent masquerades Pod->apiserver traffic toward.")
       (if (getf options :cloud-provider)
           (setf (gethash node-name gr8s.agent::*agent-cloud-providers*) (getf options :cloud-provider))
           (remhash node-name gr8s.agent::*agent-cloud-providers*))
+      (if (getf options :register-with-taints)
+          (setf (gethash node-name gr8s.agent::*agent-registration-taints*) (getf options :register-with-taints))
+          (remhash node-name gr8s.agent::*agent-registration-taints*))
       ;; The hello reports it; the control plane records it once (spec.providerID).
       (let ((provider-id (getf options :provider-id)))
         (when (equal provider-id "auto")
@@ -4850,6 +4867,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--token-file FILE" "Read the join token from FILE, kept out of the process list (or set GR8S_JOIN_TOKEN)")
                         ("--node-name NAME" "Node name") ("--state-directory DIR" "Folder holding node state")
                         ("--node-address IPV4" "Node address to advertise")
+                        ("--register-with-taints TAINTS" "Taints for the Node's first registration, KEY=VALUE:EFFECT,... as the kubelet's")
                         ("--cloud-provider external" "Register for an external cloud controller manager: the Node is tainted node.cloudprovider.kubernetes.io/uninitialized until it initializes it")
                         ("--provider-id ID" "The cloud provider's ID for this machine, set once as the Node's spec.providerID; auto reads it from AWS, Azure or GCE instance metadata")
                         ("--node-gateway IPV4" "Link-local node gateway, as the server's (default 169.254.1.1, or 169.254.2.1 inside a gr8s Pod or VM)")

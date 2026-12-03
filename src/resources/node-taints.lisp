@@ -30,6 +30,29 @@
                (push identity seen)))
     taints))
 
+(defun parse-registration-taint (text)
+  "One --register-with-taints entry, KEY=VALUE:EFFECT or KEY:EFFECT as the kubelet
+   takes it, as a taint object. Signals for a malformed or invalid one."
+  (let* ((colon (position #\: text :from-end t))
+         (head (and colon (subseq text 0 colon)))
+         (effect (and colon (subseq text (1+ colon))))
+         (equals (and head (position #\= head)))
+         (taint (core-object "key" (if equals (subseq head 0 equals) head)
+                             "effect" effect)))
+    (unless (and colon (plusp (length head)))
+      (core-resource-error 422 "Invalid" "taint ~S must be KEY=VALUE:EFFECT or KEY:EFFECT" text))
+    (when (and equals (< (1+ equals) (length head)))
+      (setf (gethash "value" taint) (subseq head (1+ equals))))
+    (validate-node-taints (core-object "taints" (vector taint)))
+    taint))
+
+(defun parse-registration-taints (entries)
+  "ENTRIES (strings) as a vector of taint objects, each checked as a Node's are,
+   with no key and effect twice."
+  (let ((taints (map 'vector #'parse-registration-taint entries)))
+    (validate-node-taints (core-object "taints" taints))
+    taints))
+
 (defun toleration-matches-taint-p (toleration taint)
   "Apply Kubernetes' toleration rules to one taint."
   (let ((effect (gethash "effect" toleration ""))
