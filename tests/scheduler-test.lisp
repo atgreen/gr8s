@@ -334,6 +334,81 @@
       (is (find (pod-uid pod) (gethash "reservedFor" status #())
                 :test #'equal :key (lambda (consumer) (gethash "uid" consumer)))))))
 
+;; KEP-4381: up to 256 Pods may share one claim; each lands where it is allocated.
+(test dra-claims-are-shared-by-several-pods-up-to-the-limit
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (dolist (node (list (make-test-node "worker-a" "node-a" "10.64.0.0/20")
+                        (make-test-node "worker-b" "node-b" "10.64.16.0/20")))
+      (gr8s.controllers::register-node store node)
+      (gr8s.controllers::mark-node-ready store (gr8s.model::node-record-name node) 100))
+    (gr8s.resources::create-core-resource
+     store "deviceclasses"
+     (gr8s.resources::core-object
+      "apiVersion" "resource.k8s.io/v1" "kind" "DeviceClass"
+      "metadata" (gr8s.resources::core-object "name" "accelerator")
+      "spec" (gr8s.resources::core-object "selectors" #()))
+     nil)
+    (gr8s.resources::create-core-resource
+     store "resourceslices"
+     (gr8s.resources::core-object
+      "apiVersion" "resource.k8s.io/v1" "kind" "ResourceSlice"
+      "metadata" (gr8s.resources::core-object "name" "worker-b-devices")
+      "spec"
+      (gr8s.resources::core-object
+       "driver" "devices.example.com"
+       "pool" (gr8s.resources::core-object "name" "worker-b" "generation" 1 "resourceSliceCount" 1)
+       "nodeName" "worker-b"
+       "devices" (vector (gr8s.resources::core-object "name" "gpu-0"))))
+     nil)
+    (gr8s.resources::create-core-resource
+     store "resourceclaims"
+     (gr8s.resources::core-object
+      "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+      "metadata" (gr8s.resources::core-object "name" "device")
+      "spec"
+      (gr8s.resources::core-object
+       "devices"
+       (gr8s.resources::core-object
+        "requests"
+        (vector (gr8s.resources::core-object
+                 "name" "gpu"
+                 "exactly" (gr8s.resources::core-object "deviceClassName" "accelerator"
+                                                        "allocationMode" "ExactCount" "count" 1))))))
+     "default")
+    (let ((gr8s.resources::*resource-claim-reserved-for-max-size* 3))
+      (dolist (name '("first" "second" "third"))
+        (let ((node (gr8s.controllers::schedule-pod store (create-pod store (dra-test-pod name "device")))))
+          (is (equal "worker-b" (and node (gr8s.model::node-record-name node))))))
+      (let ((status (gethash "status" (gr8s.resources::get-core-resource store "resourceclaims" "default" "device"))))
+        (is (= 3 (length (gethash "reservedFor" status #()))))
+        (is (= 1 (length (gethash "results" (gethash "devices" (gethash "allocation" status)) #())))))
+      ;; A full claim takes no further consumer.
+      (is (null (gr8s.controllers::schedule-pod store (create-pod store (dra-test-pod "fourth" "device"))))))))
+
+(test resource-claim-reserved-for-is-bounded-and-unique
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (flet ((claim (uids)
+             (gr8s.resources::core-object
+              "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+              "metadata" (gr8s.resources::core-object "name" "device" "namespace" "default")
+              "spec" (gr8s.resources::core-object "devices" (gr8s.resources::core-object "requests" #()))
+              "status" (gr8s.resources::core-object
+                        "reservedFor" (map 'vector (lambda (uid)
+                                                     (gr8s.resources::core-object "resource" "pods" "name" uid "uid" uid))
+                                           uids))))
+           (refused-p (object)
+             (handler-case
+                 (let ((gr8s.resources::*typed-api-status-write* t))
+                   (gr8s.resources::normalize-typed-api-resource "resourceclaims" object "default" "device" store)
+                   nil)
+               (error () t))))
+      (is-false (refused-p (claim '("a" "b"))))
+      (is-true (refused-p (claim '("a" "a"))))
+      (is-false (refused-p (claim (loop for i below 256 collect (format nil "u~D" i)))))
+      (is-true (refused-p (claim (loop for i below 257 collect (format nil "u~D" i))))))))
+
 (test dra-claims-are-released-when-their-pods-go-and-protected-while-held
   ;; Upstream's scheduler protects an allocated claim with a finalizer; its claim
   ;; controller drops Pods that have gone from reservedFor and deallocates the claim.

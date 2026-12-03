@@ -158,6 +158,10 @@ meaning to.
 
 ### Fixed
 
+- Up to 256 Pods can share one ResourceClaim, as upstream allows (KEP-4381): the
+  scheduler adds each to `reservedFor` and places it where the claim is allocated.
+  It refused any Pod once a claim was reserved. A status write with more than 256
+  consumers, or one listed twice, is refused.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
