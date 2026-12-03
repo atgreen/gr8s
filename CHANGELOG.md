@@ -175,6 +175,12 @@ meaning to.
   A node that enrolls again with a new join token gets a certificate that works.
   Nothing revokes a node yet; deleting a Node through the API will (work item C3
   in [cloud node provisioning](docs/design-cloud-node-provisioning.md)).
+- Pods removed by taint eviction, Pod garbage collection (a missing node) or kubelet
+  eviction carry the `DisruptionTarget` condition with upstream's reasons
+  (`DeletionByTaintManager`, `DeletionByPodGC`, `TerminationByKubelet`), and Pod
+  garbage collection marks them Failed (KEP-3329). Only the eviction API and preemption
+  set it, so a Job's `podFailurePolicy` rule ignoring disruptions didn't match those
+  Pods, and they counted against `backoffLimit`.
 - The static CPU manager takes exclusive CPUs a whole physical core at a time, as
   upstream's does, and takes `--cpu-manager-policy-options full-pcpus-only`, which
   refuses a request that would split a core (`SMTAlignmentError`) (KEP-2625). It

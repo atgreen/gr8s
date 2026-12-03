@@ -134,9 +134,12 @@ Returns the number of Pods deleted."
                           (setf (gethash node *absent-nodes-first-seen*) now))
           when (>= (- now since) quarantine)
             do (handler-case
-                   (when (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod)
-                                                "pod-garbage-collector" :uid (pod-uid pod))
-                     (incf deleted))
+                   (progn
+                     ;; As upstream's Pod garbage collector: Failed, with the reason (KEP-3329).
+                     (gr8s.resources::record-pod-disruption-target store pod "DeletionByPodGC" "PodGC: node no longer exists" :fail t)
+                     (when (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod)
+                                                  "pod-garbage-collector" :uid (pod-uid pod))
+                       (incf deleted)))
                  (kubernetes-error (condition)
                    (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition)))))
     deleted))

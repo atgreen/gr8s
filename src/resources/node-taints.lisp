@@ -219,7 +219,11 @@ as one zone. A one-node cluster whose agent is gone therefore keeps its Pods."
                 (push (pod-uid pod) live)
                 (when (>= now (+ noticed seconds))
                   (handler-case
-                      (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod) "node-lifecycle-controller" :uid (pod-uid pod))
+                      (progn
+                        ;; As upstream's taint eviction controller (KEP-3329).
+                        (record-pod-disruption-target (reconciler-store reconciler) pod "DeletionByTaintManager"
+                                                      "Taint manager: deleting due to NoExecute taint")
+                        (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod) "node-lifecycle-controller" :uid (pod-uid pod)))
                     (kubernetes-error (condition)
                       (unless (member (kubernetes-error-status-code condition) '(404 409))
                         (error condition))))))))))))

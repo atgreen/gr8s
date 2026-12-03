@@ -282,21 +282,30 @@ A plan is (violations node . victims)."
                         when (and possible victims) collect (list* violations node victims))))
       (when plans (cdr (first (sort plans #'preemption-plan-better-p)))))))
 
+(defun record-pod-disruption-target (store pod reason message &key fail)
+  "Durably give POD the DisruptionTarget condition with REASON and MESSAGE, as upstream's
+controllers do before they remove a Pod, so Job podFailurePolicy rules can match it. With
+FAIL, also mark a Pod that hasn't finished Failed, as upstream's Pod garbage collector does."
+  (let* ((existing (with-store-lock (store)
+                     (gethash (pod-uid pod) (pod-store-pod-client-statuses store))))
+         (client (if existing (copy-core-object existing) (core-object))))
+    (setf (gethash "conditions" client)
+          (concatenate 'vector
+                       (remove "DisruptionTarget" (gethash "conditions" client #())
+                               :key (lambda (condition) (gethash "type" condition)) :test #'equal)
+                       (vector (core-object "type" "DisruptionTarget" "status" "True"
+                                            "reason" reason "message" message
+                                            "lastTransitionTime" (current-timestamp)))))
+    (when (and fail (not (member (gethash "phase" client) '("Succeeded" "Failed") :test #'equal)))
+      (setf (gethash "phase" client) "Failed"))
+    (save-pod-client-status store pod client)))
+
 (defun preempt-pod (store victim)
   "Record why VICTIM is being removed, then begin its ordinary graceful deletion."
   (handler-case
-      (let* ((existing (with-store-lock (store)
-                         (gethash (pod-uid victim) (pod-store-pod-client-statuses store))))
-             (client (if existing (copy-core-object existing) (core-object))))
-        (setf (gethash "conditions" client)
-              (concatenate 'vector
-                           (remove "DisruptionTarget" (gethash "conditions" client #())
-                                   :key (lambda (condition) (gethash "type" condition)) :test #'equal)
-                           (vector (core-object "type" "DisruptionTarget" "status" "True"
-                                                "reason" "PreemptionByScheduler"
-                                                "message" "gr8s-scheduler: preempting to accommodate a higher priority pod"
-                                                "lastTransitionTime" (current-timestamp)))))
-        (save-pod-client-status store victim client)
+      (progn
+        (record-pod-disruption-target store victim "PreemptionByScheduler"
+                                      "gr8s-scheduler: preempting to accommodate a higher priority pod")
         (mark-pod-deleting store (pod-namespace victim) (pod-name victim) :uid (pod-uid victim)))
     (kubernetes-error (condition)
       ;; The victim vanished or changed identity meanwhile, which frees the same resources.
