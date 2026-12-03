@@ -378,7 +378,21 @@
     (signals kubernetes-error
       (parse-pod (gap-pod-object "ephemeralContainers" (vector (gap-container "debugger" field #()))))))
   (signals kubernetes-error
-    (parse-pod (gap-pod-object "ephemeralContainers" (vector (gap-container "debugger" "targetContainerName" "nobody"))))))
+    (parse-pod (gap-pod-object "ephemeralContainers" (vector (gap-container "debugger" "targetContainerName" "nobody")))))
+  ;; As upstream: no resources of their own, and no subpath mounts.
+  (signals kubernetes-error
+    (parse-pod (gap-pod-object "ephemeralContainers"
+                               (vector (gap-container "debugger" "resources"
+                                                      (gr8s.resources::core-object
+                                                       "limits" (gr8s.resources::core-object "memory" "64Mi")))))))
+  (flet ((mounting (&rest mount)
+           (gap-pod-object "volumes" (vector (gr8s.resources::core-object "name" "scratch" "emptyDir" (gr8s.resources::core-object)))
+                           "ephemeralContainers"
+                           (vector (gap-container "debugger" "volumeMounts"
+                                                  (vector (apply #'gr8s.resources::core-object "name" "scratch" "mountPath" "/scratch" mount)))))))
+    (is-true (parse-pod (mounting)))
+    (signals kubernetes-error (parse-pod (mounting "subPath" "part")))
+    (signals kubernetes-error (parse-pod (mounting "subPathExpr" "$(NAME)")))))
 
 (test ordinary-updates-keep-the-stored-ephemeral-containers
   (with-temporary-store (store directory)
