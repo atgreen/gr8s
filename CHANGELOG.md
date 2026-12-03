@@ -158,6 +158,11 @@ meaning to.
 
 ### Fixed
 
+- With `--topology-manager-policy single-numa-node`, only Guaranteed Pods are pinned to
+  a NUMA node, as upstream's CPU and memory managers pin only those (KEP-1769). Other
+  Pods reserve no NUMA memory and get no `cpuset_mems`; a NUMA node is chosen for them
+  only to align their plugin devices. Every Pod was pinned, so BestEffort Pods all
+  landed on NUMA node 0.
 - ServiceCIDRs carry upstream's `networking.k8s.io/service-cidr-finalizer` (KEP-1880):
   deleting one waits, with `Ready=False` and reason `Terminating`, while a ClusterIP
   that only it covers is in use. Any ServiceCIDR, the default included, could be
