@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, and v1.34 on 2026-12-03 against v1.34.13.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, and v1.33 on 2026-12-03 against v1.33.13.
 
 ## Summary
 
@@ -27,6 +27,7 @@ v1.35 on 2026-12-03 against v1.35.11, and v1.34 on 2026-12-03 against v1.34.13.
 | [v1.36](#v136) | 16 | 13 | 2 | 8 | 3 | 3 |
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
 | [v1.34](#v134) | 26 | 20 | 6 | 8 | 6 | 6 |
+| [v1.33](#v133) | 15 | 13 | 6 | 4 | 3 | 2 |
 
 Older releases are not reviewed yet.
 
@@ -326,3 +327,55 @@ Not counted here:
   instead of setting `NamespaceDeletionContentFailure`.
 - **3902:** webhooks see taint evictions from `node-lifecycle-controller`, not
   `taint-eviction-controller`.
+
+## v1.33
+
+Not counted here:
+
+- 1880 (multiple Service CIDRs): its last gate went GA later; it is under
+  [v1.34](#v134).
+- 2008 (container checkpointing) and 4176 (CPU manager `distribute-cpus-across-cores`):
+  planned GA in v1.33, but still beta and alpha.
+- Several CPU manager options share the `CPUManagerPolicyOptions` gate, which went
+  GA in v1.33; only `full-pcpus-only` (2625) was stable then.
+- `BtreeWatchCache` went GA without a KEP; gr8s has no watch cache.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [753](https://kep.k8s.io/753) | Sidecar containers | **Code:** `src/kubelet/init-containers.lisp` `next-pod-container-specs` holds the next init container until a sidecar has started; `container-effective-restart-policy` always restarts sidecars; `pod-conditions.lisp` counts their readiness; `container-hooks.lisp` `stop-pod-sidecars-in-reverse` stops them after the applications, in reverse; `pod-spec-resource-totals` counts them in the scheduler's requests. **Tests:** `pod-runtime-gaps-test.lisp` `sidecars-start-first-and-keep-running-beside-later-containers`, `a-crashed-sidecar-restarts-under-any-pod-restart-policy`, `deletion-stops-applications-before-sidecars-and-runs-pre-stop-hooks`; `init-containers-test.lisp`. Untested: a startup probe holding the next container back, and the scheduler's sum with sidecars. |
+| [3094](https://kep.k8s.io/3094) | Topology spread `nodeAffinityPolicy` and `nodeTaintsPolicy` | **Code:** `src/resources/pod-topology-spread.lisp` `topology-node-included-p`, used in both filtering and scoring. **Tests:** `pod-topology-spread-test.lisp` `node-inclusion-policies-choose-which-domains-count`. |
+| [3850](https://kep.k8s.io/3850) | Job backoff limit per index | **Code:** `src/resources/batch-resources.lisp` validation; `src/controllers/job-controller.lisp` `account-job-observations` (per-index failures, `status.failedIndexes`, `FailIndex`), `job-terminal-decision`. **Tests:** `job-indexed-test.lisp` `per-index-limit-retries-one-index-and-records-the-failure-count`, `max-failed-indexes-stops-the-job-early`, `fail-index-rule-fails-the-index-without-a-retry`. |
+| [3998](https://kep.k8s.io/3998) | Job success policy | **Code:** `validate-job-success-policy`; `src/controllers/job-policy.lisp` `job-success-policy-message`; `finish-job` sets `SuccessCriteriaMet`, stops the remaining Pods, then `Complete`. **Tests:** `job-indexed-test.lisp` `success-policy-completes-the-job-with-pending-indexes`, `success-policy-rule-matching`. |
+| [4008](https://kep.k8s.io/4008) | CRD validation ratcheting | **Code:** `src/resources/crd-schema.lisp` `crd-validate-value` passes unchanged values, pairing properties and map-list entries with the old object; `crd-validation-rules.lisp` suppresses CEL failures on unchanged values unless the rule uses `oldSelf`. **Test:** none really: `crd-validation-rules-test.lisp` `rules-honor-message-fields-and-ratchet-unchanged-values` checks messages only. |
+| [4444](https://kep.k8s.io/4444) | Service traffic distribution | See [3015 under v1.35](#v135): `PreferClose` is handled as `PreferSameZone`. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [1495](https://kep.k8s.io/1495) | Volume populators | `dataSource` and `dataSourceRef` are stored and immutable (`storage-api.lisp`); built-in provisioners leave such claims to an external one (`storage-claim-provisionable-p`). | No defaulting of one field from the other and no consistency checks (both set must match; `dataSourceRef.namespace` rules). No tests. |
+| [3633](https://kep.k8s.io/3633) | `matchLabelKeys` and `mismatchLabelKeys` in Pod affinity | **Code:** `src/resources/pod-affinity.lisp` validates them; `affinity-term-labels-match-p` applies them when scheduling. **Test:** `policy-api-test.lisp` `pod-affinity-validation-refuses-malformed-terms` (validation only). | Upstream merges the keys into `labelSelector` when the Pod is created; gr8s applies them from the Pod's current labels instead. So the stored Pod lacks the merged expressions, and relabelling a Pod changes its affinity. No scheduling test. |
+| [3857](https://kep.k8s.io/3857) | Recursive read-only mounts | **Code:** `pod-runtime-model.lisp` `validate-recursive-read-only-mount`; `pod-volumes.lisp` `container-mount-recursive-read-only-p` sets CRI `recursive_read_only`. **Tests:** `recursive-read-only-test.lisp`. | `IfPossible` is decided by kernel version, not the runtime's reported support. No `status.runtimeHandlers[].features.recursiveReadOnlyMounts` and no `status.containerStatuses[].volumeMounts`. `Enabled` isn't checked before the runtime fails. |
+| [4193](https://kep.k8s.io/4193) | Bound service account token improvements | **Code:** `src/resources/service-account-tokens.lisp`: `mint-service-account-token` adds `jti`; `service-account-claims-extra` gives `credential-id`, Pod and node names and UIDs; projected tokens carry the node (`pod-token-node-claim`). **Test:** `typed-apis-test.lisp` `token-reviews-report-what-a-pod-bound-token-proves`. | TokenRequest refuses `boundObjectRef` of kind `Node` (`auth-reviews.lisp` `token-request-binding`). Tokens from the TokenRequest API carry no node claim, though its docstring says they do. A node claim is never checked against the live Node (`service-account-claims-bound-live-p`), only the Pod (security; the Pod check limits it). |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [2433](https://kep.k8s.io/2433) | Topology aware hints (`service.kubernetes.io/topology-mode: Auto`) | The annotation is ignored: no zone hints allocated by CPU, no safeguards, no events. The data plane would honour hints. |
+| [2625](https://kep.k8s.io/2625) | CPU manager `full-pcpus-only` | The static CPU manager hands out the lowest free logical CPUs with no regard to cores (`resource-manager.lisp` `plan-node-pod-resources`), and takes no policy options. Exclusive CPUs can share a physical core with another tenant's (security: SMT side channels). [Resource management](resource-management.md) says so, but it's not listed as a difference. |
+| [2644](https://kep.k8s.io/2644) | Honor the PV reclaim policy | Provisioned volumes get no `kubernetes.io/pv-controller` finalizer. If a bound PV is deleted, then its claim, the protection pass removes the PV before it is reclaimed, and the backing directory and its data stay despite `reclaimPolicy: Delete` (security: tenant data kept). Deleting a Released PV does the same, and `work-queue-test.lisp` `an-administrators-deletion-during-reclaim-is-not-a-failure` accepts it. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [2589](https://kep.k8s.io/2589) | Portworx CSI migration | Upstream's in-tree volume plugins; gr8s has none. |
+| [3866](https://kep.k8s.io/3866) | nftables kube-proxy | gr8s has no kube-proxy; its eBPF data plane replaces it on purpose ([networking](networking.md)). |
+
+### Smaller differences noticed
+
+- **4008:** `allOf`, `anyOf`, `oneOf` and `not` branches are checked without the
+  old value.
