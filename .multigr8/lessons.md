@@ -92,3 +92,23 @@ Document the next older release not yet reviewed.
   warnings as bugs.
 - Upstream's scheduler messages end in a double period after a preemption
   reason (`... for incoming pod..`). That is upstream's wording, not a typo.
+
+## Merging many pull requests
+
+- CI runs one or two jobs at a time and takes about 20 minutes each, so a queue of
+  code pull requests drains slowly. Keep at most a handful open.
+- Every work-list pull request edits the same CHANGELOG lines and work-list rows,
+  so each merge leaves the rest conflicting. Rebase with a three-way conflict style
+  and resolve those two files mechanically: per conflicted line keep the side that
+  changed it; for insertions at the same place keep both. Stop on any conflict in
+  code.
+- A pull request whose CI went green and whose rebase touched only those two files
+  may merge without a second run: its code is what CI tested, and the run on `main`
+  after the merge checks the combination. A rebase that changed code waits for CI.
+- After a force-push, GitHub needs a few seconds before it reports the pull request
+  mergeable; the merge API answers 405 until then.
+- The local test runner lists only failed checks, so "Did 1 check" means one check
+  failed, not that only one ran.
+- A Lisp string can't spell a character with `\u00e9`: the backslash only escapes
+  the next character. Build non-ASCII test strings with `code-char`.
+
