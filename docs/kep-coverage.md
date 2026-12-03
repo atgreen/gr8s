@@ -156,7 +156,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
 | W73 | [2411](https://kep.k8s.io/2411) | Container log size and count settings | `src/runtime/log-files.lisp` | S | open |
 | W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | S | open |
-| W75 | [1495](https://kep.k8s.io/1495) | `dataSource` and `dataSourceRef` validated and kept in step (also 177) | `src/resources/storage-api.lisp` | S | open |
+| W75 | [1495](https://kep.k8s.io/1495) | `dataSource` and `dataSourceRef` validated and kept in step (also 177) | `src/resources/storage-api.lisp` | S | done |
 | W76 | [688](https://kep.k8s.io/688) | Pod overhead in a Pod-level cgroup | `src/runtime/containerd/cri.lisp` | M | open |
 
 ### Tier 4: Completeness
@@ -505,12 +505,12 @@ Not counted here:
 | [4008](https://kep.k8s.io/4008) | CRD validation ratcheting | **Code:** `src/resources/crd-schema.lisp` `crd-validate-value` passes unchanged values, pairing properties and map-list entries with the old object; `crd-validation-rules.lisp` suppresses CEL failures on unchanged values unless the rule uses `oldSelf`. **Test:** none really: `crd-validation-rules-test.lisp` `rules-honor-message-fields-and-ratchet-unchanged-values` checks messages only. |
 | [4444](https://kep.k8s.io/4444) | Service traffic distribution | See [3015 under v1.35](#v135): `PreferClose` is handled as `PreferSameZone`. |
 | [3633](https://kep.k8s.io/3633) | `matchLabelKeys` and `mismatchLabelKeys` in Pod affinity | Validated (`src/resources/pod-affinity.lisp`); merged into each term's `labelSelector` as `In`/`NotIn` requirements from the Pod's labels at creation (`merge-pod-affinity-label-keys`), which the scheduler then applies. **Tests:** `policy-api-test.lisp` `pod-affinity-validation-refuses-malformed-terms`, `pod-affinity-label-keys-merge-into-the-selector-at-creation`. |
+| [1495](https://kep.k8s.io/1495) | Volume populators | `dataSource` and `dataSourceRef` are stored and immutable; at creation each is copied to the other when alone (a cross-namespace `dataSourceRef` is refused, as without upstream's alpha gate), and both are validated as upstream (`storage-api.lisp` `normalize-claim-data-sources`); built-in provisioners leave such claims to an external one (`storage-claim-provisionable-p`). **Test:** `storage-api-test.lisp` `claim-data-sources-are-kept-in-step-and-validated`. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [1495](https://kep.k8s.io/1495) | Volume populators | `dataSource` and `dataSourceRef` are stored and immutable (`storage-api.lisp`); built-in provisioners leave such claims to an external one (`storage-claim-provisionable-p`). | No defaulting of one field from the other and no consistency checks (both set must match; `dataSourceRef.namespace` rules). No tests. |
 | [3857](https://kep.k8s.io/3857) | Recursive read-only mounts | **Code:** `pod-runtime-model.lisp` `validate-recursive-read-only-mount`; `pod-volumes.lisp` `container-mount-recursive-read-only-p` sets CRI `recursive_read_only`. **Tests:** `recursive-read-only-test.lisp`. | `IfPossible` is decided by kernel version, not the runtime's reported support. No `status.runtimeHandlers[].features.recursiveReadOnlyMounts` and no `status.containerStatuses[].volumeMounts`. `Enabled` isn't checked before the runtime fails. |
 | [4193](https://kep.k8s.io/4193) | Bound service account token improvements | **Code:** `src/resources/service-account-tokens.lisp`: `mint-service-account-token` adds `jti`; `service-account-claims-extra` gives `credential-id`, Pod and node names and UIDs; projected tokens carry the node (`pod-token-node-claim`). **Test:** `typed-apis-test.lisp` `token-reviews-report-what-a-pod-bound-token-proves`. | Nothing found since tokens may be bound to Nodes and Node-bound tokens are checked against the live Node (`typed-apis-test.lisp` `token-reviews-report-what-a-pod-bound-token-proves`). |
 
@@ -753,8 +753,7 @@ alpha.
 
 ### Partial
 
-| KEP | Title | Evidence | What is missing |
-|---|---|---|---|
+None.
 
 ### Missing
 
@@ -1093,12 +1092,12 @@ Not counted here: 1205's first gates went GA in v1.20. Startup probes (gate
 | [585](https://kep.k8s.io/585) | RuntimeClass | `src/resources/policy-resources.lisp` `normalize-runtime-class`; `pod-admission-policy.lisp` `admit-pod-runtime-class` copies overhead and merges scheduling; the handler reaches CRI `RunPodSandbox`. **Tests:** `policy-api-test.lisp` `runtime-class-admission-resolves-handler-overhead-and-scheduling`. |
 | [1507](https://kep.k8s.io/1507) | `appProtocol` | Validated on Services and EndpointSlices and copied to slices and Endpoints. No dedicated test. |
 | [1972](https://kep.k8s.io/1972) | Exec probe timeouts | `container-probe-transport.lisp` `execute-container-probe` passes `timeoutSeconds` to CRI `ExecSync`. **Tests:** `container-probe-test.lisp` `exec-probes-distinguish-real-cri-status-from-command-results`. |
+| [177](https://kep.k8s.io/177) | Volume snapshots (in-tree part) | A claim's `dataSource` is validated (see 1495 under [v1.33](#v133)), immutable, and left to the CSI provisioner (`storage-claim-provisionable-p`, `annotate-claim-for-external-provisioner`). **Test:** `csi-test.lisp` `claims-of-a-csi-class-are-handed-to-its-external-provisioner` (without a data source). |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [177](https://kep.k8s.io/177) | Volume snapshots (in-tree part) | A claim's `dataSource` is accepted, immutable, and left to the CSI provisioner (`storage-claim-provisionable-p`, `annotate-claim-for-external-provisioner`). **Test:** `csi-test.lisp` `claims-of-a-csi-class-are-handed-to-its-external-provisioner` (without a data source). | `dataSource` isn't checked (kind and name required, core kinds only `PersistentVolumeClaim`); see 1495 under [v1.33](#v133). |
 | [614](https://kep.k8s.io/614) | SCTP | Accepted for Services, container ports and NetworkPolicy; ClusterIPs by TC NAT (`service-sctp-nat.lisp`), NodePorts and host ports by a relay, policy compiled for protocol 132. **Tests:** `service-lb-test.lisp` `sctp-nat-compiles-forward-and-reverse-classifiers`; `networking-test.lisp` `sctp-port-forwarder-relays-an-association`. | A Service whose `targetPort` differs from `port` silently drops SCTP; ClusterIP NAT is IPv4 only. No test of SCTP policy enforcement. |
 | [757](https://kep.k8s.io/757) | PID limiting | Nodes report `PIDPressure` and get the `pid-pressure` taint (`agent-node-pid-pressure-p`). | `--pod-pids-limit` sets `pids.max` on each container, not each Pod (no Pod-level cgroup; [resource management](resource-management.md)). No PID reservation, and PID pressure evicts nothing. |
 
