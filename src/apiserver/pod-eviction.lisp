@@ -113,7 +113,9 @@
       (admission-validate store attributes))))
 
 (defun pod-eviction-budget-check (store pod ready dry-run)
-  "Charge POD's eviction to its budget, or signal why its budget refuses it."
+  "Charge POD's eviction to its budget, or signal why its budget refuses it. Return :UNHEALTHY
+when an unready POD was let through without spending its budget, so the caller can make sure
+it is still unready when it is deleted."
   (let ((budgets (pod-disruption-budgets store pod)) (namespace (pod-namespace pod)))
     (when (> (length budgets) 1)
       (core-resource-error 500 "InternalError"
@@ -122,10 +124,13 @@
       (let* ((budget (first budgets)) (spec (gethash "spec" budget)) (status (gethash "status" budget (core-object)))
              (healthy (gethash "currentHealthy" status 0)) (desired (gethash "desiredHealthy" status 0)))
         ;; An unready Pod spends nothing when its budget allows evicting it anyway.
-        (unless (and (not ready)
-                     (or (equal "AlwaysAllow" (gethash "unhealthyPodEvictionPolicy" spec))
-                         (and (>= healthy desired) (plusp desired))))
-          (spend-disruption-budget store (gethash "name" (workload-metadata budget)) namespace (pod-name pod) dry-run))))))
+        (if (and (not ready)
+                 (or (equal "AlwaysAllow" (gethash "unhealthyPodEvictionPolicy" spec))
+                     (and (>= healthy desired) (plusp desired))))
+            :unhealthy
+            (progn
+              (spend-disruption-budget store (gethash "name" (workload-metadata budget)) namespace (pod-name pod) dry-run)
+              nil))))))
 
 (defun pod-eviction-response (store reconciler name namespace)
   "Evict the named Pod: check its budget, name the disruption on it, then delete it with the given options."
@@ -152,8 +157,14 @@
       (when (or (and uid (not (eq uid 'null)) (not (equal uid (pod-uid pod))))
                 (and revision (not (eq revision 'null)) (not (equal revision (pod-resource-version pod)))))
         (core-resource-error 409 "Conflict" "Pod no longer matches the eviction preconditions"))
-      (unless (or (deletion-requested-p pod) (member phase '("Succeeded" "Failed" "Pending") :test #'equal))
-        (pod-eviction-budget-check store pod (pod-status-ready-p status) dry-run))
+      (when (and (not (or (deletion-requested-p pod) (member phase '("Succeeded" "Failed" "Pending") :test #'equal)))
+                 (eq :unhealthy (pod-eviction-budget-check store pod (pod-status-ready-p status) dry-run))
+                 ;; Upstream deletes such a Pod with a resourceVersion precondition, so one that
+                 ;; has turned ready meanwhile conflicts rather than slipping past its budget.
+                 (pod-status-ready-p (workload-pod-status reconciler (get-pod store namespace name))))
+        (core-resource-error 409 "Conflict"
+                             "Operation cannot be fulfilled on pods ~S: the object has been modified; please apply your changes to the latest version and try again"
+                             name))
       (unless dry-run
         (unless (or (deletion-requested-p pod)
                     (pod-terminal-status-p (with-store-lock (store)
