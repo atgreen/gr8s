@@ -304,6 +304,25 @@ minimumGracePeriodInSeconds, which holds even after a preStop hook used up the g
                      (forget-container-hook-job manager key)))
                  :name (format nil "sidecar shutdown ~A" (pod-name pod)))))))))
 
+(defun validate-pod-sleep-actions (spec)
+  "Refuse a lifecycle sleep longer than SPEC's terminationGracePeriodSeconds, as upstream's
+validateSleepAction does: \"must be non-negative and less than terminationGracePeriodSeconds\".
+That also bounds how long an abandoned hook can sleep."
+  (let ((grace (gethash "terminationGracePeriodSeconds" spec)))
+    (when (integerp grace)
+      (dolist (kind '("initContainers" "containers" "ephemeralContainers"))
+        (loop for container across (let ((list (gethash kind spec))) (if (vectorp list) list #()))
+              for index from 0
+              for lifecycle = (and (hash-table-p container) (gethash "lifecycle" container))
+              when (hash-table-p lifecycle)
+                do (dolist (hook '("postStart" "preStop"))
+                     (let* ((handler (gethash hook lifecycle))
+                            (sleep (and (hash-table-p handler) (gethash "sleep" handler)))
+                            (seconds (and (hash-table-p sleep) (gethash "seconds" sleep))))
+                       (when (and (integerp seconds) (> seconds grace))
+                         (invalid-pod "spec.~A[~D].lifecycle.~A.sleep.seconds: Invalid value: ~D: must be non-negative and less than terminationGracePeriodSeconds (~D)"
+                                      kind index hook seconds grace)))))))))
+
 (defun validate-pod-stop-signals (spec)
   "Check each container's lifecycle.stopSignal against SPEC's operating system, as upstream does:
 a Pod must name its OS to use one, a Windows Pod may stop only with SIGKILL or SIGTERM, and a

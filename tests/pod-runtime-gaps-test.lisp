@@ -217,6 +217,19 @@
     (signals kubernetes-error (pod-with (gr8s.resources::core-object "postStart" (gr8s.resources::core-object))))
     (signals kubernetes-error (pod-with (gr8s.resources::core-object "postStart" (gr8s.resources::core-object "tcpSocket" (gr8s.resources::core-object "port" 80)))))))
 
+(test lifecycle-sleep-may-not-outlast-the-grace-period
+  ;; Upstream's validateSleepAction: zero up to terminationGracePeriodSeconds.
+  (flet ((pod-with (seconds grace)
+           (parse-pod (gap-pod-object "terminationGracePeriodSeconds" grace
+                                      "containers" (vector (gap-container "c" "lifecycle"
+                                                                          (gr8s.resources::core-object
+                                                                           "preStop" (gr8s.resources::core-object
+                                                                                      "sleep" (gr8s.resources::core-object "seconds" seconds)))))))))
+    (is-true (pod-with 0 30))
+    (is-true (pod-with 30 30))
+    (signals kubernetes-error (pod-with 31 30))
+    (signals kubernetes-error (pod-with 9223372036854775807 30))))
+
 (test init-containers-may-only-be-restartable-sidecars
   (is (gr8s.model::pod-name
        (parse-pod (gap-pod-object "initContainers"
