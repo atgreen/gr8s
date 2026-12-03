@@ -24,13 +24,13 @@ texts=[open(f).read() for f in args[1:]]
 # identifier and its specs can be in different files (versioned_kube_features.go).
 names={}
 for s in texts:
-    names.update(re.findall(r'\n\t([A-Z][A-Za-z0-9]+)\s+featuregate\.Feature\s*=\s*"([^"]+)"',s))
+    names.update(re.findall(r'\n\t([A-Z][A-Za-z0-9]+)\s+(?:featuregate|utilfeature)\.Feature\s*=\s*"([^"]+)"',s))
 gates={}
 for s in texts:
     for m in re.finditer(r'\n\t(?:[a-z]+\.)?([A-Z][A-Za-z0-9]+):\s*\{\s*\n((?:\s*\{Version:[^\n]*\n)+)\s*\}',s):
         name=names.get(m.group(1),m.group(1))
         specs=sorted((int(e.group(1)),e.group(2)=='true',e.group(4)) for e in re.finditer(
-            r'Version:\s*version\.MustParse\("1\.(\d+)"\),\s*Default:\s*(true|false),\s*(?:LockToDefault:\s*(true|false),\s*)?PreRelease:\s*featuregate\.(\w+)',m.group(2)))
+            r'Version:\s*version\.MustParse\("1\.(\d+)"\),\s*Default:\s*(true|false),\s*(?:LockToDefault:\s*(true|false),\s*)?PreRelease:\s*(?:featuregate|utilfeature)\.(\w+)',m.group(2)))
         specs=[x for x in specs if x[0]<=release]
         if not specs: continue
         ver,default,stage=specs[-1]
@@ -43,7 +43,7 @@ for s in texts:
         gates[name]=dict(since=since,default=default,stage=stage)
     # Before v1.33 most gates were unversioned (one spec, no release). Their
     # "since" comes from the previous release's output, given with --previous.
-    for m in re.finditer(r'\n\t(?:[a-z]+\.)?([A-Z][A-Za-z0-9]+):\s*\{\s*Default:\s*(true|false),\s*PreRelease:\s*featuregate\.(\w+)',s):
+    for m in re.finditer(r'\n\t(?:[a-z]+\.)?([A-Z][A-Za-z0-9]+):\s*\{\s*Default:\s*(true|false),\s*PreRelease:\s*(?:featuregate|utilfeature)\.(\w+)',s):
         name=names.get(m.group(1),m.group(1))
         if name in gates: continue
         stage=m.group(3); since=None
