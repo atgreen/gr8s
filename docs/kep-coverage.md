@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, and v1.32 on 2026-12-03 against v1.32.13.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, and v1.31 on 2026-12-03 against v1.31.14.
 
 ## Summary
 
@@ -29,6 +29,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.34](#v134) | 26 | 20 | 6 | 8 | 6 | 6 |
 | [v1.33](#v133) | 15 | 13 | 6 | 4 | 3 | 2 |
 | [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
+| [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
 
 Older releases are not reviewed yet.
 
@@ -437,3 +438,51 @@ Not counted here:
 - **Indexed Jobs:** the injected `JOB_COMPLETION_INDEX` reads the Pod's label;
   upstream reads the annotation. The value is the same.
 - **4358:** selectable field paths can't use bracketed names.
+
+## v1.31
+
+Not counted here: 3017's and 24's `kep.yaml` miss their gates
+`PDBUnhealthyPodEvictionPolicy` and `AppArmorFields`; both went GA in v1.31 and
+count here.
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [3017](https://kep.k8s.io/3017) | PDB `unhealthyPodEvictionPolicy` | **Code:** `src/resources/budget-resources.lisp` validates it; `src/apiserver/pod-eviction.lisp` `pod-eviction-budget-check` lets an unready Pod through under `AlwaysAllow`, or under `IfHealthyBudget` when the budget is healthy. **Tests:** `disruption-budget-test.lisp` `eviction-of-an-unready-pod-follows-the-unhealthy-policy`, `eviction-of-a-pod-not-running-skips-the-budget`. |
+| [3335](https://kep.k8s.io/3335) | StatefulSet start ordinal | **Code:** `src/controllers/statefulset-controller.lisp` `statefulset-start-ordinal`. **Test:** `statefulset-test.lisp` `statefulset-honors-its-start-ordinal`. |
+| [3715](https://kep.k8s.io/3715) | Elastic Indexed Jobs | **Code:** `batch-resources.lisp` `validate-job-completions-update`; `job-controller.lisp` `job-surplus-indexed-pods` removes Pods beyond the new completions. **Test:** `batch-resources-test.lisp` `indexed-jobs-scale-completions-only-in-tandem-with-parallelism` (validation only). |
+| [4009](https://kep.k8s.io/4009) | CDI devices from device plugins | `src/kubelet/device-plugins.lisp` `device-plugin-container-config` collects the CDI names from `Allocate` (checkpointed with it); `src/runtime/containerd/cri.lisp` passes them in CRI `cdi_devices`. **Test:** `cri-test.lisp` `cri-container-config-carries-dra-cdi-devices` covers the CRI message; the device plugin path is untested. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [24](https://kep.k8s.io/24) | AppArmor | **Code:** `src/kubelet/pod-runtime-model.lisp` `validate-apparmor-profile`; `pod-effective-apparmor-profiles`; `pod-volumes.lisp` `cri-apparmor-profile`; nodes without AppArmor refuse Pods that need it (`pod-apparmor-failure`). **Tests:** `pod-security-context-test.lisp` `a-node-without-apparmor-refuses-pods-that-require-it`, `apparmor-profiles-and-supplemental-group-policy-reach-the-runtime`. | The managed containerd is configured with `disable_apparmor = true` (`managed-containerd.lisp`), so on an AppArmor host containers get no default profile and requested profiles aren't applied (security; not yet tried on such a host). Pod Security baseline checks only a container's own profile, so a Pod-level `appArmorProfile: Unconfined` passes (security). The deprecated `container.apparmor.security.beta.kubernetes.io/*` annotations are ignored: not copied to fields, not checked, no warning. |
+| [2185](https://kep.k8s.io/2185) | Random Pod selection on ReplicaSet scale-down | `src/controllers/workload-controller.lisp` `replica-set-deletion-order` ranks as upstream. **Test:** `upstream-parity-test.lisp` `replica-set-scale-down-deletes-the-pods-upstream-would`. | No logarithmic age buckets: ready and creation times are compared exactly, so Pods of similar age never tie and the youngest always goes. The final tie-break is the name, not the UID. |
+| [3329](https://kep.k8s.io/3329) | Job Pod failure policy | **Code:** `batch-resources.lisp` validation; `src/controllers/job-policy.lisp` `job-pod-failure-action`; `job-controller.lisp` applies `FailJob`, `FailIndex`, `Ignore` and `Count`, with `FailureTarget` first. `DisruptionTarget` is set by the eviction API and scheduler preemption. **Tests:** `job-indexed-test.lisp` `fail-job-rule-fails-the-job-and-terminal-condition-waits-for-pods`, `ignore-rule-on-disruption-replaces-the-pod-without-counting`. | No `DisruptionTarget` on Pods deleted by taint eviction (`DeletionByTaintManager`), by Pod garbage collection for a missing node (`DeletionByPodGC`, which also sets phase `Failed`), or evicted by the kubelet (`TerminationByKubelet`). A rule ignoring disruptions doesn't match those, so they count against `backoffLimit`. |
+| [3762](https://kep.k8s.io/3762) | PV `lastPhaseTransitionTime` | `src/resources/storage-controller.lisp` `storage-status` stamps the controller's phase changes. | Not set when a PV is created, nor when a client changes the phase through `/status`. No test. |
+
+### Missing
+
+| KEP | Title | Notes |
+|---|---|---|
+| [3836](https://kep.k8s.io/3836) | Ingress connectivity reliability | Per-Service health check node ports exist for `externalTrafficPolicy: Local` (`src/network/pod-host-ports.lisp` `health-check-response`), but there is no node-wide proxy health endpoint (kube-proxy's `:10256/healthz`, `/livez`) that fails while a node is being deleted or tainted `ToBeDeletedByClusterAutoscaler`. Matters only for external load balancers in front of nodes. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [2395](https://kep.k8s.io/2395) | Removing in-tree cloud providers | gr8s has no in-tree provider. It has no external one either: no `--cloud-provider=external`, no `node.cloudprovider.kubernetes.io/uninitialized` taint, no `providerID` ([gaps](k3s-gap-inventory.md)). |
+| [4569](https://kep.k8s.io/4569) | cgroup v1 maintenance mode | Replaced on purpose: gr8s needs cgroup v2 (`gr8s doctor` checks it). |
+
+### Smaller differences noticed
+
+- **3017:** an unhealthy Pod let past the budget is deleted without a
+  resourceVersion precondition, so one that turned ready meanwhile is still evicted.
+- **4569:** the agent doesn't refuse to start on cgroup v1; it starts and then
+  misbehaves (no socket load balancing, wrong stats).
+- **3836:** the health check node port always reports `serviceProxyHealthy: true`.
+- **3335:** a new Pod's revision under a `partition` is decided against
+  `start + partition`; upstream may compare the ordinal with the partition alone
+  (not checked).
