@@ -17,7 +17,7 @@ also settles superseded KEPs: their replacement is met before them.
 
 Reviewed against gr8s `main` as of [#747](https://github.com/atgreen/gr8s/pull/747):
 v1.37 on 2026-12-02 against v1.37.2, v1.36 on 2026-12-03 against v1.36.7, and
-v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, and v1.24 on 2026-12-03 against v1.24.17.
+v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.33 on 2026-12-03 against v1.33.13, v1.32 on 2026-12-03 against v1.32.13, v1.31 on 2026-12-03 against v1.31.14, v1.30 on 2026-12-03 against v1.30.14, v1.29 on 2026-12-03 against v1.29.15, v1.28 on 2026-12-03 against v1.28.15, v1.27 on 2026-12-03 against v1.27.16, v1.26 on 2026-12-03 against v1.26.15, v1.25 on 2026-12-03 against v1.25.16, v1.24 on 2026-12-03 against v1.24.17, and v1.23 on 2026-12-03 against v1.23.17.
 
 ## Summary
 
@@ -37,6 +37,7 @@ v1.35 on 2026-12-03 against v1.35.11, v1.34 on 2026-12-03 against v1.34.13, v1.3
 | [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
 | [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
 | [v1.24](#v124) | 20 | 15 | 9 | 4 | 2 | 5 |
+| [v1.23](#v123) | 11 | 7 | 3 | 4 | 0 | 4 |
 
 Older releases are not reviewed yet.
 
@@ -822,3 +823,34 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 | [2436](https://kep.k8s.io/2436) | Controller manager leader migration | No cloud controller manager. |
 | [2458](https://kep.k8s.io/2458) | Scheduler fit strategy | Scheduler configuration gr8s doesn't have. |
 | [2464](https://kep.k8s.io/2464) | kubetest2 | Upstream's CI. |
+
+## v1.23
+
+1682's and 1698's `kep.yaml` name their gates wrongly (`CSIVolumeFSGroupPolicy`,
+`GenericEphemeralVolume` went GA here).
+
+### Implemented
+
+| KEP | Title | Evidence |
+|---|---|---|
+| [592](https://kep.k8s.io/592) | Job `ttlSecondsAfterFinished` | `src/controllers/job-controller.lisp` `collect-finished-job` deletes a finished Job after its TTL, in the foreground, as upstream's controller does. **Test:** `job-indexed-test.lisp` `ttl-after-finished-deletes-the-job`. |
+| [695](https://kep.k8s.io/695) | `fsGroupChangePolicy` | `src/kubelet/storage-volumes.lisp` `apply-volume-fs-group` skips the recursive change under `OnRootMismatch` when the root already matches, without following links. **Test:** `storage-api-test.lisp` `local-volumes-take-the-pods-fs-group-without-following-links`. Applies to local volumes; CSI volumes get no fsGroup (1682). |
+| [2702](https://kep.k8s.io/2702) | HPA `autoscaling/v2` | `src/apiserver/autoscaling-api.lisp` serves `v1` and `v2` only; `hpa-controller.lisp` implements resource metrics and `behavior`. **Tests:** `hpa-controller-test.lisp` `hpa-stabilization-holds-back-a-flapping-recommendation`, `hpa-rate-policies-limit-how-far-one-period-moves`. `Pods`, `Object` and `External` metrics are reported as unmeasurable: there is no custom or external metrics API. |
+
+### Partial
+
+| KEP | Title | Evidence | What is missing |
+|---|---|---|---|
+| [563](https://kep.k8s.io/563) | Dual-stack | Services: `ipFamilyPolicy`, `ipFamilies`, `clusterIPs`, moving between single and dual stack (`services.lisp` `normalize-service-cluster-addresses`); per-family node Pod CIDRs and Pod IPs; EndpointSlices per family. **Tests:** `services-test.lisp` `services-upgrade-and-downgrade-dual-stack-without-changing-the-primary`; `pod-pool-test.lisp`; `endpointslices-test.lisp` `endpointslices-partition-dual-stack-pod-addresses-by-service-family`. | Nodes have one IPv4 address, so `hostIPs` and host-network Pods' `podIPs` have one entry; WireGuard endpoints are IPv4 only. Dual-stack acceptance testing is outstanding ([gaps](k3s-gap-inventory.md)). |
+| [1682](https://kep.k8s.io/1682) | CSIDriver `fsGroupPolicy` | Defaulted, validated and immutable (`csi-api.lisp`). | Nothing reads it: CSI volumes never get the Pod's fsGroup under any policy (see 2317 under [v1.26](#v126)). |
+| [1698](https://kep.k8s.io/1698) | Generic ephemeral volumes | `src/resources/storage-controller.lisp` `storage-ensure-ephemeral-claims` creates `<pod>-<volume>` owned by the Pod and never adopts another; the kubelet refuses a claim the Pod doesn't own; claims go with the Pod. **Tests:** `storage-provisioner-test.lisp` `generic-ephemeral-volumes-get-an-owned-claim-that-binds-and-is-collected`, `generic-ephemeral-volumes-never-adopt-an-existing-claim`. | The claims are written straight to the store, skipping ResourceQuota, so creating Pods gets claims and storage past `persistentvolumeclaims` and `requests.storage` limits (security). A refused claim is only logged, with no event. |
+| [2365](https://kep.k8s.io/2365) | IngressClass namespaced parameters | `networking-api.lisp` `normalize-ingress-class` defaults `scope` to `Cluster`. | `scope`, `namespace`, `kind` and `name` aren't validated; nothing reads the parameters. |
+
+### Not applicable
+
+| KEP | Title | Why |
+|---|---|---|
+| [1138](https://kep.k8s.io/1138) | IPv6 to beta | Superseded by dual-stack (563). |
+| [1933](https://kep.k8s.io/1933) | Credential logging static analysis | Upstream's CI. |
+| [2420](https://kep.k8s.io/2420) | Build maintenance | Upstream's build. |
+| [2527](https://kep.k8s.io/2527) | Status and non-observable state | Guidance for API authors. |
