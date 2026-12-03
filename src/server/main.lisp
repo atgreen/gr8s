@@ -748,11 +748,29 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
       (error "image credential provider config and bin directory must be specified together"))
     (validate-node-resource-options (validate-cni-options options))))
 
+(defparameter +default-join-token-ttl+ (* 24 60 60)
+  "How long a join token works unless `--ttl' says otherwise: a day, as kubeadm's
+   bootstrap tokens default to.")
+
+(defun parse-join-token-ttl (value)
+  "The lifetime `--ttl VALUE' asks for, in seconds, or NIL for \"0\" (never
+   expires). VALUE is a whole number of seconds, or one with an s, m, h or d
+   suffix (\"90m\", \"24h\")."
+  (let* ((unit (and (plusp (length value))
+                    (position (char value (1- (length value))) "smhd")))
+         (digits (if unit (subseq value 0 (1- (length value))) value))
+         (count (and (plusp (length digits)) (every #'digit-char-p digits)
+                     (parse-integer digits))))
+    (unless count
+      (error "join-token --ttl must be a whole number of seconds, minutes (m), hours (h) or days (d), or 0"))
+    (let ((seconds (* count (if unit (nth unit '(1 60 3600 86400)) 1))))
+      (and (plusp seconds) seconds))))
+
 (defun parse-join-token-options (arguments)
   "Parse `gr8s join-token' ARGUMENTS into an options plist (role defaults to
-   \"node\"). Signals on an unknown option, an invalid --role, or a missing
-   --node-name."
-  (let ((options (list :command :join-token :role "node"
+   \"node\", the token's lifetime to +DEFAULT-JOIN-TOKEN-TTL+). Signals on an
+   unknown option, an invalid --role or --ttl, or a missing --node-name."
+  (let ((options (list :command :join-token :role "node" :ttl +default-join-token-ttl+
                        :state-directory (namestring (default-state-directory)))))
     (loop while arguments
           for option = (first arguments)
@@ -766,6 +784,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("node" "control-plane" "witness") :test #'string=)
                   (error "join-token --role must be node, control-plane, or witness"))
                 (setf (getf options :role) value))
+               ((string= option "--ttl")
+                (setf (getf options :ttl) (parse-join-token-ttl value)))
                (t (error "unknown join-token option: ~A" option)))
              (setf arguments (cddr arguments)))
     (unless (getf options :node-name) (error "join-token requires --node-name"))
@@ -856,13 +876,20 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
     (let* ((pki (ensure-cluster-pki root))
            (name (getf options :node-name))
            (role (getf options :role))
+           (ttl (getf options :ttl))
            (token (create-join-token
                    pki name :role (cond ((equal role "control-plane") :voter)
                                         ((equal role "witness") :witness)
-                                        (t :node)))))
-      (com.inuoe.jzon:stringify
-       (json-object "nodeName" name "role" role "token" token
-                    "caPin" (cluster-pki-ca-fingerprint pki)) :stream output)
+                                        (t :node))
+                            :ttl ttl))
+           (result (json-object "nodeName" name "role" role "token" token
+                                "caPin" (cluster-pki-ca-fingerprint pki))))
+      ;; Read back what was stored, so the printed expiry is the one enforced.
+      (let ((expires-at (gethash "expiresAt" (gr8s.security::load-token-record
+                                                pki (gr8s.security::join-token-identifier token)))))
+        (when expires-at
+          (setf (gethash "expiresAt" result) (gr8s.controllers::cm-rfc3339 expires-at))))
+      (com.inuoe.jzon:stringify result :stream output)
       (terpri output)
       (finish-output output)))
   0)

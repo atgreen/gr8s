@@ -145,7 +145,7 @@ recording ROLE (:voter or :witness), the role it was enrolled as, when given."
                  :test #'equal)
       (pki-fail "member-exists" "Raft member ~A already exists" id))
     (bt:with-lock-held ((cluster-pki-lock pki))
-      (multiple-value-bind (record path salt digest)
+      (multiple-value-bind (record path)
           (validate-token pki (gr8s.node.v1::join-token request)
                           (gr8s.node.v1::node-name request)
                           :expected-role (gr8s.node.v1::role request))
@@ -157,8 +157,7 @@ recording ROLE (:voter or :witness), the role it was enrolled as, when given."
                   :role (if voter :voter :witness))))
           ;; Spend the token only after its CSR has produced a certificate. The
           ;; persisted issuer-bound role, never the request, controls key release.
-          (write-private-text-atomically
-           path (token-record-json (gr8s.node.v1::node-name request) salt digest "used" role))
+          (write-token-record-state path record "used")
           (make-instance 'gr8s.node.v1::enroll-member-response
                          :certificate certificate
                          :ca-certificate (uiop:read-file-string (cluster-pki-ca-certificate-path pki))

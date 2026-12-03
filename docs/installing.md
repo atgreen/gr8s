@@ -90,6 +90,10 @@ sudo /usr/local/bin/gr8s join-token --state-directory /var/lib/gr8s/server \
   --node-name worker-1
 ```
 
+The token works once, for that node name, until the `expiresAt` the JSON shows:
+a day by default. `--ttl 2h` (or `30m`, `3d`, a number of seconds) sets another
+lifetime, and `--ttl 0` makes a token that never expires.
+
 On the worker, set `TOKEN` and `CA_PIN` to the returned JSON `token` and `caPin`
 values. Set `192.0.2.11` to the worker's reachable address. Run from a checkout
 containing the installer and lifecycle scripts plus the binary:

@@ -161,6 +161,11 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- Join tokens expire. `gr8s join-token` makes a token that works for a day, as
+  kubeadm's bootstrap tokens do, and prints its `expiresAt`; `--ttl` sets another
+  lifetime (`90m`, `2h`, `3d`), and `--ttl 0` makes one that never expires, as every
+  token did before. A token can also be revoked before it is used. A token made
+  before this change keeps working, with no expiry.
 - A node's certificates can now be revoked. Until now gr8s checked only that a node
   certificate chained to the cluster CA and named the node, so nothing issued to a
   node could be taken back. A revocation is recorded for a node name and a time,

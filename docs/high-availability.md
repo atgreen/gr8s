@@ -247,8 +247,8 @@ binary, with `--join`, `--node-name`, `--listen`, `--port`, `--token` and
 The addresses above are examples; use each machine's reachable address and allow
 member-to-member traffic on the chosen Raft ports. Run token creation against the
 same state directory as the issuing member (add `--state-directory PATH` if it
-uses a nondefault directory). Each token is bound to its role and node name and
-can be used only once; the joiner's `--node-name` must match. A member's Raft ID
+uses a nondefault directory). Each token is bound to its role and node name,
+works for a day unless `--ttl` gives another lifetime, and can be used only once; the joiner's `--node-name` must match. A member's Raft ID
 is its `--node-name` unless `serve`'s `--raft-id` sets another; miniwit takes
 both `-node-name` and `-member-id`.
 

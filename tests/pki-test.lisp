@@ -199,3 +199,55 @@
           (is-true
            (gr8s.security::verify-node-server-certificate
             renewed (gr8s.security::cluster-pki-trust-certificates promoted))))))))
+
+(defun set-test-token-expiry (pki token expires-at)
+  "Rewrite TOKEN's stored expiry, as if it had been issued with another lifetime."
+  (multiple-value-bind (record path)
+      (gr8s.security::load-token-record pki (gr8s.security::join-token-identifier token))
+    (setf (gethash "expiresAt" record) expires-at)
+    (gr8s.security::write-token-record-state path record (gethash "state" record))))
+
+(defun enroll-with-token (pki path node-name token)
+  (gr8s.security::enroll-node-csr
+   pki node-name token (gr8s.security::cluster-pki-ca-fingerprint pki)
+   (gr8s.security::generate-node-key-and-csr
+    node-name (merge-pathnames (format nil "~A-~36R.key" node-name (random (expt 36 8))) path))))
+
+(test join-tokens-with-a-lifetime-are-refused-once-it-passes
+  (with-temporary-pki (pki path)
+    (let ((expired (gr8s.security::create-join-token pki "worker-a" :ttl 3600))
+          (live (gr8s.security::create-join-token pki "worker-b" :ttl 3600))
+          (unlimited (gr8s.security::create-join-token pki "worker-c")))
+      (set-test-token-expiry pki expired (get-universal-time))
+      (is (string= "token-expired"
+                   (pki-error-reason-from (lambda () (enroll-with-token pki path "worker-a" expired)))))
+      (is (stringp (enroll-with-token pki path "worker-b" live)))
+      (is (stringp (enroll-with-token pki path "worker-c" unlimited))
+          "a token stored without an expiry, as before this change, still works")
+      (multiple-value-bind (record) (gr8s.security::load-token-record
+                                     pki (gr8s.security::join-token-identifier live))
+        (is (string= "used" (gethash "state" record)))
+        (is (integerp (gethash "expiresAt" record)) "spending a token keeps its expiry"))
+      (is (string= "invalid-token-ttl"
+                   (pki-error-reason-from
+                    (lambda () (gr8s.security::create-join-token pki "worker-d" :ttl 0))))))))
+
+(test revoked-join-tokens-are-refused
+  (with-temporary-pki (pki path)
+    (let* ((token (gr8s.security::create-join-token pki "worker-a" :ttl 3600))
+           (identifier (gr8s.security::join-token-identifier token)))
+      (is-true (gr8s.security::revoke-join-token pki identifier))
+      (is (string= "token-revoked"
+                   (pki-error-reason-from (lambda () (enroll-with-token pki path "worker-a" token)))))
+      (is (null (gr8s.security::revoke-join-token pki identifier))
+          "revoking twice reports that nothing changed"))
+    (let ((token (gr8s.security::create-join-token pki "worker-b")))
+      (enroll-with-token pki path "worker-b" token)
+      (is (null (gr8s.security::revoke-join-token pki (gr8s.security::join-token-identifier token)))
+          "a spent token stays spent"))
+    (is (string= "invalid-token"
+                 (pki-error-reason-from
+                  (lambda () (gr8s.security::revoke-join-token pki (make-string 24 :initial-element #\a))))))
+    (is (string= "invalid-token"
+                 (pki-error-reason-from
+                  (lambda () (gr8s.security::revoke-join-token pki "../../etc")))))))

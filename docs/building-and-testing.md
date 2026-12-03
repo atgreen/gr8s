@@ -275,7 +275,8 @@ sudo build/gr8s join-token --state-directory /var/lib/gr8s-control \
 ```
 
 `join-token` uses the existing cluster CA and prints JSON with a one-time,
-node-bound `token` and its `caPin`. On the second node, use those values:
+node-bound `token`, its `expiresAt` (a day later unless `--ttl` says otherwise),
+and its `caPin`. On the second node, use those values:
 
 ```sh
 sudo build/gr8s agent --server 192.0.2.10:7443 --node-name worker-b \
