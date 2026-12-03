@@ -156,6 +156,12 @@ Images are pulled one at a time, as upstream's kubelet does by default
 `--max-parallel-image-pulls N`, the kubelet's `maxParallelImagePulls`, to cap
 how many run at once; a pull waiting for its turn shows as still pulling.
 
+A Pod may set the kubelet's safe sysctls. `gr8s serve` and `gr8s agent` take
+`--allowed-unsafe-sysctls`, the kubelet's `allowedUnsafeSysctls`: a comma-separated
+list of names or prefixes ending in `*`, each of which must be namespaced
+(`kernel.shm*`, `kernel.msg*`, `kernel.sem`, `fs.mqueue.*` or `net.*`). As upstream,
+a `hostNetwork` Pod can't set a `net.` sysctl and a `hostIPC` Pod an IPC one.
+
 `admissionregistration.k8s.io/v1` webhook configurations call their backends with
 AdmissionReview on API writes and Pod connections, over TLS verified against the
 `caBundle` and within `timeoutSeconds`, with rules, selectors, `failurePolicy`,

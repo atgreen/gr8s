@@ -308,6 +308,7 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :pod-pids-limit nil
                        :serialize-image-pulls t
                        :max-parallel-image-pulls nil
+                       :allowed-unsafe-sysctls nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -504,6 +505,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--serialize-image-pulls must be true or false"))
                 (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--allowed-unsafe-sysctls")
+                (setf (getf options :allowed-unsafe-sysctls)
+                      (gr8s.kubelet::validate-allowed-unsafe-sysctls
+                       (remove "" (uiop:split-string value :separator ",") :test #'string=))))
                ((string= option "--max-parallel-image-pulls")
                 (setf (getf options :max-parallel-image-pulls) (parse-max-parallel-image-pulls value)))
                ((string= option "--seccomp-default")
@@ -686,6 +691,7 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        :pod-pids-limit nil
                        :serialize-image-pulls t
                        :max-parallel-image-pulls nil
+                       :allowed-unsafe-sysctls nil
                        :containerd-mode "managed"
                        :containerd-executable (default-containerd-executable)
                        :containerd-oci-runtime (default-containerd-oci-runtime)
@@ -764,6 +770,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--serialize-image-pulls must be true or false"))
                 (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--allowed-unsafe-sysctls")
+                (setf (getf options :allowed-unsafe-sysctls)
+                      (gr8s.kubelet::validate-allowed-unsafe-sysctls
+                       (remove "" (uiop:split-string value :separator ",") :test #'string=))))
                ((string= option "--max-parallel-image-pulls")
                 (setf (getf options :max-parallel-image-pulls) (parse-max-parallel-image-pulls value)))
                ((string= option "--seccomp-default")
@@ -2714,6 +2724,7 @@ podPidsLimit."
   (when (and (getf options :serialize-image-pulls) (getf options :max-parallel-image-pulls)
              (> (getf options :max-parallel-image-pulls) 1))
     (error "--max-parallel-image-pulls greater than 1 requires --serialize-image-pulls=false"))
+  (setf gr8s.kubelet::*allowed-unsafe-sysctls* (getf options :allowed-unsafe-sysctls))
   (setf gr8s.kubelet::*serialize-image-pulls* (getf options :serialize-image-pulls)
         gr8s.kubelet::*max-parallel-image-pulls* (getf options :max-parallel-image-pulls))
   (setf gr8s.kubelet::*seccomp-default* (getf options :seccomp-default))

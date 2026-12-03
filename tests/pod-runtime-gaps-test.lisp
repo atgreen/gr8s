@@ -91,7 +91,19 @@
     (is (null (failure "securityContext" (gap-sysctl-security "kernel.shm_rmid_forced"))))
     (is (equal "SysctlForbidden" (cdr (failure "securityContext" (gap-sysctl-security "kernel.msgmax")))))
     (is (null (failure "securityContext" (gap-sysctl-security "net.ipv4.tcp_syncookies"))))
-    (is (equal "SysctlForbidden" (cdr (failure "hostNetwork" t "securityContext" (gap-sysctl-security "net.ipv4.tcp_syncookies")))))))
+    (is (equal "SysctlForbidden" (cdr (failure "hostNetwork" t "securityContext" (gap-sysctl-security "net.ipv4.tcp_syncookies")))))
+    ;; KEP-34: an IPC sysctl, even a safe one, can't be set in the node's IPC namespace.
+    (is (search "not allowed with host ipc enabled"
+                (car (failure "hostIPC" t "securityContext" (gap-sysctl-security "kernel.shm_rmid_forced")))))
+    ;; --allowed-unsafe-sysctls admits more, by exact name or by prefix.
+    (let ((gr8s.kubelet::*allowed-unsafe-sysctls* '("kernel.msg*" "net.core.somaxconn")))
+      (is (null (failure "securityContext" (gap-sysctl-security "kernel.msgmax"))))
+      (is (null (failure "securityContext" (gap-sysctl-security "net.core.somaxconn"))))
+      (is (equal "SysctlForbidden" (cdr (failure "securityContext" (gap-sysctl-security "kernel.sem")))))
+      (is (equal "SysctlForbidden" (cdr (failure "hostIPC" t "securityContext" (gap-sysctl-security "kernel.msgmax")))))))
+  ;; Only namespaced sysctls may be allowed.
+  (is (equal '("kernel.msg*" "fs.mqueue.msg_max") (gr8s.kubelet::validate-allowed-unsafe-sysctls '("kernel.msg*" "fs.mqueue.msg_max"))))
+  (signals error (gr8s.kubelet::validate-allowed-unsafe-sysctls '("vm.swappiness"))))
 
 (test sandbox-config-carries-sysctls-and-node-namespaces
   (let* ((config (gr8s.runtime.containerd::make-cri-pod-sandbox-config

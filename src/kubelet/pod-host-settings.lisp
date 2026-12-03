@@ -74,14 +74,46 @@
                                        (gethash "value" entry "")))
            (gethash "sysctls" context #())))))
 
+(defvar *allowed-unsafe-sysctls* nil
+  "Unsafe sysctls this node allows besides the safe set, from --allowed-unsafe-sysctls: exact names
+or prefixes ending in *, as the kubelet's allowedUnsafeSysctls.")
+
+(defun sysctl-namespace (name)
+  "Return the kernel namespace NAME (a dotted sysctl, or a pattern) belongs to, \"ipc\" or \"net\",
+or NIL when it isn't namespaced, as the kubelet's namespacedBy decides."
+  (let ((name (string-right-trim "*" name)))
+    (cond ((or (uiop:string-prefix-p "kernel.shm" name) (uiop:string-prefix-p "kernel.msg" name)
+               (equal "kernel.sem" name) (uiop:string-prefix-p "fs.mqueue." name))
+           "ipc")
+          ((uiop:string-prefix-p "net." name) "net"))))
+
+(defun validate-allowed-unsafe-sysctls (patterns)
+  "Refuse an --allowed-unsafe-sysctls PATTERN that isn't a namespaced sysctl, as the kubelet does."
+  (dolist (pattern patterns patterns)
+    (unless (sysctl-namespace (canonical-sysctl-name pattern))
+      (error "--allowed-unsafe-sysctls: ~S is not known to be namespaced" pattern))))
+
+(defun sysctl-allowlisted-p (name)
+  "Whether this node allows the sysctl NAME: a safe one, or one --allowed-unsafe-sysctls names."
+  (or (member name +safe-pod-sysctls+ :test #'equal)
+      (loop for pattern in *allowed-unsafe-sysctls*
+            for canonical = (canonical-sysctl-name pattern)
+            thereis (if (uiop:string-suffix-p canonical "*")
+                        (uiop:string-prefix-p (string-right-trim "*" canonical) name)
+                        (equal canonical name)))))
+
 (defun pod-forbidden-sysctl-failure (pod)
-  "Return why a node refuses POD's sysctls as (message . reason), or NIL.
-Net sysctls cannot be set in the node's own namespace, and others need the node's consent."
+  "Return why a node refuses POD's sysctls as (message . reason), or NIL, as the kubelet's sysctl
+admission does (KEP-34): each must be allowlisted, and an IPC or net one can't be set in the
+node's own IPC or network namespace."
   (loop for (name) in (pod-sysctls pod)
-        unless (member name +safe-pod-sysctls+ :test #'equal)
+        for namespace = (sysctl-namespace name)
+        unless (sysctl-allowlisted-p name)
           return (cons (format nil "forbidden sysctl: ~S not allowlisted" name) "SysctlForbidden")
-        when (and (pod-host-network-p pod) (uiop:string-prefix-p "net." name))
-          return (cons (format nil "forbidden sysctl: ~S not allowed with host net enabled" name) "SysctlForbidden")))
+        when (and (equal namespace "net") (pod-host-network-p pod))
+          return (cons (format nil "forbidden sysctl: ~S not allowed with host net enabled" name) "SysctlForbidden")
+        when (and (equal namespace "ipc") (pod-spec-flag-p pod "hostIPC"))
+          return (cons (format nil "forbidden sysctl: ~S not allowed with host ipc enabled" name) "SysctlForbidden")))
 
 (defparameter *apparmor-enabled-path* #P"/sys/module/apparmor/parameters/enabled"
   "Where the kernel says whether AppArmor is enforcing, as runc's apparmor.IsEnabled reads it.")

@@ -153,7 +153,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | open |
 | W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | done |
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
-| W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | open |
+| W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
 | W73 | [2411](https://kep.k8s.io/2411) | Container log size and count settings | `src/runtime/log-files.lisp` | S | open |
 | W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | S | open |
 | W75 | [1495](https://kep.k8s.io/1495) | `dataSource` and `dataSourceRef` validated and kept in step (also 177) | `src/resources/storage-api.lisp` | S | open |
@@ -1055,12 +1055,12 @@ later; they are under later releases. Several KEPs here don't list their gates i
 | [2200](https://kep.k8s.io/2200) | Block `externalIPs` | Stricter than upstream's default, on purpose: a new external IP needs `create` on `services/externalips` (`src/controllers/services.lisp` `confirm-service-external-ips-authorized`), against CVE-2020-8554; special and colliding addresses are refused. No test of the refusal; not listed in [security deviations](security-deviations.md). |
 | [1143](https://kep.k8s.io/1143) | Node role labels | Role labels have no special meaning; nodes can't write Node objects at all, which is stricter than NodeRestriction. A node labelled `node.kubernetes.io/exclude-from-external-load-balancers` is left out of the load balancer's published addresses (`service-lb-controller.lisp` `service-load-balancer-ingress`). **Test:** `service-lb-test.lisp` `service-lb-status-leaves-out-excluded-nodes`. |
 | [1393](https://kep.k8s.io/1393) | Service account issuer discovery | `/.well-known/openid-configuration` and `/openid/v1/jwks` are served (`service-account-tokens.lisp` `openid-configuration-response`); the `system:service-account-issuer-discovery` ClusterRole is bound to `system:serviceaccounts` by default, as upstream's bootstrap policy (`service-account.lisp` `ensure-system-cluster-roles`). **Test:** `typed-apis-test.lisp` `bootstrap-cluster-roles-grant-oidc-discovery-when-bound`. |
+| [34](https://kep.k8s.io/34) | Sysctls | Validated (`pod-host-settings.lisp` `validate-pod-sysctls`) and passed to the sandbox; nodes accept the safe set and those `--allowed-unsafe-sysctls` names, refusing a `net.` one with `hostNetwork` and an IPC one with `hostIPC` (`pod-forbidden-sysctl-failure`). **Tests:** `pod-runtime-gaps-test.lisp` `nodes-refuse-sysctls-beyond-the-safe-set`. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [34](https://kep.k8s.io/34) | Sysctls | Validated (`pod-host-settings.lisp` `validate-pod-sysctls`) and passed to the sandbox; nodes accept only the safe set (`pod-forbidden-sysctl-failure`). **Tests:** `pod-runtime-gaps-test.lisp` `nodes-refuse-sysctls-beyond-the-safe-set`. | No `--allowed-unsafe-sysctls`, so unsafe ones can never be enabled. IPC sysctls aren't refused for `hostIPC` Pods. |
 | [2411](https://kep.k8s.io/2411) | CRI container log rotation | `src/runtime/log-files.lisp` `rotate-log-file`, CRI `ReopenContainerLog`. **Test:** `pod-logs-test.lisp` `a-log-past-its-size-is-rotated-and-the-newest-kept`. | 10 MiB and 5 files are fixed; no `containerLogMaxSize` or `containerLogMaxFiles` setting. |
 
 ### Not applicable
