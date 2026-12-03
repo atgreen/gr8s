@@ -1,14 +1,16 @@
 # Lessons for agents working on gr8s
 
-## Standing goal: document KEP coverage, release by release
+## Standing goal: the KEP loop
 
 gr8s targets Kubernetes v1.37. [docs/kep-coverage.md](../docs/kep-coverage.md)
 records, for each release, the KEPs that went GA there and whether gr8s
-implements them, with evidence. The goal for now is the documentation only:
-extend it to older releases. Don't fix the gaps it finds; record them.
+implements them, with evidence. [kep-loop.md](kep-loop.md) is the standing goal:
+document the remaining releases, rank the gaps into a work list, then implement
+them one pull request at a time. Run it with `/loop` as that file says.
 
-Each session, document the next older release not yet reviewed: v1.36, then
-v1.35, and so on.
+## Documenting a release
+
+Document the next older release not yet reviewed.
 
 1. Use the scripts in `scripts/kep-coverage/` (the commands are in the document's
    Method section). Run `feature_gates.py --release 1.36` (and so on) on
@@ -31,17 +33,14 @@ v1.35, and so on.
 3. Add the release's section and its summary row, newest first. Note KEPs that
    were planned for GA in that release but didn't ship, and differences you
    notice in passing.
-4. Open a pull request for the release: documentation only, CI green.
-
-Keep going while it makes sense, and stop when:
-
-- the review reaches v1.13 (there are no KEPs before v1.14; conformance covers
-  that era); or
-- two releases in a row are all implemented or not applicable, so older ones are
-  unlikely to find anything; or
-- the in-scope KEPs left are ones gr8s replaces on purpose.
-
-Then say so in `docs/kep-coverage.md` and ask the maintainer what next.
+4. Open one pull request for the release, documentation only, and merge it once
+   CI is green. The stop rules are in [kep-loop.md](kep-loop.md).
+5. Gates matched to no KEP: `kep.yaml` names gates by their string value, and the
+   script maps upstream's Go identifiers to it. A gate still unmatched has no KEP,
+   or a KEP that misspells it. Find it by searching the KEP READMEs and note it.
+6. Kubelet CPU and topology manager options share a gate. Their stage is in
+   `pkg/kubelet/cm/{cpumanager,topologymanager}/policy_options.go`
+   (`stableOptions`), so add those files to the sparse checkout.
 
 ## Working in the multigr8 sandbox
 
@@ -59,6 +58,13 @@ Then say so in `docs/kep-coverage.md` and ask the maintainer what next.
   stops the build otherwise.
 - `gh pr create` fails here (GraphQL 403). Use the REST API:
   `gh api repos/atgreen/gr8s/pulls -f title=... -f head=... -f base=main -F body=@file`.
+  Merge: `gh api -X PUT repos/atgreen/gr8s/pulls/N/merge -f merge_method=squash -f sha=HEAD-SHA -f commit_title="... (#N)"`.
+  CI state: `gh api "repos/atgreen/gr8s/actions/runs?head_sha=SHA" --jq '.workflow_runs[] | "\(.name) \(.status) \(.conclusion)"'`.
+- CI runs on every pull request, stacked ones too. Squash-merging the bottom of a
+  stack leaves the next branch carrying the old commits, so rebase the next branch with `git rebase --onto origin/main OLD-BASE`,
+  force-push it, and retarget its pull request to `main`.
+- Don't pass `--help` to the `scripts/kep-coverage` scripts: they take it as the
+  output file name.
   CI logs: `gh api --allow-escape-sequences repos/atgreen/gr8s/actions/jobs/ID/logs`
   (retry if the download times out).
 - The gh token only reaches gr8s's own repositories. Read upstream with
