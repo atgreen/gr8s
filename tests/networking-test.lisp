@@ -716,6 +716,42 @@ A fixed or random port in the ephemeral range can already be taken on a shared h
 (defun service-ip-claim (store address)
   (gr8s.resources::get-core-resource store "ipaddresses" nil address))
 
+;; KEP-1880: a finalizer keeps a ServiceCIDR while ClusterIPs it alone covers are in use.
+(test service-cidrs-are-protected-while-their-addresses-are-in-use
+  (with-temporary-store (store directory)
+    (values directory)
+    (gr8s.resources::ensure-default-service-cidr store)
+    (flet ((cidr (name range)
+             (gr8s.resources::create-core-resource store "servicecidrs"
+                                                   (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" name)
+                                                                                "spec" (gr8s.resources::core-object "cidrs" (vector range)))
+                                                   nil))
+           (stored (name) (ignore-errors (gr8s.resources::get-core-resource store "servicecidrs" nil name)))
+           (finalized-p (object)
+             (find "networking.k8s.io/service-cidr-finalizer" (gethash "finalizers" (gethash "metadata" object) #()) :test #'equal)))
+      (cidr "extra" "203.0.113.0/24")
+      (cidr "wide" "203.0.112.0/23")
+      (gr8s.controllers::reconcile-service-cidrs store)
+      (dolist (name '("kubernetes" "extra" "wide"))
+        (is-true (finalized-p (stored name))))
+      (gr8s.resources::create-core-resource store "services" (network-service "extra" "clusterIP" "203.0.113.10") "alpha")
+      ;; "wide" also holds the address, so "extra" may go at once.
+      (gr8s.resources::delete-core-resource store "servicecidrs" nil "extra")
+      (gr8s.controllers::reconcile-service-cidrs store)
+      (is (null (stored "extra")))
+      ;; Now "wide" alone holds it: deleting waits, reporting why, until the Service goes.
+      (gr8s.resources::delete-core-resource store "servicecidrs" nil "wide")
+      (gr8s.controllers::reconcile-service-cidrs store)
+      (let* ((held (stored "wide"))
+             (condition (aref (gethash "conditions" (gethash "status" held)) 0)))
+        (is-true (gethash "deletionTimestamp" (gethash "metadata" held)))
+        (is (equal '("Ready" "False" "Terminating")
+                   (list (gethash "type" condition) (gethash "status" condition) (gethash "reason" condition)))))
+      (gr8s.resources::delete-core-resource store "services" "alpha" "extra")
+      (gr8s.controllers::reconcile-service-ip-addresses store)
+      (gr8s.controllers::reconcile-service-cidrs store)
+      (is (null (stored "wide"))))))
+
 (test cluster-ips-come-from-every-service-cidr-and-are-claimed
   (with-temporary-store (store directory)
     (values directory)

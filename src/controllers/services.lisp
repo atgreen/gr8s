@@ -252,6 +252,83 @@ An address someone else's IPAddress already names is left alone."
             (setf revision (prepare-service-ip-address-writes resources service nil revision)))
           (commit-core-resources store resources revision))))))
 
+(defparameter +service-cidr-protection-finalizer+ "networking.k8s.io/service-cidr-finalizer"
+  "The finalizer that keeps a ServiceCIDR while ClusterIPs it alone covers are in use, as upstream's.")
+
+(defun service-cidr-object-holds-p (object address)
+  "Return whether ServiceCIDR OBJECT's ranges contain ADDRESS."
+  (let* ((family (service-address-family address))
+         (bits (if (equal family "IPv6") 128 32))
+         (value (and family (if (equal family "IPv6") (ipv6-integer address) (parse-ipv4-integer address)))))
+    (and value
+         (loop for cidr across (json-array (gethash "cidrs" (gethash "spec" object) #()))
+               thereis (and (position #\/ cidr)
+                            (multiple-value-bind (cidr-family network prefix) (parse-service-cidr cidr)
+                              (and (equal family cidr-family)
+                                   (= (ash value (- prefix bits)) (ash network (- prefix bits))))))))))
+
+(defun service-cidr-deletable-p (store object)
+  "Whether deleting ServiceCIDR OBJECT orphans no allocator-managed IPAddress, as upstream's
+canDeleteCIDR: each address it holds must also be held by another ServiceCIDR. Unlike upstream, a
+ServiceCIDR that is itself being deleted doesn't count, so deleting two together waits too."
+  (let* ((index (pod-store-resources store))
+         (name (gethash "name" (gethash "metadata" object)))
+         (others (loop for other being the hash-values of index
+                       when (and (equal "ServiceCIDR" (gethash "kind" other))
+                                 (not (equal name (gethash "name" (gethash "metadata" other))))
+                                 (not (gethash "deletionTimestamp" (gethash "metadata" other))))
+                         collect other)))
+    (loop for address-object being the hash-values of index
+          for labels = (gethash "labels" (gethash "metadata" address-object))
+          for address = (gethash "name" (gethash "metadata" address-object))
+          never (and (equal "IPAddress" (gethash "kind" address-object))
+                     (hash-table-p labels)
+                     (equal +ip-address-manager+ (gethash "ipaddress.kubernetes.io/managed-by" labels))
+                     (service-cidr-object-holds-p object address)
+                     (notany (lambda (other) (service-cidr-object-holds-p other address)) others)))))
+
+(defun reconcile-service-cidrs (store)
+  "Protect each ServiceCIDR with upstream's finalizer, and release a deleted one once no ClusterIP
+depends on it alone; until then report Ready False with reason Terminating."
+  (dolist (object (list-core-resources store "servicecidrs"))
+    (let* ((metadata (gethash "metadata" object))
+           (name (gethash "name" metadata))
+           (protected (find +service-cidr-protection-finalizer+ (gethash "finalizers" metadata #()) :test #'equal))
+           (deleting (gethash "deletionTimestamp" metadata)))
+      (flet ((update (function &key status)
+               (handler-case
+                   (let ((gr8s.resources::*networking-status-write* status))
+                     (update-core-resource store "servicecidrs" nil name
+                       (lambda (current)
+                         (unless (equal (gethash "uid" metadata) (gethash "uid" (gethash "metadata" current)))
+                           (core-resource-error 409 "Conflict" "ServiceCIDR identity has changed"))
+                         (funcall function current)
+                         current)))
+                 (kubernetes-error (condition)
+                   (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition))))))
+        (cond ((and (not deleting) (not protected))
+               (update (lambda (current)
+                         (let ((current-metadata (gethash "metadata" current)))
+                           (setf (gethash "finalizers" current-metadata)
+                                 (concatenate 'vector (gethash "finalizers" current-metadata #())
+                                              (vector +service-cidr-protection-finalizer+)))))))
+              ((and deleting protected (service-cidr-deletable-p store object))
+               (update (lambda (current)
+                         (let ((current-metadata (gethash "metadata" current)))
+                           (setf (gethash "finalizers" current-metadata)
+                                 (remove +service-cidr-protection-finalizer+
+                                         (gethash "finalizers" current-metadata #()) :test #'equal))))))
+              ((and deleting protected
+                    (not (find "Terminating" (gethash "conditions" (gethash "status" object (core-object)) #())
+                               :test #'equal :key (lambda (condition) (gethash "reason" condition)))))
+               (update (lambda (current)
+                         (setf (gethash "status" current)
+                               (core-object "conditions"
+                                            (vector (core-object "type" "Ready" "status" "False" "reason" "Terminating"
+                                                                 "message" "There are still IPAddresses referencing the ServiceCIDR, please remove them or create a new ServiceCIDR"
+                                                                 "lastTransitionTime" (gr8s.resources::current-timestamp))))))
+                       :status t)))))))
+
 (defun service-external-name-p (service)
   "Recognize a DNS-only Service without allocating a cluster address or listeners."
   (equal "ExternalName" (gethash "type" (gethash "spec" service))))

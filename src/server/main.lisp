@@ -3890,6 +3890,7 @@ between later ones. An ordinary restart recovers within the first.")
                                       (run (reconcile-native-api-endpoints
                                             store (and ha (ha-control-plane-live-api-endpoints ha))))
                                       (run (reconcile-service-ip-addresses store))
+                                      (run (gr8s.controllers::reconcile-service-cidrs store))
                                       (run (reconcile-service-load-balancer-status store))
                                       (run (reconcile-ingress-status store))
                                       (run (gr8s.apiserver::reconcile-gateway-status node-server))

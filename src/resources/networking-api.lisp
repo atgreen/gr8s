@@ -245,7 +245,7 @@ no ServiceCIDR may overlap.")
     (unless (and (equal version (gethash "apiVersion" object version))
                  (equal kind (gethash "kind" object kind)))
       (core-resource-error 400 "BadRequest" "Expected ~A ~A" version kind))
-    (validate-core-metadata metadata namespace name
+    (validate-core-metadata metadata namespace name :allow-finalizers t
                             :name-test (when (equal resource "ipaddresses") #'networking-canonical-ip-p))
     (setf (gethash "kind" object) kind (gethash "apiVersion" object) version)
     (if namespace (setf (gethash "namespace" metadata) namespace) (remhash "namespace" metadata))
