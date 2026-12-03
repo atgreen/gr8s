@@ -327,7 +327,8 @@
           (is (null mounted)))
         (let ((pod (memory-volume-test-pod "{\"medium\":\"Memory\"}")))
           (gr8s.kubelet::materialize-pod-volume runtime pod (memory-volume-object pod))
-          (is (equal '("") options)))))))
+          ;; KEP-1967: an unbounded Memory volume is sized to the node's allocatable memory.
+          (is (equal (list (format nil "size=~D" (gr8s.kubelet::node-allocatable-memory))) options)))))))
 
 (test pod-termination-unmounts-then-removes-only-volume-data
   (with-temporary-store (store directory)

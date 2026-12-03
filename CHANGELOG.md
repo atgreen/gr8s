@@ -163,6 +163,10 @@ meaning to.
   Pods reserve no NUMA memory and get no `cpuset_mems`; a NUMA node is chosen for them
   only to align their plugin devices. Every Pod was pinned, so BestEffort Pods all
   landed on NUMA node 0.
+- A memory-backed emptyDir with neither a `sizeLimit` nor a Pod memory limit is sized
+  to the node's allocatable memory, as upstream does (KEP-1967), and that also caps
+  the other two. Its tmpfs had no size, so the kernel's default of half the host's
+  memory applied.
 - ServiceCIDRs carry upstream's `networking.k8s.io/service-cidr-finalizer` (KEP-1880):
   deleting one waits, with `Ready=False` and reason `Terminating`, while a ClusterIP
   that only it covers is in use. Any ServiceCIDR, the default included, could be

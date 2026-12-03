@@ -616,7 +616,7 @@
     (is-false (gr8s.kubelet::pod-ephemeral-limit-p pod))
     (is (null (gr8s.kubelet::pod-empty-dir-violation pod (list (cons "scratch" (* 2 1024 1024))))))))
 
-(test memory-empty-dirs-are-sized-by-the-smaller-of-both-limits
+(test memory-empty-dirs-are-sized-by-the-smallest-limit
   (let ((limits ",\"resources\":{\"limits\":{\"memory\":\"32Mi\"}}"))
     (is (= (* 32 1024 1024)
            (gr8s.kubelet::pod-memory-volume-bytes (empty-dir-test-pod "{\"medium\":\"Memory\",\"sizeLimit\":\"64Mi\"}" limits)
@@ -626,7 +626,16 @@
                                           (gr8s.resources::core-object "sizeLimit" "16Mi"))))
     (is (= (* 32 1024 1024)
            (gr8s.kubelet::pod-memory-volume-bytes (empty-dir-test-pod "{\"medium\":\"Memory\"}" limits) (gr8s.resources::core-object)))))
-  (is (null (gr8s.kubelet::pod-memory-volume-bytes (empty-dir-test-pod "{\"medium\":\"Memory\"}") (gr8s.resources::core-object)))))
+  ;; KEP-1967: with neither, the node's allocatable memory sizes it, and it caps both.
+  (let ((gib (* 1024 1024 1024)))
+    (is (= gib (gr8s.kubelet::pod-memory-volume-bytes (empty-dir-test-pod "{\"medium\":\"Memory\"}") (gr8s.resources::core-object)
+                                                      :allocatable gib)))
+    (is (= (* 8 1024 1024)
+           (gr8s.kubelet::pod-memory-volume-bytes (empty-dir-test-pod "{\"medium\":\"Memory\",\"sizeLimit\":\"64Mi\"}")
+                                                  (gr8s.resources::core-object "sizeLimit" "64Mi")
+                                                  :allocatable (* 8 1024 1024))))
+    (is (null (gr8s.kubelet::pod-memory-volume-bytes (empty-dir-test-pod "{\"medium\":\"Memory\"}") (gr8s.resources::core-object)
+                                                     :allocatable nil)))))
 
 ;;; Across the real node protocol
 
