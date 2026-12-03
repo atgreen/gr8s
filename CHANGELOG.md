@@ -218,11 +218,14 @@ meaning to.
   kubelet's flag: the Node gets those taints when it first registers, and never
   again, so one removed since (as Cluster API removes
   `node.cluster.x-k8s.io/uninitialized`) stays removed.
-- `serve --cluster-api-bootstrap` makes gr8s a Cluster API bootstrap provider, as far
-  as its resources: the `GR8sConfig` and `GR8sConfigTemplate` CRDs
+- `serve --cluster-api-bootstrap` makes gr8s a Cluster API bootstrap provider: it
+  serves the `GR8sConfig` and `GR8sConfigTemplate` CRDs
   (`bootstrap.cluster.x-k8s.io/v1alpha1`) that Cluster API's v1beta2 contract asks
-  for, and a ClusterRole aggregated into Cluster API's manager role. Nothing fills
-  in a GR8sConfig yet.
+  for, with a ClusterRole aggregated into Cluster API's manager role, and gives each
+  `GR8sConfig` a Machine owns its bootstrap data Secret: a single-use join token for
+  the Machine's name and cloud-config that installs a checksum-pinned gr8s release
+  and joins the machine. `--cluster-api-endpoint HOST:PORT` says where machines
+  reach the control plane. Tokens aren't yet refreshed or revoked by the controller.
 - `install.sh` takes the join token from a file, `INSTALL_GR8S_TOKEN_FILE`, as
   cloud-init writes it: the token moves into the service's 0600 environment file
   and the file is deleted once the install has succeeded. A symlink, an empty file,

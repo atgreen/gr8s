@@ -401,6 +401,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                       (setf (getf options :cloud-provider) (parse-cloud-provider value)))
                      ((string= option "--register-with-taints")
                       (setf (getf options :register-with-taints) (parse-register-with-taints value)))
+                     ((string= option "--cluster-api-endpoint")
+                      (setf (getf options :cluster-api-endpoints)
+                            (append (getf options :cluster-api-endpoints)
+                                    (list (parse-cluster-api-endpoint value)))))
                      ((string= option "--wireguard-endpoint")
                       (setf (getf options :wireguard-endpoints)
                             (add-wireguard-endpoint
@@ -609,6 +613,26 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                65535)
         (error "WireGuard relay UDP port range exceeds 65535")))
     (validate-node-resource-options (validate-cni-options options))))
+
+(defun parse-cluster-api-endpoint (value)
+  "A --cluster-api-endpoint HOST:PORT, the node endpoint machines that Cluster API
+   creates are told to reach."
+  (let ((colon (position #\: value :from-end t)))
+    (unless (and colon (plusp colon)
+                 (every (lambda (c) (or (alphanumericp c) (find c "-."))) (subseq value 0 colon)))
+      (error "--cluster-api-endpoint must be HOST:PORT"))
+    (parse-port (subseq value (1+ colon)))
+    value))
+
+(defun cluster-api-bootstrap-endpoints (options ha)
+  "The host:port node endpoints a Cluster API machine is told to reach: those
+   --cluster-api-endpoint names, else every HA member's, else --node-address on
+   the node port; NIL when none is known."
+  (or (getf options :cluster-api-endpoints)
+      (and ha (mapcar (lambda (endpoint) (format nil "~A:~D" (first endpoint) (second endpoint)))
+                      (ha-control-plane-node-endpoints ha (getf options :node-port))))
+      (and (getf options :node-address)
+           (list (format nil "~A:~D" (getf options :node-address) (getf options :node-port))))))
 
 (defun parse-register-with-taints (value)
   "The --register-with-taints VALUE, comma-separated KEY=VALUE:EFFECT or KEY:EFFECT
@@ -3888,6 +3912,10 @@ between later ones. An ordinary restart recovers within the first.")
                                       (run (reconcile-pod-certificate-requests store pki))
                                       (run (reconcile-certificates store pki
                                                                   :leadership (reconciliation-leadership-fence worker)))
+                                      (when (getf options :cluster-api-bootstrap)
+                                        (run (gr8s.controllers::reconcile-gr8s-configs
+                                              store pki
+                                              (lambda () (cluster-api-bootstrap-endpoints options ha)))))
                                       (run (gr8s.controllers::ensure-egress-ca store))
                                       (run (reconcile-storage-bindings store))
                                       (run (gr8s.controllers::release-finished-resource-claims store))
@@ -4817,6 +4845,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--node-port PORT" "Agent supervisor port") ("--node-name NAME" "Node name")
                         ("--disable-agent" "Run only the control plane")
                         ("--cluster-api-bootstrap" "Act as a Cluster API bootstrap provider: serve GR8sConfig and GR8sConfigTemplate")
+                        ("--cluster-api-endpoint HOST:PORT" "A node endpoint machines Cluster API creates can reach; repeatable (default: every member's, or --node-address)")
                         ("--gr8-socket PATH" "Where local users get gr8 without sudo (default /run/gr8s/gr8.sock; \"\" for nowhere)")
                         ("--gr8-users GROUP" "Give gr8 only to GROUP's members (default: every local user)")
                         ("--kms-plugin NAME=ENDPOINT" "A KMS v2 plugin whose keys protect Secrets (repeatable)")

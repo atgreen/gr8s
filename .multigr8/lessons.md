@@ -169,3 +169,11 @@ silently at run time too. Run it locally before every code push.
   does. Node and other status subresources are routed early in `http.lisp` by
   predicates such as `node-status-route` (in `policy-http.lisp`), so grepping for
   the URL string finds only discovery. Request the path in a test first.
+- Don't feed a test's subprocess from a Lisp string stream
+  (`uiop:run-program ... :input (make-string-input-stream ...)`): alone it passed,
+  but in CI's full suite it hung until the one-hour watchdog. Write a file and pass
+  its path, as the suite's other subprocesses are fed.
+- An in-process write to a custom resource's status, when its CRD has a status
+  subresource, needs `gr8s.resources::*crd-status-write*` bound to T around
+  `update-core-resource`, as the HTTP status route does; otherwise the stored
+  status is kept and the write silently changes nothing.
