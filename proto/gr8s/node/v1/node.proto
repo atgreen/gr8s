@@ -210,6 +210,9 @@ message NodeHello {
   // plane taints the Node node.cloudprovider.kubernetes.io/uninitialized when it
   // first registers, for a cloud controller manager to initialize and untaint.
   string cloud_provider = 16;
+  // Taints the Node is given when it first registers, as KEY=VALUE:EFFECT or
+  // KEY:EFFECT (the agent's --register-with-taints), and never again.
+  repeated string register_with_taints = 17;
 }
 
 message Heartbeat {

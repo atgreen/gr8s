@@ -252,3 +252,47 @@
          (parsed (ag-proto:deserialize-from-bytes 'gr8s.node.v1::node-hello
                                                   (ag-proto:serialize-to-bytes hello))))
     (is (equal "external" (slot-value parsed 'gr8s.node.v1::cloud-provider)))))
+
+(test register-with-taints-apply-on-the-first-registration-only
+  (with-temporary-store (store path)
+    (gr8s.controllers::register-node
+     store (gr8s.model::make-node-record :id "w" :name "worker-a" :pod-cidr "10.88.0.0/24"))
+    (let ((entries '("node.cluster.x-k8s.io/uninitialized:NoSchedule" "dedicated=gpu:NoExecute")))
+      (is (= 2 (length (gr8s.controllers::apply-node-registration-taints store "worker-a" entries)))))
+    (let ((taints (gr8s.model::node-record-taints (gr8s.controllers::get-node store "worker-a"))))
+      (is (equal '(("node.cluster.x-k8s.io/uninitialized" nil "NoSchedule") ("dedicated" "gpu" "NoExecute"))
+                 (map 'list (lambda (taint) (list (gethash "key" taint) (gethash "value" taint)
+                                                  (gethash "effect" taint)))
+                      taints))))
+    ;; Cluster API removes its taint once it has synced the Machine to the Node.
+    (let ((node (gr8s.controllers::get-node store "worker-a")))
+      (gr8s.store::with-store-lock (store)
+        (setf (gr8s.model::node-record-taints node)
+              (remove "node.cluster.x-k8s.io/uninitialized" (gr8s.model::node-record-taints node)
+                      :key (lambda (taint) (gethash "key" taint)) :test #'equal))
+        (gr8s.store::persist-node store node)))
+    (is (null (gr8s.controllers::apply-node-registration-taints
+               store "worker-a" '("node.cluster.x-k8s.io/uninitialized:NoSchedule")))
+        "the agent reconnecting adds no taint")
+    (is (equal '("dedicated") (node-taint-keys store "worker-a")))
+    (is (gr8s.model::node-record-registration-taints-applied
+         (gr8s.controllers::get-node (open-store path) "worker-a"))
+        "the first registration is remembered across a restart")
+    ;; An agent's invalid entries are logged and skipped, not fatal.
+    (gr8s.controllers::register-node
+     store (gr8s.model::make-node-record :id "v" :name "worker-b" :pod-cidr "10.88.1.0/24"))
+    (is (equalp #() (gr8s.controllers::apply-node-registration-taints store "worker-b" '("k=v:Sometimes"))))
+    (is (gr8s.model::node-record-registration-taints-applied (gr8s.controllers::get-node store "worker-b")))))
+
+(test register-with-taints-option
+  (is (equal '("a.example/x:NoSchedule" "b=c:PreferNoSchedule")
+             (getf (parse-cli-options (list "serve" "--register-with-taints"
+                                            "a.example/x:NoSchedule,b=c:PreferNoSchedule"))
+                   :register-with-taints)))
+  (dolist (bad '("no-effect" "k=v:Sometimes" "k:NoSchedule,k:NoSchedule" "bad key!:NoSchedule"))
+    (signals error (gr8s.server::parse-register-with-taints bad)))
+  (let* ((hello (make-instance 'gr8s.node.v1::node-hello :node-name "w"
+                                                         :register-with-taints '("k:NoSchedule")))
+         (parsed (ag-proto:deserialize-from-bytes 'gr8s.node.v1::node-hello
+                                                  (ag-proto:serialize-to-bytes hello))))
+    (is (equal '("k:NoSchedule") (slot-value parsed 'gr8s.node.v1::register-with-taints)))))

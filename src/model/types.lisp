@@ -117,6 +117,9 @@
   ;; "external" once the Node was registered for an external cloud provider and
   ;; given the uninitialized taint, which is never given again; NIL otherwise.
   cloud-provider
+  ;; T once the Node's first registration applied its agent's --register-with-taints;
+  ;; later registrations add none, so a taint removed since stays removed.
+  registration-taints-applied
   ;; status.addresses written through nodes/status (a cloud controller manager's),
   ;; as a vector of {type, address} objects, or NIL to derive them from the
   ;; underlay address.

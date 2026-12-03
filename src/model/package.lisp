@@ -48,6 +48,7 @@
    #:node-record-agent-architecture
    #:node-record-provider-id
    #:node-record-cloud-provider
+   #:node-record-registration-taints-applied
    #:node-record-status-addresses
    #:node-record-labels
    #:node-record-last-heartbeat

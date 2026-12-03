@@ -185,6 +185,10 @@ meaning to.
 - Two pending Pods sharing a `ReadWriteOncePod` claim no longer block each other
   forever: only a Pod already assigned to a node holds the claim, as upstream's
   scheduler counts it (KEP-2485).
+- `gr8s agent --register-with-taints KEY=VALUE:EFFECT,...` (and `serve`'s), as the
+  kubelet's flag: the Node gets those taints when it first registers, and never
+  again, so one removed since (as Cluster API removes
+  `node.cluster.x-k8s.io/uninitialized`) stays removed.
 - `serve --cluster-api-bootstrap` makes gr8s a Cluster API bootstrap provider, as far
   as its resources: the `GR8sConfig` and `GR8sConfigTemplate` CRDs
   (`bootstrap.cluster.x-k8s.io/v1alpha1`) that Cluster API's v1beta2 contract asks
