@@ -221,6 +221,27 @@ pair as given, without comparing class, size or modes, as e2epv's pre-bound pair
              (cond ((and a (not b)) t) ((and b (not a)) nil) ((/= ac bc) (< ac bc))
                    (t (string< (storage-resource-name left) (storage-resource-name right)))))))))
 
+(defun storage-capacity-sufficient-p (index class claim node)
+  "Whether NODE may get a new volume for CLAIM under CLASS, as upstream's hasEnoughCapacity (KEP-1472):
+true unless CLASS's provisioner is a CSIDriver with storageCapacity, in which case some
+CSIStorageCapacity of CLASS must reach NODE and hold the request (maximumVolumeSize, else capacity)."
+  (let* ((request (gethash "storage" (gethash "requests" (gethash "resources" (gethash "spec" claim) (core-object)) (core-object))))
+         (bytes (and request (ignore-errors (storage-quantity request "claim capacity"))))
+         (provisioner (and class (gethash "provisioner" class)))
+         (driver (and (stringp provisioner) (gethash (core-resource-key "csidrivers" nil provisioner) index))))
+    (or (null bytes) (zerop bytes) (null driver) (null node)
+        (not (eq t (gethash "storageCapacity" (gethash "spec" driver (core-object)))))
+        (let ((class-name (gethash "name" (gethash "metadata" class)))
+              (labels (storage-node-labels node)))
+          (loop for key being the hash-keys of index using (hash-value capacity)
+                thereis (and (equal "csistoragecapacities" (first key))
+                             (equal class-name (gethash "storageClassName" capacity))
+                             ;; A capacity without a node topology reaches no node, as upstream.
+                             (hash-table-p (gethash "nodeTopology" capacity))
+                             (storage-label-selector-matches-p (gethash "nodeTopology" capacity) labels)
+                             (let ((limit (or (gethash "maximumVolumeSize" capacity) (gethash "capacity" capacity))))
+                               (and limit (>= (or (ignore-errors (storage-quantity limit "storage capacity")) -1) bytes)))))))))
+
 (defun pod-node-storage-failure (store pod node)
   "Return why POD's claims rule out NODE, in the scheduler's VolumeBinding and VolumeRestrictions
 wording, or NIL when they allow it. Call with STORE locked."
@@ -243,6 +264,9 @@ wording, or NIL when they allow it. Call with STORE locked."
            (return "node(s) unavailable due to one or more pvc(s) bound to non-existent pv(s)"))
           ((and (not candidate) (not delayed)) (return "pod has unbound immediate PersistentVolumeClaims"))
           ((not (or candidate provisionable)) (return "node(s) didn't find available persistent volumes to bind"))
+          ((and (not candidate) provisionable
+                (not (storage-capacity-sufficient-p index (storage-claim-class index claim) claim node)))
+           (return "node(s) did not have enough free storage"))
           ((not (or provisionable (storage-node-affinity-matches-p candidate node)))
            (return "node(s) had volume node affinity conflict"))
           ((not (storage-class-topology-matches-p (storage-claim-class index claim) node))

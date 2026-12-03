@@ -124,7 +124,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W46 | [1143](https://kep.k8s.io/1143) | Honour `node.kubernetes.io/exclude-from-external-load-balancers` | `src/controllers/service-lb-controller.lisp` | S | done |
 | W47 | [614](https://kep.k8s.io/614) | SCTP Services with `targetPort` different from `port` | `src/network/service-sctp-nat.lisp` | M | open |
 | W48 | [4876](https://kep.k8s.io/4876) | Scheduler volume limits from CSINode (also attach limits, v1.17) | `src/controllers/scheduler.lisp` | M | done |
-| W49 | [1472](https://kep.k8s.io/1472) | Scheduler checks CSIStorageCapacity | `src/controllers/scheduler.lisp` | M | open |
+| W49 | [1472](https://kep.k8s.io/1472) | Scheduler checks CSIStorageCapacity | `src/controllers/scheduler.lisp` | M | done |
 | W50 | [2317](https://kep.k8s.io/2317) | fsGroup for CSI volumes per `fsGroupPolicy`, delegated when the driver can (also 1682) | `src/kubelet/csi-node.lisp` | M | open |
 | W51 | [4192](https://kep.k8s.io/4192) | Storage version migration rewrites objects and trims `storedVersions` | `src/resources/typed-apis.lisp` | M | open |
 | W52 | [5055](https://kep.k8s.io/5055) | DeviceTaintRules applied; NoExecute device taints evict | `src/controllers/scheduler.lisp` | M | open |
@@ -938,6 +938,7 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 | [2249](https://kep.k8s.io/2249) | Pod affinity `namespaceSelector` | `src/resources/pod-affinity.lisp` `affinity-term-namespace-matches-p`; the `CrossNamespacePodAffinity` quota scope. **Tests:** `policy-api-test.lisp` `pod-affinity-terms-select-by-namespace`, `quota-cross-namespace-affinity-scope-counts-only-reaching-pods`. |
 | [2784](https://kep.k8s.io/2784) | CSR `expirationSeconds` | Validated (at least 600, `csr-resources.lisp`); the signer issues the shorter of it and its maximum (`csr-signer.lisp` `sign-approved-csr-certificate`). No test of the minimum or of the issued certificate's expiry. |
 | [1923](https://kep.k8s.io/1923) | Prefer the nominated node | After preempting, `%schedule-pod` places a Pod on its nominated node whenever it still fits, before ranking the others (`scheduler.lisp`). **Test:** `policy-api-test.lisp` `scheduler-tries-the-nominated-node-first`. |
+| [1472](https://kep.k8s.io/1472) | Storage capacity tracking | For a late-bound claim it would provision, the scheduler requires, when the provisioner's CSIDriver sets `storageCapacity`, a CSIStorageCapacity of the claim's class whose `nodeTopology` reaches the node and whose `maximumVolumeSize` (else `capacity`) holds the request, as upstream's `hasEnoughCapacity` (`storage-controller.lisp` `storage-capacity-sufficient-p`). **Test:** `csi-test.lisp` `late-bound-claims-need-storage-capacity-on-the-node`. |
 
 ### Partial
 
@@ -950,9 +951,7 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 
 ### Missing
 
-| KEP | Title | Notes |
-|---|---|---|
-| [1472](https://kep.k8s.io/1472) | Storage capacity tracking | CSIStorageCapacity is stored, but nothing reads it or CSIDriver `storageCapacity`: Pods with late-bound CSI claims can land on nodes without room. |
+None.
 
 ### Not applicable
 

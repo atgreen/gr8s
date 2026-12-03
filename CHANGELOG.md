@@ -158,6 +158,11 @@ meaning to.
 
 ### Fixed
 
+- The scheduler checks CSI storage capacity, as upstream's VolumeBinding plugin does
+  (KEP-1472): when a late-bound claim's provisioner is a CSIDriver with
+  `storageCapacity: true`, a node needs a CSIStorageCapacity of the claim's class that
+  reaches it and holds the request, else "node(s) did not have enough free storage".
+  CSIStorageCapacity was stored but never read.
 - A node labelled `node.kubernetes.io/exclude-from-external-load-balancers` is left out
   of LoadBalancer Services' published addresses, as upstream leaves it out of load
   balancers (KEP-1143). Every ready node was published.

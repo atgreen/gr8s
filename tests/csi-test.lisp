@@ -108,6 +108,43 @@
                                         copy))))
       (is (eq t (gethash "attached" (gethash "status" (gr8s.resources::get-core-resource store "volumeattachments" nil "a1"))))))))
 
+;; KEP-1472: a driver that tracks capacity needs a CSIStorageCapacity reaching the node and holding the claim.
+(test late-bound-claims-need-storage-capacity-on-the-node
+  (with-temporary-store (store path)
+    (values path)
+    (let ((driver (csi-test-driver-object "csi.example.test")))
+      (setf (gethash "storageCapacity" (gethash "spec" driver)) t)
+      (gr8s.resources::create-core-resource store "csidrivers" driver nil))
+    (gr8s.resources::create-core-resource store "storageclasses"
+                                          (provisioning-class "fast" "csi.example.test" "volumeBindingMode" "WaitForFirstConsumer") nil)
+    (gr8s.resources::create-core-resource store "persistentvolumeclaims" (storage-test-claim "data" :class "fast" :capacity "5Gi") "default")
+    (ready-node store "worker-a" "a" "10.64.0.0/20")
+    (let ((pod (storage-test-pod "consumer" "data")))
+      (flet ((failure ()
+               (gr8s.store::with-store-lock (store)
+                 (gr8s.resources::pod-node-storage-failure store pod (gr8s.controllers::get-node store "worker-a"))))
+             (capacity (name host &rest fields)
+               (gr8s.resources::create-core-resource
+                store "csistoragecapacities"
+                (apply #'gr8s.resources::core-object
+                       "apiVersion" "storage.k8s.io/v1" "kind" "CSIStorageCapacity"
+                       "metadata" (gr8s.resources::core-object "name" name)
+                       "storageClassName" "fast"
+                       "nodeTopology" (gr8s.resources::core-object
+                                       "matchLabels" (gr8s.resources::core-object "kubernetes.io/hostname" host))
+                       fields)
+                "default")))
+        (is (equal "node(s) did not have enough free storage" (failure)))
+        ;; Too little capacity, or capacity that reaches another node, doesn't help.
+        (capacity "small" "worker-a" "capacity" "1Gi")
+        (capacity "elsewhere" "worker-b" "capacity" "100Gi")
+        (is (equal "node(s) did not have enough free storage" (failure)))
+        ;; maximumVolumeSize, when set, is what must hold the request.
+        (capacity "capped" "worker-a" "capacity" "100Gi" "maximumVolumeSize" "2Gi")
+        (is (equal "node(s) did not have enough free storage" (failure)))
+        (capacity "enough" "worker-a" "capacity" "10Gi")
+        (is (null (failure)))))))
+
 (test claims-of-a-csi-class-are-handed-to-its-external-provisioner
   (with-temporary-store (store path)
     (values path)
