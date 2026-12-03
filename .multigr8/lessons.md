@@ -111,4 +111,13 @@ Document the next older release not yet reviewed.
   failed, not that only one ran.
 - A Lisp string can't spell a character with `\u00e9`: the backslash only escapes
   the next character. Build non-ASCII test strings with `code-char`.
+- The suite watchdog stops the unit suite after an hour (`GR8S_TEST_TIMEOUT_SECONDS`,
+  default 3600) and `make` reports exit code 2. Several pull request runs at once
+  share the build machines and can each run past an hour, so a failure after about
+  64 minutes is a timeout, not a test failure: re-run the failed job when fewer runs
+  are queued. A failure in about 20 minutes is a real or flaky test; `main` has at
+  least one flaky test.
+- The job logs are served from `productionresultssa0.blob.core.windows.net`, which
+  this sandbox can't reach; the check-run annotations give only the exit code. Judge
+  a failure by its duration, and reproduce locally.
 
