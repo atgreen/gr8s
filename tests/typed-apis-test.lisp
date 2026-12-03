@@ -555,6 +555,12 @@
                 "roleRef" (gr8s.resources::core-object "apiGroup" "rbac.authorization.k8s.io" "kind" "ClusterRole"
                                              "name" "system:service-account-issuer-discovery")
                 "subjects" (vector (gr8s.resources::core-object "kind" "ServiceAccount" "name" "default" "namespace" "seen"))))
+    ;; KEP-2862: the kubelet API admin role grants the fine-grained kubelet subresources.
+    (let* ((role (gr8s.resources::get-core-resource store "clusterroles" nil "system:kubelet-api-admin"))
+           (resources (loop for rule across (gethash "rules" role)
+                            append (coerce (gethash "resources" rule) 'list))))
+      (dolist (resource '("nodes/pods" "nodes/configz" "nodes/healthz" "nodes/proxy"))
+        (is (member resource resources :test #'equal))))
     ;; RBAC objects keep their colons on the wire as well.
     (typed-check 200 "/apis/rbac.authorization.k8s.io/v1/clusterroles/system:service-account-issuer-discovery")
     (typed-check 400 "/apis/rbac.authorization.k8s.io/v1/clusterroles/a%25b")

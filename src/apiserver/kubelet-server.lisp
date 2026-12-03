@@ -543,7 +543,9 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
             "application/json")
          (error (condition)
            (kubelet-text-response 500 (format nil "Internal Error: failed to get node info: ~A~%" condition))))))
-    ((and (member path '("/healthz" "/healthz/ping") :test #'equal) (member method '(:get :head)))
+    ;; The kubelet's log and sync-loop health checks report ok while it runs, as /healthz does.
+    ((and (member path '("/healthz" "/healthz/ping" "/healthz/log" "/healthz/syncloop") :test #'equal)
+          (member method '(:get :head)))
      (kubelet-text-response 200 "ok"))
     (t (kubelet-text-response 404 (format nil "404 page not found~%")))))
 

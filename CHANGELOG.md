@@ -162,6 +162,10 @@ meaning to.
 
 ### Fixed
 
+- The `system:kubelet-api-admin` ClusterRole exists, as upstream's bootstrap policy
+  defines it (KEP-2862), granting every kubelet API subresource including `nodes/pods`,
+  `nodes/configz` and `nodes/healthz`; nothing granted those by default. The kubelet
+  listener also answers `/healthz/log` and `/healthz/syncloop`.
 - `gr8s serve` and `gr8s agent` take `--container-log-max-size` and
   `--container-log-max-files`, the kubelet's `containerLogMaxSize` and
   `containerLogMaxFiles` (KEP-2411). Container logs were always rotated at 10Mi, five
