@@ -186,6 +186,11 @@ meaning to.
   `terminationGracePeriodSeconds`, as upstream refuses (KEP-3960). Any int64 was
   accepted, so an abandoned hook could keep a node thread sleeping for as long as it
   asked.
+- A ValidatingAdmissionPolicy whose `paramKind` is a custom resource finds its
+  parameters, read at the version the policy names (KEP-3488). Only built-in types
+  were looked up before, so such a binding denied every request, or, under
+  `parameterNotFoundAction: Allow` or `failurePolicy: Ignore`, silently enforced
+  nothing.
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the

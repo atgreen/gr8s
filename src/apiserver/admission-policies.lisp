@@ -76,6 +76,25 @@ Admission configuration resources are exempt, so a bad policy can always be remo
                     (kubernetes-error () nil)))
         'null)))
 
+(defun admission-policy-param-type (store kind)
+  "Resolve a policy's paramKind to (resource namespaced-p definition version), or NIL.
+A built-in type comes from the stored types; any other is a served version of a custom
+resource, as upstream resolves it through the REST mapper."
+  (let ((api-version (gethash "apiVersion" kind)) (name (gethash "kind" kind)))
+    (or (let ((entry (find-if (lambda (entry) (and (equal (second entry) name) (equal (third entry) api-version)))
+                              *stored-resource-types*)))
+          (and entry (list (first entry) (fourth entry) nil nil)))
+        (let ((slash (and (stringp api-version) (position #\/ api-version))))
+          (when slash
+            (let ((group (subseq api-version 0 slash)) (version (subseq api-version (1+ slash))))
+              (dolist (definition (list-core-resources store "customresourcedefinitions"))
+                (let ((spec (gethash "spec" definition)))
+                  (when (and (equal group (gethash "group" spec))
+                             (equal name (gethash "kind" (gethash "names" spec)))
+                             (crd-version definition version :served t))
+                    (return (list (crd-custom-key definition) (equal "Namespaced" (gethash "scope" spec))
+                                  definition version)))))))))))
+
 (defun admission-policy-parameters (store policy binding attributes)
   "Return the parameter objects BINDING selects for POLICY, or (null) when POLICY takes none.
 A second value of T means parameters are required, absent, and the binding denies that."
@@ -83,11 +102,8 @@ A second value of T means parameters are required, absent, and the binding denie
          (reference (gethash "paramRef" (gethash "spec" binding))))
     (unless (and (hash-table-p kind) (hash-table-p reference))
       (return-from admission-policy-parameters (list 'null)))
-    (let* ((type (find-if (lambda (entry)
-                            (and (equal (second entry) (gethash "kind" kind))
-                                 (equal (third entry) (gethash "apiVersion" kind))))
-                          *stored-resource-types*))
-           (namespace (and type (fourth type)
+    (let* ((type (admission-policy-param-type store kind))
+           (namespace (and type (second type)
                            (let ((named (gethash "namespace" reference)))
                              (if (and (stringp named) (plusp (length named))) named (admission-namespace attributes)))))
            (name (gethash "name" reference))
@@ -103,7 +119,8 @@ A second value of T means parameters are required, absent, and the binding denie
                                                                    (admission-object-labels object)))
                                     (list-core-resources store (first type) namespace)))))))
       (if found
-          found
+          ;; Custom parameters are stored at their storage version; policies read the one they name.
+          (if (third type) (crd-convert-objects (third type) found (fourth type)) found)
           (values nil (equal "Deny" (gethash "parameterNotFoundAction" reference "Deny")))))))
 
 (defun admission-policy-bindings (store policy parameter attributes)
