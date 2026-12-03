@@ -12,6 +12,10 @@ the Kubernetes API version with a gr8s release suffix (see
 These close places where gr8s behaved differently from upstream Kubernetes without
 meaning to.
 
+- Images are pulled one at a time by default, as upstream's kubelet does
+  (`serializeImagePulls`, KEP-3673). `gr8s serve` and `gr8s agent` take
+  `--serialize-image-pulls false` to pull in parallel and `--max-parallel-image-pulls N`
+  to cap how many run at once. Every pull used to start at once, unbounded.
 - Nodes carry upstream's lifecycle taints: `node.kubernetes.io/unreachable` when the
   agent's lease runs out, `not-ready` when its runtime is down (each NoSchedule and
   NoExecute), `unschedulable` when cordoned, and one for each pressure condition.

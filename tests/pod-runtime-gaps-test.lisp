@@ -568,6 +568,31 @@
           until (not (eq :pulling (gr8s.kubelet::image-pull-job-state (gethash image (gr8s.kubelet::image-pull-manager-jobs manager)))))
           do (sleep 0.01))))
 
+;; KEP-3673: pulls are serialized by default; otherwise maxParallelImagePulls caps them.
+(test image-pulls-respect-the-parallel-limit
+  (flet ((peak (serialize limit)
+           (let* ((gr8s.kubelet::*serialize-image-pulls* serialize)
+                  (gr8s.kubelet::*max-parallel-image-pulls* limit)
+                  (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
+                  (lock (bt:make-lock)) (running 0) (peak 0))
+             (with-replaced-functions ((gr8s.runtime.containerd::cri-image-present-p
+                                        (lambda (socket image &rest options) (declare (ignore socket image options)) nil))
+                                       (gr8s.runtime.containerd::cri-pull-image
+                                        (lambda (socket image &rest options)
+                                          (declare (ignore socket image options))
+                                          (bt:with-lock-held (lock) (setf peak (max peak (incf running))))
+                                          (sleep 0.2)
+                                          (bt:with-lock-held (lock) (decf running)))))
+               (let ((images (loop for i below 4 collect (format nil "image-~D" i))))
+                 (dolist (image images)
+                   (signals gr8s.runtime::container-image-pending
+                     (gr8s.kubelet::ensure-container-image runtime image "IfNotPresent")))
+                 (dolist (image images) (gap-wait-for-pull runtime image))))
+             peak)))
+    (is (= 1 (peak t nil)))
+    (is (= 2 (peak nil 2)))
+    (is (= 4 (peak nil nil)))))
+
 (test image-pulls-run-in-the-background-and-report-failures
   (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
          (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root "/nonexistent/"))
