@@ -334,6 +334,61 @@
       (is (find (pod-uid pod) (gethash "reservedFor" status #())
                 :test #'equal :key (lambda (consumer) (gethash "uid" consumer)))))))
 
+(test dra-claims-are-released-when-their-pods-go-and-protected-while-held
+  ;; Upstream's scheduler protects an allocated claim with a finalizer; its claim
+  ;; controller drops Pods that have gone from reservedFor and deallocates the claim.
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (let ((node (make-test-node "worker-a" "node-a" "10.64.0.0/20")))
+      (gr8s.controllers::register-node store node)
+      (gr8s.controllers::mark-node-ready store "worker-a" 100))
+    (gr8s.resources::create-core-resource
+     store "deviceclasses"
+     (gr8s.resources::core-object "apiVersion" "resource.k8s.io/v1" "kind" "DeviceClass"
+                                  "metadata" (gr8s.resources::core-object "name" "accelerator")
+                                  "spec" (gr8s.resources::core-object "selectors" #()))
+     nil)
+    (gr8s.resources::create-core-resource
+     store "resourceslices"
+     (gr8s.resources::core-object "apiVersion" "resource.k8s.io/v1" "kind" "ResourceSlice"
+                                  "metadata" (gr8s.resources::core-object "name" "worker-a-devices")
+                                  "spec" (gr8s.resources::core-object
+                                          "driver" "devices.example.com"
+                                          "pool" (gr8s.resources::core-object "name" "worker-a" "generation" 1 "resourceSliceCount" 1)
+                                          "nodeName" "worker-a"
+                                          "devices" (vector (gr8s.resources::core-object "name" "gpu-0"))))
+     nil)
+    (gr8s.resources::create-core-resource
+     store "resourceclaims"
+     (gr8s.resources::core-object "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+                                  "metadata" (gr8s.resources::core-object "name" "device")
+                                  "spec" (gr8s.resources::core-object
+                                          "devices" (gr8s.resources::core-object
+                                                     "requests" (vector (gr8s.resources::core-object
+                                                                         "name" "gpu"
+                                                                         "exactly" (gr8s.resources::core-object
+                                                                                    "deviceClassName" "accelerator"
+                                                                                    "allocationMode" "ExactCount" "count" 1))))))
+     "default")
+    (flet ((claim () (gr8s.resources::get-core-resource store "resourceclaims" "default" "device")))
+      (let ((pod (create-pod store (dra-test-pod "consumer" "device"))))
+        (is-true (gr8s.controllers::schedule-pod store pod))
+        (is (find gr8s.controllers::+resource-claim-delete-protection+ (gethash "finalizers" (gethash "metadata" (claim)) #())
+                  :test #'equal))
+        ;; While its Pod lives, the release pass leaves it alone, and deleting it only marks it.
+        (gr8s.controllers::release-finished-resource-claims store)
+        (is-true (gethash "allocation" (gethash "status" (claim))))
+        (gr8s.resources::delete-core-resource store "resourceclaims" "default" "device")
+        (is-true (gethash "deletionTimestamp" (gethash "metadata" (claim))))
+        ;; A new Pod can't take a claim being deleted.
+        (let ((late (create-pod store (dra-test-pod "late" "device"))))
+          (is (null (gr8s.controllers::schedule-pod store late))))
+        ;; Once the Pod has gone the claim is deallocated, unprotected, and so removed.
+        (gr8s.store::remove-pod store "default" "consumer")
+        (gr8s.store::remove-pod store "default" "late")
+        (gr8s.controllers::release-finished-resource-claims store)
+        (signals kubernetes-error (claim))))))
+
 (test scheduler-uses-the-first-satisfiable-dra-subrequest
   (with-temporary-store (store path)
     (declare (ignore path))
