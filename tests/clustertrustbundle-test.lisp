@@ -76,6 +76,43 @@
       (is (string= name (gethash "name" (gethash "metadata"
                           (gr8s.resources::get-core-resource store "clustertrustbundles" nil name))))))))
 
+(test signer-linked-bundles-need-attest-for-their-signer
+  ;; Upstream's ClusterTrustBundleAttest: publishing anchors for a signer takes 'attest'
+  ;; on signers/<name> (or <domain>/*); a bundle without a signer needs no such grant.
+  (with-temporary-store (store directory)
+    (values directory)
+    (flet ((bundle (name signer tag)
+             (gr8s.resources::core-object "apiVersion" "certificates.k8s.io/v1" "kind" "ClusterTrustBundle"
+                                          "metadata" (gr8s.resources::core-object "name" name)
+                                          "spec" (if signer
+                                                     (gr8s.resources::core-object "signerName" signer "trustBundle" (ctb-test-ca-pem tag))
+                                                     (gr8s.resources::core-object "trustBundle" (ctb-test-ca-pem tag)))))
+           (grant (verb resource-name)
+             (gr8s.resources::create-core-resource store "clusterroles"
+               (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "attester")
+                 "rules" (vector (gr8s.resources::core-object "apiGroups" #("certificates.k8s.io") "resources" #("signers")
+                                                              "resourceNames" (vector resource-name) "verbs" (vector verb))
+                                 (gr8s.resources::core-object "apiGroups" #("certificates.k8s.io") "resources" #("clustertrustbundles")
+                                                              "verbs" #("create" "update"))))
+               nil)
+             (gr8s.resources::create-core-resource store "clusterrolebindings"
+               (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "attester")
+                 "roleRef" (gr8s.resources::core-object "apiGroup" "rbac.authorization.k8s.io" "kind" "ClusterRole" "name" "attester")
+                 "subjects" (vector (gr8s.resources::core-object "kind" "User" "name" "publisher" "apiGroup" "rbac.authorization.k8s.io")))
+               nil)))
+      (grant "attest" "example.com/*")
+      (let ((gr8s.resources::*authenticated-api-identity*
+              (gr8s.resources::make-api-user-identity :username "publisher" :groups #("system:authenticated"))))
+        (finishes (gr8s.resources::create-core-resource store "clustertrustbundles" (bundle "plain" nil "a") nil))
+        (finishes (gr8s.resources::create-core-resource store "clustertrustbundles"
+                                                        (bundle "example.com:one:anchors" "example.com/one" "b") nil))
+        (handler-case
+            (progn (gr8s.resources::create-core-resource store "clustertrustbundles"
+                                                         (bundle "other.org:one:anchors" "other.org/one" "c") nil)
+                   (fail "a bundle for a signer the user can't attest for was created"))
+          (gr8s.model:kubernetes-error (condition)
+            (is (= 403 (gr8s.model:kubernetes-error-status-code condition)))))))))
+
 (test clustertrustbundle-decodes-from-client-go-protobuf
   ;; client-go encodes built-in API objects as protobuf; gr8s must decode a
   ;; ClusterTrustBundle create body (Agent Substrate's podcertcontroller does).

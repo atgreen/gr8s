@@ -382,6 +382,24 @@
     (unless seen
       (cluster-trust-bundle-invalid "spec.trustBundle: Invalid value: \"<value omitted>\": at least one trust anchor must be provided"))))
 
+(defun confirm-cluster-trust-bundle-attest (store object existing)
+  "Refuse a signer-linked bundle unless the caller may attest for its signer, as upstream's
+ClusterTrustBundleAttest admission does: 'attest' on signers/<signerName> or <domain>/*.
+Internal writes (no identity) pass, and so does an update that changes neither signer nor
+bundle. Without it anyone who may write bundles could publish trust anchors for any signer."
+  (let* ((identity *authenticated-api-identity*)
+         (spec (or (gethash "spec" object) (core-object)))
+         (signer (gethash "signerName" spec))
+         (old-spec (and existing (gethash "spec" existing))))
+    (when (and store identity (stringp signer) (plusp (length signer))
+               (not (and old-spec (equal signer (gethash "signerName" old-spec))
+                         (equal (gethash "trustBundle" spec) (gethash "trustBundle" old-spec)))))
+      (let ((domain (subseq signer 0 (or (position #\/ signer) (length signer)))))
+        (unless (or (service-account-authorized-p store identity "attest" "certificates.k8s.io" "signers" signer nil nil)
+                    (service-account-authorized-p store identity "attest" "certificates.k8s.io" "signers"
+                                                  (concatenate 'string domain "/*") nil nil))
+          (core-resource-error 403 "Forbidden" "user not permitted to attest for signerName ~S" signer))))))
+
 (defun validate-cluster-trust-bundle (object existing)
   "ValidateClusterTrustBundle and, for an update, ValidateClusterTrustBundleUpdate:
    the name matches the signer, the signer is well formed and immutable, and the
@@ -536,9 +554,10 @@
        (let ((spec (gethash "spec" object)))
          (when (and spec (not (hash-table-p spec)))
            (core-resource-error 422 "Invalid" "ClusterTrustBundle spec must be an object"))
-         (validate-cluster-trust-bundle
-          object (and name store (gethash (core-resource-key "clustertrustbundles" nil name)
-                                          (pod-store-resources store))))))
+         (let ((existing (and name store (gethash (core-resource-key "clustertrustbundles" nil name)
+                                                   (pod-store-resources store)))))
+           (validate-cluster-trust-bundle object existing)
+           (confirm-cluster-trust-bundle-attest store object existing))))
       ((equal resource "podcertificaterequests")
        (let ((spec (gethash "spec" object)))
          (unless (hash-table-p spec)
