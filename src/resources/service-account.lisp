@@ -372,6 +372,15 @@ It passes admission as upstream's service account controller's create does."
    (core-object "metadata" (default-rbac-metadata "system:service-account-issuer-discovery")
                 "rules" (vector (core-object "nonResourceURLs" #("/.well-known/openid-configuration" "/openid/v1/jwks")
                                              "verbs" #("get")))))
+  ;; As upstream's bootstrap policy (KEP-1393): every service account may read the issuer's
+  ;; discovery document and keys, so workloads can verify service account tokens.
+  (ensure-default-rbac-object
+   store "clusterrolebindings"
+   (core-object "metadata" (default-rbac-metadata "system:service-account-issuer-discovery")
+                "roleRef" (core-object "apiGroup" "rbac.authorization.k8s.io" "kind" "ClusterRole"
+                                       "name" "system:service-account-issuer-discovery")
+                "subjects" (vector (core-object "apiGroup" "rbac.authorization.k8s.io" "kind" "Group"
+                                                "name" "system:serviceaccounts"))))
   (ensure-default-rbac-object
    store "clusterroles"
    (core-object "metadata" (default-rbac-metadata "system:auth-delegator")

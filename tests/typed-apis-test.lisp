@@ -563,6 +563,11 @@
               store (gr8s.resources::make-api-service-account-identity :namespace namespace :name "default" :uid "uid")
               "get" nil nil nil nil "/openid/v1/jwks")))
       (is-true (allowed "seen"))
+      ;; KEP-1393: by default every service account may read the issuer's keys...
+      (is-true (allowed "unseen"))
+      ;; ...through a binding an administrator may remove, leaving only explicit ones.
+      (gr8s.resources::delete-core-resource store "clusterrolebindings" nil "system:service-account-issuer-discovery")
+      (is-true (allowed "seen"))
       (is-false (allowed "unseen")))))
 
 (test impersonation-names-the-identity-only-when-authorized

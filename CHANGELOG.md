@@ -163,6 +163,10 @@ meaning to.
   `storageCapacity: true`, a node needs a CSIStorageCapacity of the claim's class that
   reaches it and holds the request, else "node(s) did not have enough free storage".
   CSIStorageCapacity was stored but never read.
+- Every service account may read the token issuer's discovery document and keys:
+  `system:service-account-issuer-discovery` is bound to `system:serviceaccounts` by
+  default, as upstream's bootstrap policy does (KEP-1393). Workloads verifying service
+  account tokens in-cluster got 403 unless an administrator bound it.
 - A node labelled `node.kubernetes.io/exclude-from-external-load-balancers` is left out
   of LoadBalancer Services' published addresses, as upstream leaves it out of load
   balancers (KEP-1143). Every ready node was published.
