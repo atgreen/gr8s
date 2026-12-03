@@ -204,7 +204,8 @@ such as the security-profiles-operator put them.")
            (let ((prefix (gethash "prefix" source ""))
                  (reference (or (gethash "configMapRef" source) (gethash "secretRef" source))))
              (unless (stringp prefix) (invalid-pod "envFrom.prefix must be a string"))
-             (when (find #\= prefix) (invalid-pod "envFrom.prefix must not contain ="))
+             (when (and (plusp (length prefix)) (not (relaxed-environment-name-p prefix)))
+               (invalid-pod "envFrom.prefix: Invalid value: ~S: a valid environment variable name must consist only of printable ASCII characters other than '='" prefix))
              (unless (and reference (not (and (gethash "configMapRef" source) (gethash "secretRef" source))))
                (invalid-pod "envFrom requires exactly one of configMapRef and secretRef"))
              (drop-null-fields (require-object reference "envFrom reference"))
@@ -214,8 +215,18 @@ such as the security-profiles-operator put them.")
                (when (and present (not (member optional '(t nil))))
                  (invalid-pod "envFrom reference optional must be boolean"))))))
 
+(defun validate-environment-names (container)
+  "Validate env[].name as upstream's IsRelaxedEnvVarName does: printable ASCII other than '='."
+  (loop for variable across (optional-vector container "env" "container")
+        for index from 0
+        for name = (and (hash-table-p variable) (gethash "name" variable))
+        unless (relaxed-environment-name-p name)
+          do (invalid-pod "env[~D].name: Invalid value: ~S: a valid environment variable name must consist only of printable ASCII characters other than '='"
+                          index name)))
+
 (defun validate-runtime-container (container)
   "Validate mount declarations, executable probes, image policy and security settings."
+  (validate-environment-names container)
   (validate-environment-sources container)
   (validate-container-lifecycle container)
   (validate-container-resize-policy container)

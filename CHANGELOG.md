@@ -178,6 +178,10 @@ meaning to.
 - Ephemeral containers may not set `resources` or mount with `subPath` or
   `subPathExpr`, as upstream refuses (KEP-277). gr8s accepted resources and applied
   them to the debug container.
+- Environment variable names and `envFrom` prefixes are validated as upstream does:
+  printable ASCII other than `=` (KEP-4369). Any non-empty name was accepted, so a
+  `=` in a name corrupted the runtime's `NAME=value` entry, and control and
+  non-ASCII characters got through.
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the

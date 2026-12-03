@@ -356,6 +356,23 @@
         (is (= gr8s.cri.v1::+containerstate-container_running+ (gr8s.runtime.containerd::cri-container-info-state info)) "CRI truth is untouched")
         (is (null (gethash "running" (gethash "state" (gr8s.runtime.containerd::containerd-container-status-object masked)))))))))
 
+(test environment-variable-names-follow-upstreams-relaxed-rule
+  ;; Any printable ASCII other than '=' (IsRelaxedEnvVarName), for names and envFrom prefixes.
+  (flet ((with-env (name)
+           (gap-pod-object "containers"
+                           (vector (gap-container "app" "env" (vector (gr8s.resources::core-object "name" name "value" "v"))))))
+         (with-prefix (prefix)
+           (gap-pod-object "containers"
+                           (vector (gap-container "app" "envFrom"
+                                                  (vector (gr8s.resources::core-object
+                                                           "prefix" prefix
+                                                           "configMapRef" (gr8s.resources::core-object "name" "settings"))))))))
+    (is-true (parse-pod (with-env "my.var-1:x")))
+    (dolist (bad (list "A=B" (format nil "tab~Ahere" #\Tab) (coerce (list #\c #\a #\f (code-char 233)) 'string)))
+      (signals kubernetes-error (parse-pod (with-env bad))))
+    (is-true (parse-pod (with-prefix "APP_.")))
+    (signals kubernetes-error (parse-pod (with-prefix (format nil "bad~Aprefix" #\Newline))))))
+
 (test ephemeral-containers-may-only-be-added
   (let* ((debugger (gap-container "debugger" "tty" t "stdin" t))
          (base (gap-pod-object))
