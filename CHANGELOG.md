@@ -225,7 +225,8 @@ meaning to.
   `GR8sConfig` a Machine owns its bootstrap data Secret: a single-use join token for
   the Machine's name and cloud-config that installs a checksum-pinned gr8s release
   and joins the machine. `--cluster-api-endpoint HOST:PORT` says where machines
-  reach the control plane. Tokens aren't yet refreshed or revoked by the controller.
+  reach the control plane. A machine's token is extended while its Node hasn't
+  registered, and revoked if unused when its `GR8sConfig` is deleted.
 - `install.sh` takes the join token from a file, `INSTALL_GR8S_TOKEN_FILE`, as
   cloud-init writes it: the token moves into the service's 0600 environment file
   and the file is deleted once the install has succeeded. A symlink, an empty file,

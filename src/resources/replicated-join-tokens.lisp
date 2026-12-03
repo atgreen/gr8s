@@ -151,3 +151,19 @@
           (if (eql 409 (kubernetes-error-status-code condition))
               0
               (error condition)))))))
+
+(defun extend-replicated-join-token (store identifier expires-at)
+  "The replicated counterpart of GR8S.SECURITY::EXTEND-JOIN-TOKEN: move the unused
+   token IDENTIFIER's expiry to EXPIRES-AT, never earlier, on every member. Returns
+   T when it changed. Signals for an unknown token."
+  (with-core-write (store)
+    (let ((record (replicated-join-token store identifier)))
+      (unless record
+        (gr8s.security::pki-fail "invalid-token" "Unknown join token"))
+      (let ((current (gethash "expiresAt" record)))
+        (when (and (equal "unused" (gethash "state" record))
+                   (integerp current) (< current expires-at))
+          (let ((extended (copy-join-token-record record)))
+            (setf (gethash "expiresAt" extended) expires-at)
+            (write-replicated-join-token store identifier extended))
+          t)))))
