@@ -181,7 +181,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W92 | [5328](https://kep.k8s.io/5328) | Node declared features | `src/apiserver/node-session.lisp` | M | open |
 | W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | open |
 | W94 | [740](https://kep.k8s.io/740) | External service account token signer | `src/resources/service-account-tokens.lisp` | L | open |
-| W95 | [2365](https://kep.k8s.io/2365) | IngressClass parameters validation | `src/resources/networking-api.lisp` | S | open |
+| W95 | [2365](https://kep.k8s.io/2365) | IngressClass parameters validation | `src/resources/networking-api.lisp` | S | done |
 
 ## Method
 
@@ -983,7 +983,7 @@ None.
 | [563](https://kep.k8s.io/563) | Dual-stack | Services: `ipFamilyPolicy`, `ipFamilies`, `clusterIPs`, moving between single and dual stack (`services.lisp` `normalize-service-cluster-addresses`); per-family node Pod CIDRs and Pod IPs; EndpointSlices per family. **Tests:** `services-test.lisp` `services-upgrade-and-downgrade-dual-stack-without-changing-the-primary`; `pod-pool-test.lisp`; `endpointslices-test.lisp` `endpointslices-partition-dual-stack-pod-addresses-by-service-family`. | Nodes have one IPv4 address, so `hostIPs` and host-network Pods' `podIPs` have one entry; WireGuard endpoints are IPv4 only. Dual-stack acceptance testing is outstanding ([gaps](k3s-gap-inventory.md)). |
 | [1682](https://kep.k8s.io/1682) | CSIDriver `fsGroupPolicy` | Defaulted, validated and immutable (`csi-api.lisp`). | Nothing reads it: CSI volumes never get the Pod's fsGroup under any policy (see 2317 under [v1.26](#v126)). |
 | [1698](https://kep.k8s.io/1698) | Generic ephemeral volumes | `src/resources/storage-controller.lisp` `storage-ensure-ephemeral-claims` creates `<pod>-<volume>` owned by the Pod and never adopts another; the kubelet refuses a claim the Pod doesn't own; claims go with the Pod. Claims are admitted against ResourceQuota. **Tests:** `storage-provisioner-test.lisp` `generic-ephemeral-volumes-get-an-owned-claim-that-binds-and-is-collected`, `generic-ephemeral-volumes-never-adopt-an-existing-claim`, `generic-ephemeral-claims-are-held-to-resource-quota`. | A refused claim (over quota, say) is only logged, with no event; it is tried again on the next pass. |
-| [2365](https://kep.k8s.io/2365) | IngressClass namespaced parameters | `networking-api.lisp` `normalize-ingress-class` defaults `scope` to `Cluster`. | `scope`, `namespace`, `kind` and `name` aren't validated; nothing reads the parameters. |
+| [2365](https://kep.k8s.io/2365) | IngressClass namespaced parameters | `networking-api.lisp` `normalize-ingress-class` defaults `scope` to `Cluster`, and `validate-ingress-class-parameters` checks `kind`, `name`, `apiGroup`, `scope` and `namespace` as upstream. **Test:** `networking-test.lisp` `ingress-class-parameters-are-validated`. | Nothing reads the parameters. |
 
 ### Not applicable
 

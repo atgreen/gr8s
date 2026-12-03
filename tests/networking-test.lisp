@@ -752,6 +752,32 @@ A fixed or random port in the ephemeral range can already be taken on a shared h
       (gr8s.controllers::reconcile-service-cidrs store)
       (is (null (stored "wide"))))))
 
+;; KEP-2365: an IngressClass's parameters reference is validated as upstream validates it.
+(test ingress-class-parameters-are-validated
+  (with-temporary-store (store directory)
+    (values directory)
+    (flet ((refused-p (&rest parameters)
+             (handler-case
+                 (progn
+                   (gr8s.resources::create-core-resource
+                    store "ingressclasses"
+                    (gr8s.resources::core-object
+                     "metadata" (gr8s.resources::core-object "name" (format nil "c~D" (random 1000000)))
+                     "spec" (gr8s.resources::core-object "controller" "example.com/ingress"
+                                                         "parameters" (apply #'gr8s.resources::core-object parameters)))
+                    nil)
+                   nil)
+               (error () t))))
+      (is-false (refused-p "kind" "Config" "name" "shared"))
+      (is-false (refused-p "apiGroup" "example.com" "kind" "Config" "name" "local" "scope" "Namespace" "namespace" "team"))
+      (is-true (refused-p "name" "kindless"))
+      (is-true (refused-p "kind" "Config"))
+      (is-true (refused-p "kind" "Config" "name" "a/b"))
+      (is-true (refused-p "apiGroup" "Not_A_Group" "kind" "Config" "name" "x"))
+      (is-true (refused-p "kind" "Config" "name" "x" "namespace" "team"))
+      (is-true (refused-p "kind" "Config" "name" "x" "scope" "Namespace"))
+      (is-true (refused-p "kind" "Config" "name" "x" "scope" "Region")))))
+
 (test cluster-ips-come-from-every-service-cidr-and-are-claimed
   (with-temporary-store (store directory)
     (values directory)

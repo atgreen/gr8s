@@ -231,8 +231,32 @@ no ServiceCIDR may overlap.")
     ;; SetDefaults_IngressClass: parameters are cluster-scoped unless they say otherwise.
     (let ((parameters (gethash "parameters" spec)))
       (when (and (hash-table-p parameters) (member (gethash "scope" parameters) '(nil null)))
-        (setf (gethash "scope" parameters) "Cluster")))
+        (setf (gethash "scope" parameters) "Cluster"))
+      (when (hash-table-p parameters) (validate-ingress-class-parameters parameters)))
     object))
+
+(defun validate-ingress-class-parameters (parameters)
+  "Validate an IngressClass's parameters reference as upstream does (KEP-2365): a kind and a name,
+an apiGroup that is a DNS subdomain when set, and a scope of Cluster, with no namespace, or
+Namespace, with a namespace that is a DNS label."
+  (flet ((invalid (control &rest arguments)
+           (apply #'core-resource-error 422 "Invalid" (concatenate 'string "IngressClass.spec.parameters." control) arguments))
+         (text (field) (let ((value (gethash field parameters))) (and (stringp value) (plusp (length value)) value))))
+    (dolist (field '("kind" "name"))
+      (let ((value (text field)))
+        (unless value (invalid "~A: Required value" field))
+        (when (or (find #\/ value) (find #\% value) (member value '("." "..") :test #'equal))
+          (invalid "~A: Invalid value: ~S: may not contain '/' or '%'" field value))))
+    (let ((group (gethash "apiGroup" parameters)))
+      (unless (or (member group '(nil null "") :test #'equal) (and (stringp group) (dns-subdomain-p group)))
+        (invalid "apiGroup: Invalid value: ~S: must be a DNS subdomain" group)))
+    (let ((scope (gethash "scope" parameters)) (namespace (text "namespace")))
+      (cond ((equal scope "Cluster")
+             (when namespace (invalid "namespace: Forbidden: `parameters.scope` is set to 'Cluster'")))
+            ((equal scope "Namespace")
+             (unless namespace (invalid "namespace: Required value: `parameters.scope` is set to 'Namespace'"))
+             (unless (dns-label-p namespace) (invalid "namespace: Invalid value: ~S: must be a DNS label" namespace)))
+            (t (invalid "scope: Unsupported value: ~S: supported values: \"Cluster\", \"Namespace\"" scope))))))
 
 (defun normalize-networking-resource (resource input namespace name store)
   "Copy, validate and default one networking API object, preserving server-owned status."

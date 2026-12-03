@@ -165,6 +165,9 @@ meaning to.
 - SelfSubjectReview (and TokenReview) report `extra` for every identity, as upstream
   (KEP-3325): a certificate user's `authentication.kubernetes.io/credential-id` and an
   impersonated user's `Impersonate-Extra-*` values. Only service accounts' were shown.
+- An IngressClass's `parameters` are validated as upstream validates them (KEP-2365):
+  `kind` and `name` are required, `apiGroup` must be a DNS subdomain, and `scope` is
+  `Cluster` (no `namespace`) or `Namespace` (with one). Any parameters were accepted.
 - The static CPU manager takes `--cpu-manager-policy-options strict-cpu-reservation`,
   as upstream's (KEP-4540): the reserved CPUs leave the shared pool too, so Burstable
   and BestEffort containers don't run on them. Only `full-pcpus-only` was accepted.
