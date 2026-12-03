@@ -92,6 +92,39 @@
       (is-false (violates-p "allowPrivilegeEscalation" "restricted" "v1.7" pod))
       (is (violates-p "allowPrivilegeEscalation" "restricted" "v1.8" pod)))))
 
+(test pod-level-security-values-count-even-when-containers-override-them
+  ;; Upstream checks Pod-level settings on their own, so a container's override doesn't hide them.
+  (flet ((with-pod-security (pod &rest fields)
+           (setf (gethash "securityContext" (gethash "spec" pod)) (apply #'gr8s.resources::core-object fields))
+           pod)
+         (violates-p (text level pod)
+           (find text (gr8s.apiserver::pod-security-violations level "latest" pod) :test #'search))
+         (restricted-container ()
+           (psa-pod "allowPrivilegeEscalation" nil "runAsNonRoot" t "runAsUser" 1000
+                    "capabilities" (gr8s.resources::core-object "drop" #("ALL"))
+                    "seccompProfile" (gr8s.resources::core-object "type" "RuntimeDefault"))))
+    (is (null (gr8s.apiserver::pod-security-violations "restricted" "latest" (restricted-container))))
+    (is (violates-p "seccompProfile type Unconfined" "baseline"
+                    (with-pod-security (restricted-container)
+                      "seccompProfile" (gr8s.resources::core-object "type" "Unconfined"))))
+    (is (violates-p "runAsNonRoot" "restricted" (with-pod-security (restricted-container) "runAsNonRoot" nil)))
+    (is (violates-p "runAsUser" "restricted" (with-pod-security (restricted-container) "runAsUser" 0)))
+    (is (violates-p "HostProcess" "baseline"
+                    (with-pod-security (psa-pod) "windowsOptions" (gr8s.resources::core-object "hostProcess" t))))
+    (is (violates-p "AppArmor" "baseline"
+                    (with-pod-security (psa-pod) "appArmorProfile" (gr8s.resources::core-object "type" "Unconfined"))))
+    (let ((annotated (psa-pod)))
+      (setf (gethash "annotations" (gethash "metadata" annotated))
+            (gr8s.resources::core-object "container.apparmor.security.beta.kubernetes.io/c" "unconfined"))
+      (is (violates-p "AppArmor" "baseline" annotated))
+      (setf (gethash "container.apparmor.security.beta.kubernetes.io/c" (gethash "annotations" (gethash "metadata" annotated)))
+            "localhost/mine")
+      (is (null (gr8s.apiserver::pod-security-violations "baseline" "latest" annotated))))
+    ;; shareProcessNamespace shares only the Pod's own namespace, which baseline allows.
+    (let ((shared (psa-pod)))
+      (setf (gethash "shareProcessNamespace" (gethash "spec" shared)) t)
+      (is (null (gr8s.apiserver::pod-security-violations "baseline" "latest" shared))))))
+
 (test pod-security-namespace-labels-validate-create-and-update
   (let ((valid (gr8s.resources::core-object
                 "metadata" (gr8s.resources::core-object

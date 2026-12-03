@@ -158,6 +158,14 @@ meaning to.
 
 ### Fixed
 
+- Pod Security checks Pod-level settings on their own, as upstream does, so a
+  container's override no longer hides them: Pod-level seccomp `Unconfined`,
+  `windowsOptions.hostProcess` and AppArmor `Unconfined` violate baseline, and
+  `runAsNonRoot: false`, `runAsUser: 0` and a seccomp type other than
+  `RuntimeDefault` or `Localhost` violate restricted. The deprecated
+  `container.apparmor.security.beta.kubernetes.io/*` annotations must name
+  `runtime/default` or a `localhost/` profile. Baseline no longer refuses
+  `shareProcessNamespace`, which upstream allows (KEP-2579).
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the
