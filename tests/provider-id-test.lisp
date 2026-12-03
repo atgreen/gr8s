@@ -215,3 +215,40 @@
       (let ((node (check-core-status 200 "/api/v1/nodes/worker-a")))
         (is (equal "us-east-1a" (gethash "topology.kubernetes.io/zone" (gethash "labels" (gethash "metadata" node)))))
         (is (equal +test-provider-id+ (gethash "providerID" (gethash "spec" node))))))))
+
+(defun node-taint-keys (store name)
+  (map 'list (lambda (taint) (gethash "key" taint))
+       (or (gr8s.model::node-record-taints (gr8s.controllers::get-node store name)) #())))
+
+(test an-external-cloud-provider-node-is-tainted-uninitialized-once
+  (with-temporary-store (store path)
+    (gr8s.controllers::register-node
+     store (gr8s.model::make-node-record :id "w" :name "worker-a" :pod-cidr "10.88.0.0/24"))
+    (is (null (gr8s.controllers::record-node-cloud-provider store "worker-a" "")))
+    (is (null (node-taint-keys store "worker-a")) "no taint without --cloud-provider external")
+    (is-true (gr8s.controllers::record-node-cloud-provider store "worker-a" "external"))
+    (let ((taint (aref (gr8s.model::node-record-taints (gr8s.controllers::get-node store "worker-a")) 0)))
+      (is (equal "node.cloudprovider.kubernetes.io/uninitialized" (gethash "key" taint)))
+      (is (equal "true" (gethash "value" taint)))
+      (is (equal "NoSchedule" (gethash "effect" taint))))
+    ;; The cloud controller manager initializes the Node and removes the taint.
+    (let ((node (gr8s.controllers::get-node store "worker-a")))
+      (gr8s.store::with-store-lock (store)
+        (setf (gr8s.model::node-record-taints node) #())
+        (gr8s.store::persist-node store node)))
+    (is (null (gr8s.controllers::record-node-cloud-provider store "worker-a" "external"))
+        "the agent reconnecting doesn't taint it again")
+    (is (null (node-taint-keys store "worker-a")))
+    (is (equal "external" (gr8s.model::node-record-cloud-provider
+                           (gr8s.controllers::get-node (open-store path) "worker-a"))))))
+
+(test cloud-provider-option-and-hello-field
+  (is (equal "external" (getf (parse-cli-options (list "serve" "--cloud-provider" "external"))
+                              :cloud-provider)))
+  (is (null (gr8s.server::parse-cloud-provider "")))
+  (dolist (bad '("aws" "External" "gce"))
+    (signals error (gr8s.server::parse-cloud-provider bad)))
+  (let* ((hello (make-instance 'gr8s.node.v1::node-hello :node-name "w" :cloud-provider "external"))
+         (parsed (ag-proto:deserialize-from-bytes 'gr8s.node.v1::node-hello
+                                                  (ag-proto:serialize-to-bytes hello))))
+    (is (equal "external" (slot-value parsed 'gr8s.node.v1::cloud-provider)))))

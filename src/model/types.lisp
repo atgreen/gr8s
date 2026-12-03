@@ -114,6 +114,9 @@
   ;; The cloud provider's ID for the machine (spec.providerID), or NIL. Set once,
   ;; by the node's agent or an API write, and never changed afterwards.
   provider-id
+  ;; "external" once the Node was registered for an external cloud provider and
+  ;; given the uninitialized taint, which is never given again; NIL otherwise.
+  cloud-provider
   ;; status.addresses written through nodes/status (a cloud controller manager's),
   ;; as a vector of {type, address} objects, or NIL to derive them from the
   ;; underlay address.

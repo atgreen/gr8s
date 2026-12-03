@@ -396,6 +396,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                             (canonical-node-underlay-address value)))
                      ((string= option "--provider-id")
                       (setf (getf options :provider-id) (parse-provider-id value)))
+                     ((string= option "--cloud-provider")
+                      (setf (getf options :cloud-provider) (parse-cloud-provider value)))
                      ((string= option "--wireguard-endpoint")
                       (setf (getf options :wireguard-endpoints)
                             (add-wireguard-endpoint
@@ -605,6 +607,13 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
         (error "WireGuard relay UDP port range exceeds 65535")))
     (validate-node-resource-options (validate-cni-options options))))
 
+(defun parse-cloud-provider (value)
+  "The --cloud-provider VALUE: \"external\", as upstream's kubelet takes now that
+   in-tree providers are gone, or \"\" for none (NIL)."
+  (cond ((equal value "") nil)
+        ((equal value "external") value)
+        (t (error "--cloud-provider must be external (or empty for none)"))))
+
 (defun parse-provider-id (value)
   "The --provider-id VALUE, the cloud provider's ID for this machine, which the
    Node carries as spec.providerID (aws:///us-east-1a/i-0123..., gce://project/zone/name),
@@ -656,6 +665,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (setf (getf options :node-address) (canonical-node-underlay-address value)))
                ((string= option "--provider-id")
                 (setf (getf options :provider-id) (parse-provider-id value)))
+               ((string= option "--cloud-provider")
+                (setf (getf options :cloud-provider) (parse-cloud-provider value)))
                ((string= option "--wireguard-endpoint")
                 (setf (getf options :wireguard-endpoints)
                       (add-wireguard-endpoint
@@ -2812,6 +2823,9 @@ agent masquerades Pod->apiserver traffic toward.")
           (image-distribution nil)
           ;; serve's own agent on a single-machine server keeps these on loopback (podster-o7bo).
           (listener-address (getf options :listener-address "0.0.0.0")))
+      (if (getf options :cloud-provider)
+          (setf (gethash node-name gr8s.agent::*agent-cloud-providers*) (getf options :cloud-provider))
+          (remhash node-name gr8s.agent::*agent-cloud-providers*))
       ;; The hello reports it; the control plane records it once (spec.providerID).
       (let ((provider-id (getf options :provider-id)))
         (when (equal provider-id "auto")
@@ -4829,6 +4843,7 @@ No HA API may start from member-local certificate state before this converges."
                         ("--token-file FILE" "Read the join token from FILE, kept out of the process list (or set GR8S_JOIN_TOKEN)")
                         ("--node-name NAME" "Node name") ("--state-directory DIR" "Folder holding node state")
                         ("--node-address IPV4" "Node address to advertise")
+                        ("--cloud-provider external" "Register for an external cloud controller manager: the Node is tainted node.cloudprovider.kubernetes.io/uninitialized until it initializes it")
                         ("--provider-id ID" "The cloud provider's ID for this machine, set once as the Node's spec.providerID; auto reads it from AWS, Azure or GCE instance metadata")
                         ("--node-gateway IPV4" "Link-local node gateway, as the server's (default 169.254.1.1, or 169.254.2.1 inside a gr8s Pod or VM)")
                         ("--kubelet-port PORT" "Port of the kubelet's endpoints (default 10250; 0 turns them off)")

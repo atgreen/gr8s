@@ -1185,6 +1185,37 @@ connecting, which its Node advertises. An agent too old to report them sends the
                   (node-record-agent-architecture node) architecture)
             (publish-node-change-unlocked store old node)))))))
 
+(defparameter +uninitialized-cloud-taint-key+ "node.cloudprovider.kubernetes.io/uninitialized"
+  "The taint a Node registered for an external cloud provider carries until a cloud
+   controller manager has initialized it (k8s.io/cloud-provider TaintExternalCloudProvider).")
+
+(defun record-node-cloud-provider (store node-name cloud-provider)
+  "When NODE-NAME's agent says CLOUD-PROVIDER \"external\" and the Node never
+   registered so before, give it the uninitialized NoSchedule taint, as upstream's
+   kubelet does only when it first creates its Node. Never again: once a cloud
+   controller manager removes the taint, a reconnect doesn't bring it back. Returns
+   T when the taint was added."
+  (when (equal cloud-provider "external")
+    (with-store-lock (store)
+      (let ((node (get-node-unlocked store node-name)))
+        (when (and node (null (node-record-cloud-provider node)))
+          (let ((updated (copy-node-record node))
+                (old (node-api-object node))
+                (taints (or (gr8s.model::node-record-taints node) #())))
+            (setf (node-record-cloud-provider updated) "external"
+                  (gr8s.model::node-record-taints updated)
+                  (if (find +uninitialized-cloud-taint-key+ taints
+                            :key (lambda (taint) (gethash "key" taint)) :test #'equal)
+                      taints
+                      (concatenate 'vector taints
+                                   (vector (core-object "key" +uninitialized-cloud-taint-key+
+                                                        "value" "true" "effect" "NoSchedule")))))
+            (persist-node store updated)
+            (setf (node-record-cloud-provider node) (node-record-cloud-provider updated)
+                  (gr8s.model::node-record-taints node) (gr8s.model::node-record-taints updated))
+            (publish-node-change-unlocked store old node)
+            t))))))
+
 (defun record-node-provider-id (store node-name provider-id)
   "Persist the PROVIDER-ID NODE-NAME's agent reported, if the Node has none yet. A
    Node's providerID is set once: a different one reported later is ignored, as
