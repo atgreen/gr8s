@@ -403,6 +403,24 @@
       (is (null (gr8s.controllers::schedule-pod store (policy-test-priority-pod store "latecomer" "p1" 100))))
       (is-true (gr8s.controllers::schedule-pod store preemptor)))))
 
+(test scheduler-tries-the-nominated-node-first
+  (with-temporary-store (store path)
+    (values path)
+    (dolist (name '("alpha" "beta"))
+      (policy-test-node store name :extended (gr8s.resources::core-object "example.com/dongle" "1000")))
+    (policy-test-class store "p1" 1)
+    ;; A probe shows which node scoring alone would choose; the nominated Pod goes to the other.
+    (let* ((probe (gr8s.model::node-record-name
+                   (gr8s.controllers::schedule-pod store (policy-test-priority-pod store "probe" "p1" 100))))
+           (other (if (equal probe "alpha") "beta" "alpha")))
+      (gr8s.store::remove-pod store "team" "probe")
+      (is (equal probe (gr8s.model::node-record-name
+                        (gr8s.controllers::schedule-pod store (policy-test-priority-pod store "again" "p1" 100)))))
+      (gr8s.store::remove-pod store "team" "again")
+      (let ((pod (policy-test-priority-pod store "nominee" "p1" 100)))
+        (setf (gethash (gr8s.model::pod-uid pod) (gr8s.store::pod-store-nominated-nodes store)) other)
+        (is (equal other (gr8s.model::node-record-name (gr8s.controllers::schedule-pod store pod))))))))
+
 (test preemption-respects-policy-and-equal-priority
   (with-temporary-store (store path)
     (values path)

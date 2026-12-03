@@ -181,6 +181,10 @@ meaning to.
   garbage collection marks them Failed (KEP-3329). Only the eviction API and preemption
   set it, so a Job's `podFailurePolicy` rule ignoring disruptions didn't match those
   Pods, and they counted against `backoffLimit`.
+- The scheduler places a Pod on the node it was nominated for by preemption whenever
+  that node still fits, before ranking the others, as upstream does (KEP-1923). It
+  ranked every node afresh, so a preemptor could land elsewhere and its victims were
+  evicted for nothing.
 - The static CPU manager takes exclusive CPUs a whole physical core at a time, as
   upstream's does, and takes `--cpu-manager-policy-options full-pcpus-only`, which
   refuses a request that would split a core (`SMTAlignmentError`) (KEP-2625). It
