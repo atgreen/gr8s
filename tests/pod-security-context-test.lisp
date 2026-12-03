@@ -37,10 +37,30 @@
     (signals kubernetes-error (parse-pod (security-context-test-object :pod pod))))
   ;; Unmasked /proc needs a user namespace, which hostUsers=true Pods do not have.
   (signals kubernetes-error (parse-pod (security-context-test-object :container "{\"procMount\":\"Unmasked\"}")))
+  (let ((own (security-context-test-object :container "{\"procMount\":\"Unmasked\"}")))
+    (setf (gethash "hostUsers" (gethash "spec" own)) nil)
+    (finishes (parse-pod own)))
   (signals kubernetes-error (parse-pod (security-context-test-object :container "{\"procMount\":\"Other\"}")))
   (let ((linux (security-context-test-object :pod "{\"windowsOptions\":{\"runAsUserName\":\"ContainerUser\"}}")))
     (setf (gethash "os" (gethash "spec" linux)) (gr8s.resources::core-object "name" "linux"))
     (signals kubernetes-error (parse-pod linux))))
+
+(test the-runtime-masks-proc-unless-the-container-asks-for-unmasked
+  ;; containerd's CRI plugin clears its own defaults, so the kubelet must send upstream's paths.
+  (flet ((paths (container &rest spec)
+           (let ((object (security-context-test-object :container container)))
+             (loop for (key value) on spec by #'cddr do (setf (gethash key (gethash "spec" object)) value))
+             (let* ((pod (parse-pod object))
+                    (context (gr8s.kubelet::containerd-pod-security-context pod (aref (pod-containers pod) 0))))
+               (values (gr8s.cri.v1::masked-paths context) (gr8s.cri.v1::readonly-paths context))))))
+    (dolist (container '("{}" "{\"procMount\":\"Default\"}"))
+      (multiple-value-bind (masked readonly) (paths container)
+        (is-true (member "/proc/kcore" masked :test #'equal))
+        (is-true (member "/sys/firmware" masked :test #'equal))
+        (is (equal '("/proc/bus" "/proc/fs" "/proc/irq" "/proc/sys" "/proc/sysrq-trigger") readonly))))
+    (multiple-value-bind (masked readonly) (paths "{\"procMount\":\"Unmasked\"}" "hostUsers" nil)
+      (is (null masked))
+      (is (null readonly)))))
 
 (test a-node-without-apparmor-refuses-pods-that-require-it
   (let ((gr8s.kubelet::*apparmor-enabled-path* #P"/nonexistent/apparmor/enabled"))

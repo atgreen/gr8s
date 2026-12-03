@@ -158,6 +158,15 @@ meaning to.
 
 ### Fixed
 
+- Containers get upstream's masked and read-only `/proc` and `/sys` paths
+  (`/proc/kcore`, `/proc/keys`, `/sys/firmware` and others masked; `/proc/sys`,
+  `/proc/sysrq-trigger`, `/proc/bus`, `/proc/fs` and `/proc/irq` read-only). The
+  kubelet never sent them, and containerd's CRI plugin clears its own defaults and
+  applies only what the kubelet sends, so every unprivileged container had all of
+  `/proc` exposed and `/proc/sys` writable. Root in a container without its own user
+  namespace could change host kernel settings through `/proc/sys`.
+- `procMount: Unmasked` is allowed in a Pod with `hostUsers: false`, as upstream allows
+  (KEP-4265); it was always refused.
 - Up to 256 Pods can share one ResourceClaim, as upstream allows (KEP-4381): the
   scheduler adds each to `reservedFor` and places it where the claim is allocated.
   It refused any Pod once a claim was reserved. A status write with more than 256
