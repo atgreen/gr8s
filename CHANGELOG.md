@@ -191,6 +191,11 @@ meaning to.
   were looked up before, so such a binding denied every request, or, under
   `parameterNotFoundAction: Allow` or `failurePolicy: Ignore`, silently enforced
   nothing.
+- Nodes take `--pod-pids-limit N`, upstream's `podPidsLimit`, which caps the
+  processes a container may run (cgroup `pids.max`, set through CRI). Nothing could
+  limit them before, so one workload could exhaust a node's process IDs (KEP-757).
+  It is off by default, as upstream's is; gr8s applies it to each container rather
+  than each Pod, as it leaves the cgroup layout to the runtime.
 - A control plane growing from two voters to three no longer stalls if its leader
   stops just after promoting the third (cl-raft 20261202-3c7631d, atgreen/cl-raft#6).
   A member adopted a membership change only when it applied it, and learned the
