@@ -180,6 +180,30 @@
         (lambda (object) (setf (gethash "path" (gethash "hostPath" (gethash "spec" object))) "/another-path") object)))))
 
 
+;; KEP-3762: lastPhaseTransitionTime is stamped at creation and when a status write changes the phase.
+(test persistent-volume-phase-transitions-are-timestamped
+  (with-temporary-store (store path)
+    (flet ((status () (gethash "status" (gr8s.resources::get-core-resource store "persistentvolumes" nil "provided")))
+           (write-status (phase &optional time)
+             (let ((gr8s.resources::*storage-status-write* t))
+               (gr8s.resources::update-core-resource store "persistentvolumes" nil "provided"
+                 (lambda (object)
+                   (setf (gethash "phase" (gethash "status" object)) phase)
+                   (when time (setf (gethash "lastPhaseTransitionTime" (gethash "status" object)) time))
+                   object)))))
+      (gr8s.resources::create-core-resource store "persistentvolumes" (storage-test-volume "provided" (merge-pathnames "provided/" path)) nil)
+      (let ((created (gethash "lastPhaseTransitionTime" (status))))
+        (is (stringp created))
+        ;; A write that keeps the phase keeps the time.
+        (write-status "Pending" "2000-01-01T00:00:00Z")
+        (write-status "Pending")
+        (is (equal "2000-01-01T00:00:00Z" (gethash "lastPhaseTransitionTime" (status)))))
+      ;; Changing the phase stamps a new time, unless the client gives one.
+      (write-status "Available")
+      (is (not (equal "2000-01-01T00:00:00Z" (gethash "lastPhaseTransitionTime" (status)))))
+      (write-status "Released" "2001-02-03T04:05:06Z")
+      (is (equal "2001-02-03T04:05:06Z" (gethash "lastPhaseTransitionTime" (status)))))))
+
 (test assigned-pvc-mounts-use-real-retained-data-and-verified-uid-reservations
   (with-temporary-store (store path)
     (let* ((backing (merge-pathnames "backing/" path))

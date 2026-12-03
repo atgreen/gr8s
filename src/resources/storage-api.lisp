@@ -269,8 +269,25 @@
                    (when class (setf (gethash "storageClassName" spec) (gethash "name" (gethash "metadata" class))))))
                (storage-ensure-protection-finalizer metadata "kubernetes.io/pvc-protection")))
          (unless *storage-status-write*
-           (setf (gethash "status" object) (if existing (copy-core-object (gethash "status" existing)) (core-object "phase" "Pending")))))))
+           (setf (gethash "status" object) (if existing (copy-core-object (gethash "status" existing)) (core-object "phase" "Pending"))))
+         (when (equal resource "persistentvolumes")
+           (stamp-persistent-volume-phase-transition object existing)))))
     object))
+
+(defun stamp-persistent-volume-phase-transition (object existing)
+  "Stamp OBJECT's lastPhaseTransitionTime as upstream's PV strategies do (KEP-3762): at creation,
+and on a write that changes the phase unless the client gave a new time with it."
+  (let* ((status (gethash "status" object))
+         (old (and existing (gethash "status" existing))))
+    (when (hash-table-p status)
+      (let ((given (gethash "lastPhaseTransitionTime" status))
+            (previous (and (hash-table-p old) (gethash "lastPhaseTransitionTime" old))))
+        (cond ((null existing)
+               (setf (gethash "lastPhaseTransitionTime" status) (current-timestamp)))
+              ((and (hash-table-p old)
+                    (not (equal (gethash "phase" status) (gethash "phase" old)))
+                    (or (member given '(nil null)) (equal given previous)))
+               (setf (gethash "lastPhaseTransitionTime" status) (current-timestamp))))))))
 
 (defun storage-claim-expandable-p (store claim)
   "Return whether CLAIM's StorageClass allows it to grow."

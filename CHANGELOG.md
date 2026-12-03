@@ -160,6 +160,9 @@ meaning to.
 
 - A Pod that has Succeeded or Failed reports `PodReadyToStartContainers` False, as
   upstream does once its kubelet stops the sandbox (KEP-3085). It kept True.
+- A PersistentVolume's `lastPhaseTransitionTime` is set when it is created and when a
+  `/status` write changes its phase without giving a new time, as upstream does
+  (KEP-3762). Only the binder's own phase changes set it.
 - With `--topology-manager-policy single-numa-node`, only Guaranteed Pods are pinned to
   a NUMA node, as upstream's CPU and memory managers pin only those (KEP-1769). Other
   Pods reserve no NUMA memory and get no `cpuset_mems`; a NUMA node is chosen for them
