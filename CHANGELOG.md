@@ -165,6 +165,10 @@ meaning to.
 - The static CPU manager takes `--cpu-manager-policy-options strict-cpu-reservation`,
   as upstream's (KEP-4540): the reserved CPUs leave the shared pool too, so Burstable
   and BestEffort containers don't run on them. Only `full-pcpus-only` was accepted.
+- Node lists honour `limit` and `continue`, as other lists do (KEP-365): a page holds
+  at most `limit` Nodes and a continue token resumes after the last one, or answers
+  410 Expired with a fresh token once its revision is gone. The Node list also honours
+  `resourceVersion` and `resourceVersionMatch`. It returned every Node regardless.
 - The scheduler checks CSI storage capacity, as upstream's VolumeBinding plugin does
   (KEP-1472): when a late-bound claim's provisioner is a CSIDriver with
   `storageCapacity: true`, a node needs a CSIStorageCapacity of the claim's class that

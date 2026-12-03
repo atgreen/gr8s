@@ -278,6 +278,31 @@ through the served API, and clears when the next heartbeat reports none."
       (is (equal '(("ADDED" "api-a")) (node-watch-names (gr8s.apiserver::node-watch-events store "set=two" "" revision))))
       (is (equal '(("MODIFIED" "api-a")) (node-watch-names (gr8s.apiserver::node-watch-events store "" "metadata.name=api-a" revision)))))))
 
+;; KEP-365: Node lists page with limit and continue, as other lists do.
+(test node-lists-page-with-limit-and-continue
+  (with-core-api (store directory)
+    (values directory)
+    ;; Continue tokens are signed with the key the first core write chooses.
+    (gr8s.resources::create-core-resource store "namespaces"
+                                          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "paging"))
+                                          nil)
+    (loop for name in '("worker-c" "worker-a" "worker-b")
+          for i from 0
+          do (gr8s.controllers::register-node store (gr8s.model::make-node-record :id name :name name
+                                                                                  :pod-cidr (format nil "10.88.~D.0/24" i))))
+    (flet ((names (list) (map 'list (lambda (node) (gethash "name" (gethash "metadata" node))) (gethash "items" list))))
+      (let* ((first (check-core-status 200 "/api/v1/nodes" :parameters '(("limit" . "2"))))
+             (token (gethash "continue" (gethash "metadata" first))))
+        (is (equal '("worker-a" "worker-b") (names first)))
+        (is (stringp token))
+        (let ((second (check-core-status 200 "/api/v1/nodes" :parameters `(("limit" . "2") ("continue" . ,token)))))
+          (is (equal '("worker-c") (names second)))
+          (is (null (gethash "continue" (gethash "metadata" second))))
+          (is (equal (gethash "resourceVersion" (gethash "metadata" first))
+                     (gethash "resourceVersion" (gethash "metadata" second))))))
+      (is (= 3 (length (gethash "items" (check-core-status 200 "/api/v1/nodes")))))
+      (check-core-status 400 "/api/v1/nodes" :parameters '(("limit" . "-1"))))))
+
 (test node-list-and-watch-share-a-revision-over-http
   (with-core-api (store directory)
     (values directory)

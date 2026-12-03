@@ -90,23 +90,48 @@ client can see, so they cost neither a revision nor an event."
     (lambda (object)
       (and (hash-table-p object) (funcall label-test object) (funcall field-test object)))))
 
-(defun node-list-page (store labels fields &optional resource-version match)
-  "Return the revision and current API views of the Nodes selected, read as one view."
+(defun node-list-page (store labels fields &optional resource-version match &key limit continuation)
+  "Return the revision and current API views of the Nodes selected, read as one view. With LIMIT,
+return at most that many, with a continue token resuming after the last one, as Pod lists page
+(KEP-365): Nodes are kept only as they are now, so a later page shows them as they are then. A
+CONTINUATION whose revision the Node journal no longer reaches gets 410 Expired with a fresh token."
   (let ((matches (node-selection-predicate labels fields))
         (requested (unless (member resource-version '(nil "" "0") :test #'equal)
-                     (parse-integer resource-version))))
+                     (parse-integer resource-version)))
+        (token (and (plusp (length (or continuation "")))
+                    (gr8s.resources::decode-template-token store continuation nil (or labels "") (or fields "") "nodes"))))
+    (when (and token requested)
+      (core-resource-error 400 "BadRequest" "specifying resource version is not allowed when using continue"))
     (with-store-lock (store)
       (when requested (check-node-watch-revision-unlocked store requested))
-      (core-object
-       "apiVersion" "v1" "kind" "NodeList"
-       "metadata" (core-object "resourceVersion"
-                               (write-to-string (if (and requested (not (equal match "NotOlderThan")))
-                                                    requested (pod-store-pod-revision store))))
-       "items" (coerce (loop for node in (sort (loop for node being the hash-values of (pod-store-nodes store) collect node)
-                                               #'string< :key #'node-record-name)
-                             for view = (node-api-object node)
-                             when (funcall matches view) collect view)
-                       'vector)))))
+      (let* ((current (pod-store-pod-revision store))
+             (last-key (and token (gethash "lastKey" token)))
+             (revision (cond (token (gethash "revision" token))
+                             ((and requested (not (equal match "NotOlderThan"))) requested)
+                             (t current))))
+        (when (and token (or (> revision current) (< revision (pod-store-node-watch-floor store))
+                             (> (- (funcall gr8s.resources::*podtemplate-clock*) (gethash "issuedAt" token))
+                                gr8s.resources::*podtemplate-history-seconds*)))
+          (core-resource-error 410 "Expired"
+                               "The provided continue parameter is too old; continue from this token: ~A"
+                               (gr8s.resources::encode-template-token store nil (or labels "") (or fields "")
+                                                                      current last-key "nodes")))
+        (let* ((wanted (and limit (plusp limit) (gr8s.store:pod-store-template-token-key store) limit))
+               (views (loop for node in (sort (loop for node being the hash-values of (pod-store-nodes store)
+                                                    unless (and last-key (string<= (node-record-name node) last-key))
+                                                      collect node)
+                                              #'string< :key #'node-record-name)
+                            for view = (node-api-object node)
+                            when (funcall matches view) collect view))
+               (page (if (and wanted (> (length views) wanted)) (subseq views 0 wanted) views))
+               (metadata (core-object "resourceVersion" (write-to-string revision))))
+          (when (< (length page) (length views))
+            (setf (gethash "continue" metadata)
+                  (gr8s.resources::encode-template-token store nil (or labels "") (or fields "") revision
+                                                         (gethash "name" (gethash "metadata" (car (last page))))
+                                                         "nodes")))
+          (core-object "apiVersion" "v1" "kind" "NodeList" "metadata" metadata
+                       "items" (coerce page 'vector)))))))
 
 (defun node-watch-events (store labels fields revision)
   "Read matching events after REVISION, oldest first, with the current watermark."
