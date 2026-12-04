@@ -406,7 +406,10 @@ enrollments receive distinct PodCIDRs without replacing the complete node index.
                 :pod-cidr (aref pod-cidrs 0) :pod-cidrs pod-cidrs
                 :creation-timestamp creation-timestamp)))
         (setf (gethash node-name (pod-store-nodes store)) node)
-        (let ((*core-write-active* nil)) (publish-node-change-unlocked store nil node))
+        ;; A replicated command applies outside any write transaction of the thread that
+        ;; applies it, as the store's own replicated installs do (W96: this bound a
+        ;; different symbol, gr8s.controllers::*core-write-active*, and so did nothing).
+        (let ((gr8s.store:*core-write-active* nil)) (publish-node-change-unlocked store nil node))
         (gr8s.store::save-consensus-pod-revision-unlocked store)
         node))))
 
