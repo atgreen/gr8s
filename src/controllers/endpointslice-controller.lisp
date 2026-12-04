@@ -69,6 +69,73 @@
       (when (and hostname (plusp (length hostname)) (equal name subdomain)) (setf (gethash "hostname" endpoint) hostname)))
     endpoint))
 
+(defparameter +topology-overload-threshold+ 1/5
+  "How far a zone's share of endpoints may stray from its share of CPU, as upstream's topology cache allows.")
+
+(defun service-topology-mode-auto-p (service)
+  "Whether SERVICE asks for topology-aware hints: service.kubernetes.io/topology-mode Auto, or the
+deprecated topology-aware-hints annotation."
+  (let ((annotations (gethash "annotations" (gethash "metadata" service) (core-object))))
+    (or (member (gethash "service.kubernetes.io/topology-mode" annotations) '("Auto" "auto") :test #'equal)
+        (member (gethash "service.kubernetes.io/topology-aware-hints" annotations) '("Auto" "auto") :test #'equal))))
+
+(defun topology-zone-cpu-ratios (store)
+  "Return each zone's share of the ready nodes' allocatable CPU as an alist, or NIL when a ready node
+has no zone or no CPU is known, as upstream's topology cache refuses insufficient node information.
+Caller holds the store lock."
+  (let ((cpu (make-hash-table :test #'equal)) (total 0))
+    (loop for node being the hash-values of (pod-store-nodes store)
+          when (node-record-ready-p node)
+            do (let ((zone (gethash "topology.kubernetes.io/zone" (node-labels node)))
+                     (cores (gethash "cpu" (gr8s.resources::node-allocatable-table node))))
+                 (unless (and (stringp zone) (plusp (length zone)) (realp cores) (plusp cores))
+                   (return-from topology-zone-cpu-ratios nil))
+                 (incf (gethash zone cpu 0) cores)
+                 (incf total cores)))
+    (when (plusp total)
+      (loop for zone being the hash-keys of cpu using (hash-value cores) collect (cons zone (/ cores total))))))
+
+(defun allocate-topology-hints (store endpoints)
+  "Set forZones hints on the ready ENDPOINTS as upstream's topology cache allocates them: each zone's
+share of endpoints follows its share of CPU, at least ceil(desired/1.2) and at most floor(desired*1.2),
+endpoints moving from zones with surplus to zones short of their minimum. Hints are left off every
+endpoint when the safeguards fail: too little node information, an endpoint without a known zone,
+fewer endpoints than zones, or a zone that would still be overloaded. Caller holds the store lock."
+  (dolist (endpoint endpoints) (remhash "hints" endpoint))
+  (let* ((ratios (topology-zone-cpu-ratios store))
+         (ready (remove-if-not (lambda (endpoint) (eq t (gethash "ready" (gethash "conditions" endpoint)))) endpoints))
+         (total (length ready)))
+    (when (or (null ratios) (< total (length ratios))
+              (notevery (lambda (endpoint) (assoc (gethash "zone" endpoint) ratios :test #'equal)) ready))
+      (return-from allocate-topology-hints nil))
+    (let ((minimum (make-hash-table :test #'equal)) (maximum (make-hash-table :test #'equal))
+          (assigned (make-hash-table :test #'equal)))
+      (loop for (zone . ratio) in ratios
+            for desired = (* ratio total)
+            do (setf (gethash zone minimum) (ceiling desired (+ 1 +topology-overload-threshold+))
+                     (gethash zone maximum) (floor (* desired (+ 1 +topology-overload-threshold+)))))
+      ;; Each endpoint serves its own zone first.
+      (dolist (endpoint ready) (push endpoint (gethash (gethash "zone" endpoint) assigned)))
+      ;; Zones short of their minimum take endpoints from the zone with the most to spare.
+      (loop for (zone) in ratios
+            do (loop while (< (length (gethash zone assigned)) (gethash zone minimum))
+                     do (let ((donor (let ((best nil) (spare 0))
+                                       (loop for (other) in ratios
+                                             for extra = (- (length (gethash other assigned)) (gethash other minimum))
+                                             when (and (not (equal other zone)) (> extra spare))
+                                               do (setf best other spare extra))
+                                       best)))
+                          (unless donor (return-from allocate-topology-hints nil))
+                          (push (pop (gethash donor assigned)) (gethash zone assigned)))))
+      ;; A zone still over its maximum would be overloaded: no hints, as upstream.
+      (when (loop for (zone) in ratios thereis (> (length (gethash zone assigned)) (gethash zone maximum)))
+        (return-from allocate-topology-hints nil))
+      (loop for (zone) in ratios
+            do (dolist (endpoint (gethash zone assigned))
+                 (setf (gethash "hints" endpoint)
+                       (core-object "forZones" (vector (core-object "name" zone))))))
+      t)))
+
 (defun endpointslice-service-groups (store service)
   "Group observed, nonterminal selector matches by address family and resolved ports. Caller holds the store lock."
   (let* ((spec (gethash "spec" service)) (selector (gethash "selector" spec))
@@ -93,6 +160,13 @@
                         do (let* ((key (list family (endpointslice-canonical-json ports)))
                                   (group (or (gethash key groups) (setf (gethash key groups) (list ports nil)))))
                              (push (endpointslice-pod-endpoint store pod status service address) (second group)))))))))
+      ;; topology-mode Auto: zone hints by CPU, across every endpoint of an address family (KEP-2433).
+      (when (service-topology-mode-auto-p service)
+        (let ((by-family (make-hash-table :test #'equal)))
+          (maphash (lambda (key group) (setf (gethash (first key) by-family) (append (second group) (gethash (first key) by-family))))
+                   groups)
+          (maphash (lambda (family endpoints) (declare (ignore family)) (allocate-topology-hints store endpoints))
+                   by-family)))
       ;; Kubernetes keeps an empty slice so selector Services remain discoverable before Pods receive addresses.
       (when (zerop (hash-table-count groups))
         (loop for family across families do (setf (gethash (list family "[]") groups) (list #() nil)))))

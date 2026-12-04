@@ -18,7 +18,7 @@
                     "ports" (vector (gr8s.resources::core-object "port" target))))
 
 (defun create-endpointslice-test-pod (store name namespace address
-                                      &key (addresses (list address)) (target 7777) (ready t) (label "web"))
+                                      &key (addresses (list address)) (target 7777) (ready t) (label "web") (node "worker-a"))
   "Persist an actual assigned Pod and a real-shaped agent observation for controller tests."
   (let* ((object (com.inuoe.jzon:parse *valid-pod-json*))
          (metadata (gethash "metadata" object))
@@ -27,7 +27,7 @@
           (gethash "labels" metadata) (gr8s.resources::core-object "app" label)
           (gethash "ports" container) (vector (gr8s.resources::core-object "name" "http" "containerPort" target)))
     (let ((pod (create-pod store (parse-pod object))))
-      (gr8s.controllers::persist-pod-assignment store pod "worker-a")
+      (gr8s.controllers::persist-pod-assignment store pod node)
       (gr8s.controllers::update-pod-observed-status store pod
         (gr8s.resources::core-object "phase" "Running" "podIP" address
                           "podIPs" (map 'vector (lambda (ip) (gr8s.resources::core-object "ip" ip)) addresses)
@@ -315,3 +315,35 @@
     (is (string= "{\"a\":[],\"b\":{}}"
                  (gr8s.controllers::endpointslice-canonical-json
                   (com.inuoe.jzon:parse "{\"b\":{},\"a\":[]}"))))))
+
+
+;; KEP-2433: topology-mode Auto allocates zone hints by each zone's share of CPU.
+(test topology-mode-auto-allocates-zone-hints-by-cpu
+  (with-temporary-store (store directory)
+    (values directory)
+    (loop for (name zone cidr) in '(("worker-a" "zone-a" "10.88.0.0/24") ("worker-b" "zone-b" "10.88.1.0/24"))
+          do (let ((labels (make-hash-table :test #'equal)))
+               (setf (gethash "topology.kubernetes.io/zone" labels) zone)
+               (gr8s.controllers::register-node store (gr8s.model::make-node-record :id name :name name :pod-cidr cidr :labels labels))
+               (gr8s.controllers::mark-node-ready store name (get-universal-time))
+               (gr8s.controllers::update-node-capacity store name (gr8s.resources::core-object "cpu" "4"))))
+    (gr8s.resources::ensure-default-service-cidr store)
+    (let ((service (service-test-object "web" "http")))
+      (setf (gethash "annotations" (gethash "metadata" service))
+            (gr8s.resources::core-object "service.kubernetes.io/topology-mode" "Auto"))
+      (gr8s.resources::create-core-resource store "services" service "alpha"))
+    (flet ((hinted-zones ()
+             (gr8s.controllers::reconcile-endpointslices store)
+             (sort (loop for slice in (gr8s.resources::list-core-resources store "endpointslices" "alpha")
+                         append (loop for endpoint across (gethash "endpoints" slice)
+                                      for hints = (gethash "hints" endpoint)
+                                      when hints collect (gethash "name" (aref (gethash "forZones" hints) 0))))
+                   #'string<)))
+      ;; One endpoint for two zones is too few: no hints.
+      (create-endpointslice-test-pod store "a1" "alpha" "10.88.0.11")
+      (is (null (hinted-zones)))
+      ;; Three in zone-a and one in zone-b: one of zone-a's serves zone-b, two hints each.
+      (create-endpointslice-test-pod store "a2" "alpha" "10.88.0.12")
+      (create-endpointslice-test-pod store "a3" "alpha" "10.88.0.13")
+      (create-endpointslice-test-pod store "b1" "alpha" "10.88.1.11" :node "worker-b")
+      (is (equal '("zone-a" "zone-a" "zone-b" "zone-b") (hinted-zones))))))
