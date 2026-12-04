@@ -156,6 +156,13 @@ Images are pulled one at a time, as upstream's kubelet does by default
 `--max-parallel-image-pulls N`, the kubelet's `maxParallelImagePulls`, to cap
 how many run at once; a pull waiting for its turn shows as still pulling.
 
+`gr8s serve --tracing-config-file FILE` turns on API server tracing, as
+kube-apiserver's flag does. FILE is a `TracingConfiguration`
+(`apiserver.config.k8s.io/v1`) naming an OTLP/gRPC collector `endpoint` (default
+`localhost:4317`) and `samplingRatePerMillion` (default 0). Each request gets a
+`KubernetesAPI` span that joins the caller's `traceparent`, and requests that start a
+trace are sampled at that rate.
+
 The kubelet's `/logs/` (through `/api/v1/nodes/<node>/proxy/logs/`) serves the node's
 `/var/log`. `gr8s serve` and `gr8s agent` take `--enable-system-log-query true`, the
 kubelet's `enableSystemLogQuery` (off by default, as upstream), to answer node log

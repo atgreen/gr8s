@@ -1503,9 +1503,19 @@ Watches are long-running requests, which that filter leaves alone."
   "Answer the current API request, recording it for the API server's request metrics.
 PATH overrides the routed path, which lets the dashboard proxy re-dispatch a
 /dashboard/clusters/<name>/<api> request as <api> through this full pipeline."
-  (call-recording-apiserver-request
-   path (hunchentoot:request-method request)
-   (lambda () (answer-http-request store runtime reconciler request :path path))))
+  (let ((span (gr8s.otel:start-apiserver-span (hunchentoot:request-method request) path
+                                              :traceparent (hunchentoot:header-in :traceparent request)
+                                              :tracestate (hunchentoot:header-in :tracestate request)
+                                              :user-agent (hunchentoot:header-in :user-agent request))))
+    (flet ((answer ()
+             (call-recording-apiserver-request
+              path (hunchentoot:request-method request)
+              (lambda () (answer-http-request store runtime reconciler request :path path)))))
+      (if (null span)
+          (answer)
+          ;; KEP-647: one span per request, finished with the status it was answered with.
+          (unwind-protect (answer)
+            (gr8s.otel:end-apiserver-span span (ignore-errors (hunchentoot:return-code*))))))))
 
 (defun answer-http-request (store runtime reconciler request
                             &key (path (request-route-path (hunchentoot:script-name request))))

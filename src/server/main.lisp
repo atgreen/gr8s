@@ -551,6 +551,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                      ((string= option "--registry-ca")
                       (setf (getf options :registry-cas)
                             (add-registry-ca (getf options :registry-cas) value)))
+                     ((string= option "--tracing-config-file")
+                      (setf (getf options :tracing-config-file) value))
                      ((string= option "--image-credential-provider-config")
                       (setf (getf options :image-credential-provider-config) value))
                      ((string= option "--image-credential-provider-bin-dir")
@@ -632,6 +634,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
     (unless (eq (null (getf options :image-credential-provider-config))
                 (null (getf options :image-credential-provider-bin-dir)))
       (error "image credential provider config and bin directory must be specified together"))
+    ;; KEP-647: read and checked now, so a bad file stops the server from starting.
+    (when (getf options :tracing-config-file)
+      (setf (getf options :tracing-configuration)
+            (gr8s.otel:load-tracing-configuration-file (getf options :tracing-config-file))))
     (when (getf options :wireguard-relay-address)
       (unless (string= "wireguard" (getf options :overlay-backend))
         (error "WireGuard relay requires --overlay-backend wireguard"))
@@ -3668,6 +3674,8 @@ between later ones. An ordinary restart recovers within the first.")
    reconciliation worker. On *SHUTDOWN-REQUESTED* it tears every component down in
    reverse, withdrawing the firewalld port it opened."
   (require-serve-state-ownership options)
+  ;; KEP-647: the API server traces requests only with a --tracing-config-file.
+  (setf gr8s.otel::*apiserver-tracing* (getf options :tracing-configuration))
   (let* ((address (getf options :listen))
          (port (getf options :port))
          ;; The admin API (ADDRESS:PORT above, e.g. a loopback port reached over

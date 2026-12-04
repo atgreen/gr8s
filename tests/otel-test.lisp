@@ -318,3 +318,122 @@
     (setf (gr8s.otel::otel-logs-endpoint gr8s.otel::*otel-configuration*) nil)
     (gr8s.otel:emit-flow-log (com.inuoe.jzon:parse "{\"verdict\":\"FORWARDED\"}"))
     (is (zerop (gr8s.otel::otel-queue-count gr8s.otel::*log-queue*)))))
+
+;;; API server tracing (KEP-647)
+
+(test apiserver-tracing-configuration-is-read-and-checked-as-upstream
+  (flet ((parse (&rest pairs)
+           (gr8s.otel::parse-tracing-configuration
+            (apply #'gr8s.resources::core-object "apiVersion" "apiserver.config.k8s.io/v1" "kind" "TracingConfiguration" pairs))))
+    (let ((defaults (parse)))
+      (is (equal "localhost" (gr8s.otel::tracing-host defaults)))
+      (is (= 4317 (gr8s.otel::tracing-port defaults)))
+      (is (= 0 (gr8s.otel::tracing-sampling-rate-per-million defaults))))
+    (let ((set (parse "endpoint" "dns:///collector.example:4317" "samplingRatePerMillion" 1000000)))
+      (is (equal "collector.example" (gr8s.otel::tracing-host set)))
+      (is (= 1000000 (gr8s.otel::tracing-sampling-rate-per-million set))))
+    (signals error (parse "samplingRatePerMillion" -1))
+    (signals error (parse "samplingRatePerMillion" 1000001))
+    (signals error (parse "endpoint" "no-port"))
+    (signals error (gr8s.otel::parse-tracing-configuration
+                    (gr8s.resources::core-object "apiVersion" "v1" "kind" "TracingConfiguration"))))
+  ;; From a YAML file, as --tracing-config-file names it.
+  (let ((path (format nil "/tmp/gr8s-tracing-~D.yaml" (random 1000000000))))
+    (unwind-protect
+         (progn
+           (with-open-file (out path :direction :output :if-exists :supersede)
+             (format out "apiVersion: apiserver.config.k8s.io/v1~%kind: TracingConfiguration~%endpoint: 127.0.0.1:4318~%samplingRatePerMillion: 250~%"))
+           (let ((configuration (gr8s.otel:load-tracing-configuration-file path)))
+             (is (= 4318 (gr8s.otel::tracing-port configuration)))
+             (is (= 250 (gr8s.otel::tracing-sampling-rate-per-million configuration)))))
+      (ignore-errors (delete-file path)))))
+
+(test apiserver-spans-sample-by-parent-then-by-rate
+  (let ((gr8s.otel::*apiserver-tracing* nil))
+    (is (null (gr8s.otel:start-apiserver-span :get "/api"))))
+  (let ((sampled "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+        (unsampled "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"))
+    (let ((gr8s.otel::*apiserver-tracing* (gr8s.otel::make-tracing-configuration :sampling-rate-per-million 0)))
+      ;; A new trace at rate 0 isn't recorded, but a sampled caller's is.
+      (is-false (gr8s.otel::span-sampled-p (gr8s.otel:start-apiserver-span :get "/api")))
+      (let ((span (gr8s.otel:start-apiserver-span :get "/api/v1/pods" :traceparent sampled :user-agent "kubectl")))
+        (is-true (gr8s.otel::span-sampled-p span))
+        (is (equal "0af7651916cd43dd8448eb211c80319c" (gr8s.otel::span-trace-id span)))
+        (is (equal "b7ad6b7169203331" (gr8s.otel::span-parent-span-id span)))
+        (is (equal "KubernetesAPI" (gr8s.otel::span-name span)))
+        (is (equal "GET" (cdr (assoc "http.request.method" (gr8s.otel::span-attributes span) :test #'equal))))))
+    (let ((gr8s.otel::*apiserver-tracing* (gr8s.otel::make-tracing-configuration :sampling-rate-per-million 1000000)))
+      (is-true (gr8s.otel::span-sampled-p (gr8s.otel:start-apiserver-span :get "/api")))
+      (is-false (gr8s.otel::span-sampled-p (gr8s.otel:start-apiserver-span :get "/api" :traceparent unsampled)))))
+  ;; TraceIDRatioBased reads the trace ID's last eight bytes.
+  (is-true (gr8s.otel::tracing-ratio-sampled-p "ffffffffffffffff0000000000000001" 1))
+  (is-false (gr8s.otel::tracing-ratio-sampled-p "00000000000000008000000000000000" 500000)))
+
+(test apiserver-spans-reach-an-otlp-grpc-collector
+  (let* ((received '()) (lock (bt:make-lock))
+         (server (ag-grpc:make-grpc-server 0 :host "127.0.0.1")))
+    (gr8s.otlp.trace.v1::register-trace-service-service
+     server :export-handler (lambda (request context)
+                              (declare (ignore context))
+                              (bt:with-lock-held (lock) (push request received))
+                              (make-instance 'gr8s.otlp.trace.v1::export-trace-service-response)))
+    (let ((thread (bt:make-thread (lambda () (ag-grpc:server-start server)) :name "test otlp collector")))
+      (unwind-protect
+           (progn
+             (loop repeat 500 until (ag-grpc::server-socket server) do (sleep 0.01))
+             (let* ((port (usocket:get-local-port (ag-grpc::server-socket server)))
+                    (gr8s.otel::*apiserver-tracing*
+                      (gr8s.otel::make-tracing-configuration :host "127.0.0.1" :port port
+                                                             :sampling-rate-per-million 1000000))
+                    (span (gr8s.otel:start-apiserver-span
+                           :post "/api/v1/namespaces/default/pods"
+                           :traceparent "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")))
+               (gr8s.otel::span-set-attribute span "http.response.status_code" 503)
+               (setf (gr8s.otel::span-end-ns span) (gr8s.otel::otel-now-ns) (gr8s.otel::span-status-code span) 2)
+               (is-true (gr8s.otel::export-apiserver-spans (list span)))
+               (let* ((request (bt:with-lock-held (lock) (first received)))
+                      (resource-spans (first (gr8s.otlp.trace.v1::resource-spans request)))
+                      (sent (first (gr8s.otlp.trace.v1::spans (first (gr8s.otlp.trace.v1::scope-spans resource-spans)))))
+                      (attributes (gr8s.otlp.trace.v1::attributes (gr8s.otlp.trace.v1::resource resource-spans))))
+                 (is (equalp (ironclad:hex-string-to-byte-array "0af7651916cd43dd8448eb211c80319c")
+                             (gr8s.otlp.trace.v1::trace-id sent)))
+                 (is (equalp (ironclad:hex-string-to-byte-array "b7ad6b7169203331")
+                             (gr8s.otlp.trace.v1::parent-span-id sent)))
+                 (is (equal "KubernetesAPI" (gr8s.otlp.trace.v1::name sent)))
+                 (is (= 2 (gr8s.otlp.trace.v1::kind sent)))
+                 (is (= 2 (gr8s.otlp.trace.v1::code (gr8s.otlp.trace.v1::status sent))))
+                 (is (find 503 (gr8s.otlp.trace.v1::attributes sent)
+                           :key (lambda (kv) (gr8s.otlp.trace.v1::int-value (gr8s.otlp.trace.v1::value kv)))))
+                 (is (find "apiserver" attributes
+                           :key (lambda (kv) (gr8s.otlp.trace.v1::string-value (gr8s.otlp.trace.v1::value kv)))
+                           :test #'equal)))))
+        (ignore-errors (ag-grpc:server-stop server))
+        (ignore-errors (bt:join-thread thread))))))
+
+(test api-requests-get-a-span-that-joins-the-callers-trace
+  (with-temporary-store (store directory)
+    (values directory)
+    (let* ((spans '()) (lock (bt:make-lock))
+           (previous gr8s.otel::*apiserver-tracing*)
+           (previous-queue gr8s.otel::*apiserver-span-queue*)
+           (server (start-server :address "127.0.0.1" :port 0 :store store :runtime (make-fake-runtime))))
+      ;; Set, not bound: the listener's threads read the global values.
+      (setf gr8s.otel::*apiserver-tracing* (gr8s.otel::make-tracing-configuration :sampling-rate-per-million 0)
+            gr8s.otel::*apiserver-span-queue*
+            (gr8s.otel::make-otel-queue "test apiserver spans"
+                                        (lambda (batch) (bt:with-lock-held (lock) (setf spans (append spans batch))) t)))
+      (unwind-protect
+           (progn
+             (drakma:http-request (format nil "http://127.0.0.1:~D/api" (hunchentoot:acceptor-port server))
+                                  :additional-headers
+                                  '(("traceparent" . "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")))
+             (loop repeat 100 until (bt:with-lock-held (lock) spans) do (sleep 0.1))
+             (let ((span (bt:with-lock-held (lock) (first spans))))
+               (is-true span)
+               (when span
+                 (is (equal "0af7651916cd43dd8448eb211c80319c" (gr8s.otel::span-trace-id span)))
+                 (is (equal "/api" (cdr (assoc "url.path" (gr8s.otel::span-attributes span) :test #'equal))))
+                 (is (eql 200 (cdr (assoc "http.response.status_code" (gr8s.otel::span-attributes span) :test #'equal)))))))
+        (setf gr8s.otel::*apiserver-tracing* previous
+              gr8s.otel::*apiserver-span-queue* previous-queue)
+        (stop-server server)))))

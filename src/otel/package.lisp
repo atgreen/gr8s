@@ -10,6 +10,9 @@
   (:export
    #:tracing-enabled-p
    #:start-server-span
+   #:start-apiserver-span
+   #:end-apiserver-span
+   #:load-tracing-configuration-file
    #:span-trace-id
    #:span-sampled-p
    #:span-traceparent
