@@ -213,12 +213,15 @@ registry when LABELLED, annotated with SERVER-NAME when given."
              "selector" (gr8s.resources::core-object "app" name)
              "ports" (vector (gr8s.resources::core-object "port" 5000 "targetPort" 5000))))))
 
-(test the-registry-service-is-the-labelled-one-first-by-namespace-and-name
+(test the-registry-service-is-the-only-labelled-one
   (let ((zot (registry-test-service "zot" "registry" "10.96.0.20"))
         (other (registry-test-service "harbor" "tools" "10.96.0.30"))
         (unlabelled (registry-test-service "a" "a" "10.96.0.40" :labelled nil))
         (headless (registry-test-service "b" "b" "None")))
-    (is (eq zot (gr8s.network::cluster-registry-service (list other unlabelled headless zot))))
+    (is (eq zot (gr8s.network::cluster-registry-service (list unlabelled headless zot))))
+    ;; A second one makes it ambiguous: no registry, rather than either of them,
+    ;; whichever sorts first.
+    (is (null (gr8s.network::cluster-registry-service (list other unlabelled headless zot))))
     (is (equal "10.96.0.20" (gr8s.network::cluster-registry-address zot)))
     (is (null (gr8s.network::cluster-registry-service (list unlabelled headless))))
     (is (null (gr8s.network::cluster-registry-address nil)))

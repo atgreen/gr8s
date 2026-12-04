@@ -369,8 +369,8 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
   whose answers are all the cluster's own addresses, with two exceptions that the node
   answers itself. `kubernetes.gr8s.internal` is the in-cluster API (podster-1prn).
   `registry.gr8s.internal` is the cluster's image registry (podster-zouh): the
-  ClusterIP of the Service labelled `gr8s.io/registry: "true"` (the first by
-  namespace and then name, if several are), read again whenever the name's mapping
+  ClusterIP of the one Service labelled `gr8s.io/registry: "true"` (none, if
+  several are: a second label can break the name, never take it over), read again whenever the name's mapping
   expires. With no such Service it is NXDOMAIN, never looked up upstream. The
   administrator chooses the address by labelling a Service; no resolver does. Its
   upstream TLS is verified against the cluster CA alone, as the Service's

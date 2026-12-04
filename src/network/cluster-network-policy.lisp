@@ -352,22 +352,20 @@ by default the Service's own name, NAME.NAMESPACE.svc.")
 
 (defun cluster-registry-service (services)
   "The Service among SERVICES labelled +REGISTRY-SERVICE-LABEL+ \"true\" with a
-ClusterIP, or NIL. When several are, the first by namespace then name, so every node
-picks the same one."
-  (flet ((key (service)
-           (let ((metadata (gethash "metadata" service)))
-             (format nil "~A/~A" (gethash "namespace" metadata "") (gethash "name" metadata "")))))
-    (first (sort (remove-if-not
-                  (lambda (service)
-                    (let* ((metadata (gethash "metadata" service))
-                           (labels (and (hash-table-p metadata) (gethash "labels" metadata)))
-                           (spec (gethash "spec" service))
-                           (address (and (hash-table-p spec) (gethash "clusterIP" spec))))
-                      (and (hash-table-p labels)
-                           (equal "true" (gethash +registry-service-label+ labels))
-                           (stringp address) (ignore-errors (ipv4-network-octets address)) t)))
-                  (copy-list services))
-                 #'string< :key #'key))))
+ClusterIP, when it is the only one; else NIL. Anyone who may edit a Service in some
+namespace may label it, so a second labelled Service makes the name answer nothing
+rather than choose between them: it can break the name, never take it over."
+  (let ((labelled (remove-if-not
+                   (lambda (service)
+                     (let* ((metadata (gethash "metadata" service))
+                            (labels (and (hash-table-p metadata) (gethash "labels" metadata)))
+                            (spec (gethash "spec" service))
+                            (address (and (hash-table-p spec) (gethash "clusterIP" spec))))
+                       (and (hash-table-p labels)
+                            (equal "true" (gethash +registry-service-label+ labels))
+                            (stringp address) (ignore-errors (ipv4-network-octets address)) t)))
+                   services)))
+    (and (= 1 (length labelled)) (first labelled))))
 
 (defun cluster-registry-address (service)
   "The address +GR8-RUN-REGISTRY-HOST+ stands at for registry SERVICE: its ClusterIP."
