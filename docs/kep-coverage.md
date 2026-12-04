@@ -132,7 +132,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W54 | — | External IPs reachable from off the node (v1.18) | `src/network/` | M | open |
 | W55 | [1790](https://kep.k8s.io/1790) | Lower a claim's request back to at least its capacity after a failed expansion | `src/resources/storage-api.lisp` | M | done: lowering allowed; allocatedResources not yet written |
 | W56 | [3107](https://kep.k8s.io/3107) | `NodeExpandVolume`, with `nodeExpandSecretRef` (also 284) | `src/kubelet/csi-node.lisp` | M | open |
-| W57 | [2433](https://kep.k8s.io/2433) | `service.kubernetes.io/topology-mode: Auto` hints | `src/controllers/endpointslice-controller.lisp` | M | open |
+| W57 | [2433](https://kep.k8s.io/2433) | `service.kubernetes.io/topology-mode: Auto` hints | `src/controllers/endpointslice-controller.lisp` | M | done |
 | W58 | [5004](https://kep.k8s.io/5004) | DRA extended resources | `src/controllers/scheduler.lisp` | L | open |
 | W96 | — | `install-node-enrollment-command` binds `gr8s.controllers::*core-write-active*`, a different symbol from the store's, so the binding has no effect (SBCL warns); decide what it should do | `src/controllers/scheduler.lisp` | S | done: binds the store's symbol, so a replicated enrollment publishes outside any write transaction |
 
@@ -506,6 +506,7 @@ Not counted here:
 | [4444](https://kep.k8s.io/4444) | Service traffic distribution | See [3015 under v1.35](#v135): `PreferClose` is handled as `PreferSameZone`. |
 | [3633](https://kep.k8s.io/3633) | `matchLabelKeys` and `mismatchLabelKeys` in Pod affinity | Validated (`src/resources/pod-affinity.lisp`); merged into each term's `labelSelector` as `In`/`NotIn` requirements from the Pod's labels at creation (`merge-pod-affinity-label-keys`), which the scheduler then applies. **Tests:** `policy-api-test.lisp` `pod-affinity-validation-refuses-malformed-terms`, `pod-affinity-label-keys-merge-into-the-selector-at-creation`. |
 | [1495](https://kep.k8s.io/1495) | Volume populators | `dataSource` and `dataSourceRef` are stored and immutable; at creation each is copied to the other when alone (a cross-namespace `dataSourceRef` is refused, as without upstream's alpha gate), and both are validated as upstream (`storage-api.lisp` `normalize-claim-data-sources`); built-in provisioners leave such claims to an external one (`storage-claim-provisionable-p`). **Test:** `storage-api-test.lisp` `claim-data-sources-are-kept-in-step-and-validated`. |
+| [2433](https://kep.k8s.io/2433) | Topology aware hints (`service.kubernetes.io/topology-mode: Auto`) | `src/controllers/endpointslice-controller.lisp` `allocate-topology-hints` gives ready endpoints `forZones` hints by each zone's share of the ready nodes' CPU, within 20% either way, moving endpoints from zones with surplus to zones short of their minimum, and drops hints when upstream's safeguards fail (a node or endpoint without a zone, fewer endpoints than zones, an overloaded zone). The annotation takes precedence over `trafficDistribution`; the data plane honours the hints. No events. **Test:** `endpointslices-test.lisp` `topology-mode-auto-allocates-zone-hints-by-cpu`. |
 
 ### Partial
 
@@ -518,7 +519,6 @@ Not counted here:
 
 | KEP | Title | Notes |
 |---|---|---|
-| [2433](https://kep.k8s.io/2433) | Topology aware hints (`service.kubernetes.io/topology-mode: Auto`) | The annotation is ignored: no zone hints allocated by CPU, no safeguards, no events. The data plane would honour hints. |
 | [2625](https://kep.k8s.io/2625) | CPU manager `full-pcpus-only` | Done since this review: exclusive CPUs are taken a whole core at a time (`resource-pick-cpus`), and `--cpu-manager-policy-options full-pcpus-only` refuses a split core with `SMTAlignmentError`. **Test:** `resource-manager-test.lisp` `exclusive-cpus-take-whole-cores-and-full-pcpus-only-refuses-a-split`. |
 | [2644](https://kep.k8s.io/2644) | Honor the PV reclaim policy | Done since this review: provisioned Delete volumes carry `kubernetes.io/pv-controller` (`storage-provisioned-volume`), released after reclaim (`optional-delete-persistent-volume`) or when the policy changes. **Tests:** `work-queue-test.lisp` `a-volume-deleted-before-its-reclaim-waits-for-its-storage`, `a-retained-volume-does-not-wait-on-the-pv-controller`. |
 

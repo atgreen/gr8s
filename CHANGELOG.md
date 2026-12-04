@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- `service.kubernetes.io/topology-mode: Auto` allocates topology-aware hints, as upstream
+  (KEP-2433): ready endpoints get `forZones` hints in proportion to each zone's share of
+  the ready nodes' CPU, within 20%, and no hints are given when a node or endpoint has no
+  zone, there are fewer endpoints than zones, or a zone would be overloaded. The
+  annotation was ignored.
 - A StorageVersionMigration stores its resource's objects again, as upstream's migrator
   does (KEP-4192): custom resources are converted to their definition's storage version,
   and other objects, Secrets among them, are written anew with the current encryption
