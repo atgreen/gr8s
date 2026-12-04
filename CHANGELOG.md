@@ -173,6 +173,10 @@ meaning to.
 
 ### Fixed
 
+- Aggregated discovery carries an ETag and answers a matching `If-None-Match` with 304,
+  and an aggregated API version whose server is unavailable is served from its last
+  document marked `freshness: Stale`, as upstream (KEP-3352). Every version was
+  `Current`.
 - The API server serves `/metrics/slis`, as upstream's components do (KEP-3466):
   `kubernetes_healthcheck` reports each `healthz`, `livez` and `readyz` check's current
   result, and `kubernetes_healthchecks_total` how often each has passed or failed.
