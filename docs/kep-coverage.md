@@ -165,7 +165,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 |---|---|---|---|---|---|
 | W77 | [3325](https://kep.k8s.io/3325) | SelfSubjectReview returns `extra` for every identity | `src/resources/auth-reviews.lisp` | S | done |
 | W78 | [1748](https://kep.k8s.io/1748) | `/metrics/resources` on the scheduler | `src/controllers/scheduler-metrics.lisp` | S | done |
-| W79 | [3466](https://kep.k8s.io/3466) | `/metrics/slis` | `src/apiserver/` | S | open |
+| W79 | [3466](https://kep.k8s.io/3466) | `/metrics/slis` | `src/apiserver/` | S | done: API server; the kubelet has none |
 | W80 | [4205](https://kep.k8s.io/4205) | PSI in the Summary API | `src/kubelet/kubelet-stats.lisp` | S | open |
 | W81 | [3619](https://kep.k8s.io/3619) | `status.containerStatuses[].user`; node `features.supplementalGroupsPolicy` | `src/kubelet/container-lifecycle.lisp` | S | open |
 | W82 | [3857](https://kep.k8s.io/3857) | Recursive read-only status and node features | `src/kubelet/` | S | open |
@@ -713,13 +713,13 @@ planned GA in v1.29; its gate lives in the external snapshotter and was still al
 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness | `src/apiserver/flowcontrol.lisp`: classification, seats per level, queueing, 429s, mandatory objects. **Tests:** `crd-validation-rules-test.lisp` `requests-classify-by-flow-schema-and-report-it`, `priority-levels-share-seats-and-queue-or-refuse-the-rest`. | Queues are first come, first served: no shuffle sharding, so one flow can fill a level. No borrowing, no request width, no suggested objects; see [v1.30](#v130). |
 | [2485](https://kep.k8s.io/2485) | ReadWriteOncePod | Validated (`storage-api.lisp` `validate-storage-access-modes`); the scheduler refuses a node while another Pod uses the claim (`storage-controller.lisp` `pod-node-storage-failure`). | No preemption of a lower-priority Pod holding the claim. CSI gets `SINGLE_NODE_WRITER`, never `SINGLE_NODE_SINGLE_WRITER`. Only assigned Pods hold the claim since this review (`storage-api-test.lisp` `read-write-once-pod-claims-go-to-the-first-pod-scheduled`). |
 | [3299](https://kep.k8s.io/3299) | KMS v2 | `src/protocol/kms-v2.lisp` speaks upstream's plugin protocol; `src/resources/secret-encryption.lisp` wraps a data key with the plugin and follows key ID rotation; the `kms-providers` health check. Configured by flags instead of an EncryptionConfiguration file, on purpose ([Secrets](configmap-secret-api.md)). **Tests:** `kms-v2-test.lisp` (7 tests). | One data key encrypts every Secret until the KMS key rotates: no per-write key derivation (`KMSv2KDF`), so random-nonce reuse limits aren't bounded. Only Secrets are encrypted. |
+| [3466](https://kep.k8s.io/3466) | Component health SLIs | The API server serves `/metrics/slis`: `kubernetes_healthcheck`, each health check's current result, and `kubernetes_healthchecks_total`, how often each has passed or failed (`server.lisp` `health-sli-metrics-text`). **Test:** `http-test.lisp` `health-checks-are-reported-as-slis`. | The kubelet has no `/metrics/slis`. |
 
 ### Missing
 
 | KEP | Title | Notes |
 |---|---|---|
 | [3107](https://kep.k8s.io/3107) | NodeExpandSecret | gr8s never calls `NodeExpandVolume` ([storage](persistent-storage.md)), so `nodeExpandSecretRef` is ignored and a resized claim's filesystem never grows. |
-| [3466](https://kep.k8s.io/3466) | Component health SLIs | No `/metrics/slis` on the API server or the kubelet. |
 
 ### Smaller differences noticed
 

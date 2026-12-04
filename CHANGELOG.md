@@ -162,6 +162,9 @@ meaning to.
 
 ### Fixed
 
+- The API server serves `/metrics/slis`, as upstream's components do (KEP-3466):
+  `kubernetes_healthcheck` reports each `healthz`, `livez` and `readyz` check's current
+  result, and `kubernetes_healthchecks_total` how often each has passed or failed.
 - `/metrics/resources` serves kube-scheduler's `kube_pod_resource_request` and
   `kube_pod_resource_limit` for every Pod that hasn't finished (KEP-1748), with
   upstream's labels (namespace, node, pod, priority, resource, scheduler, unit).

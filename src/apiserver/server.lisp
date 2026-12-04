@@ -221,12 +221,55 @@ too when the server has KMS v2 plugins, as upstream reports it (podster-qyp9)."
         (append checks '("kms-providers"))
         checks)))
 
+(defvar *health-check-totals* (make-hash-table :test #'equal)
+  "How often each health check has run, keyed by (name type status), for /metrics/slis.")
+
+(defvar *health-check-totals-lock* (bt:make-lock "health check totals"))
+
+(defun health-check-statuses (endpoint &optional follows-a-leader-fn)
+  "Return each check ENDPOINT reports with its current result, \"success\" or \"error\", as the
+checks health-response answers decide: etcd fails readyz on a member that has lost the Raft
+leader, and kms-providers fails while a KMS plugin isn't well."
+  (loop for name in (health-endpoint-checks endpoint)
+        collect (cons name
+                      (if (or (and (equal name "etcd") (equal endpoint "readyz")
+                                   follows-a-leader-fn (not (funcall follows-a-leader-fn)))
+                              (and (equal name "kms-providers")
+                                   (not (nth-value 1 (gr8s.resources::kms-providers-health)))))
+                          "error" "success"))))
+
+(defun record-health-checks (endpoint follows-a-leader-fn)
+  "Count one run of each of ENDPOINT's checks by its result."
+  (let ((statuses (health-check-statuses endpoint follows-a-leader-fn)))
+    (bt:with-lock-held (*health-check-totals-lock*)
+      (loop for (name . status) in statuses
+            do (incf (gethash (list name endpoint status) *health-check-totals* 0))))))
+
+(defun health-sli-metrics-text (&optional follows-a-leader-fn)
+  "Render /metrics/slis as upstream's components do (KEP-3466): kubernetes_healthcheck, each
+check's current result, and kubernetes_healthchecks_total, how often each has passed or failed."
+  (let ((current (loop for endpoint in '("healthz" "livez" "readyz")
+                       append (loop for (name . status) in (health-check-statuses endpoint follows-a-leader-fn)
+                                    collect (list (list (cons "name" name) (cons "type" endpoint))
+                                                  (if (equal status "success") 1 0)))))
+        (totals (bt:with-lock-held (*health-check-totals-lock*)
+                  (loop for (name endpoint status) being the hash-keys of *health-check-totals* using (hash-value count)
+                        collect (list (list (cons "name" name) (cons "status" status) (cons "type" endpoint)) count)))))
+    (with-output-to-string (out)
+      (gr8s.kubelet::write-prometheus-family out "kubernetes_healthcheck"
+                                             "[STABLE] This metric records the result of a single healthcheck."
+                                             "gauge" current)
+      (gr8s.kubelet::write-prometheus-family out "kubernetes_healthchecks_total"
+                                             "[STABLE] This metric records the results of all healthcheck."
+                                             "counter" totals))))
+
 (defun health-response (path &optional store follows-a-leader-fn)
   "Answer a health PATH such as /readyz or /livez/etcd, or return NIL for any other path."
   (let* ((parts (cl-ppcre:split "/" path :limit 3))
          (endpoint (second parts))
          (check (third parts)))
     (when (member endpoint '("healthz" "livez" "readyz") :test #'equal)
+      (record-health-checks endpoint follows-a-leader-fn)
       (let ((checks (health-endpoint-checks endpoint)))
         (setf (hunchentoot:content-type*) "text/plain; charset=utf-8"
               (hunchentoot:header-out "X-Content-Type-Options") "nosniff")
