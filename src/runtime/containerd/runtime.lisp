@@ -212,6 +212,13 @@ exiting mid-call still abandon it."
                                "restartCount" (cri-container-info-attempt info)
                                "ready" running "started" running "state" state))
           (stop-signal (cri-stop-signal-name (cri-container-info-stop-signal info))))
+      ;; The identity the process really runs with, as the kubelet reports it from the runtime
+      ;; (KEP-3619), so users can check supplementalGroupsPolicy took effect.
+      (destructuring-bind (&optional uid gid groups) (cri-container-info-user info)
+        (when uid
+          (setf (gethash "user" status)
+                (core-object "linux" (core-object "uid" uid "gid" gid
+                                                  "supplementalGroups" (coerce (or groups nil) 'vector))))))
       ;; The signal the runtime stops it with, as a kubelet reports from v1.38 (ContainerStopSignals).
       (when (and stop-signal (gr8s.foundation::kubernetes-minor-at-least-p 38))
         (setf (gethash "stopSignal" status) stop-signal))

@@ -310,6 +310,9 @@ through the served API, and clears when the next heartbeat reports none."
     (let* ((list (check-core-status 200 "/api/v1/nodes"))
            (revision (gethash "resourceVersion" (gethash "metadata" list))))
       (is (equal "NodeList" (gethash "kind" list)))
+      ;; KEP-3619: a node that runs Pods advertises supplementalGroupsPolicy.
+      (is (eq t (gethash "supplementalGroupsPolicy"
+                         (gethash "features" (gethash "status" (aref (gethash "items" list) 0))))))
       (is (= (gr8s.store::pod-store-pod-revision store) (parse-integer revision)))
       (let ((verbs (coerce (gethash "verbs" (discovery-entry (check-core-status 200 "/api/v1") "nodes")) 'list)))
         (is (equal '("create" "delete" "deletecollection" "get" "list" "patch" "update" "watch") verbs)))
