@@ -208,3 +208,7 @@ After a release, `## [Unreleased]` starts empty, so inserting below the first `#
 in the file puts the entry into the version just released (this happened to KEP-3619's
 entry after v1.37.2-gr8s.25). Use `python3 -I ~/scratch/changelog-add.py Fixed ENTRY-FILE`,
 which edits only the Unreleased section and creates the subsection when it's missing.
+A release can also be cut while a PR waits for CI; rebasing it onto the release can carry its
+entry into the released section with no conflict. `merge-pr-wt.sh` and `rebase-pr.sh` now save
+the PR's entry before rebasing (`changelog-entry.py`) and move it back under [Unreleased]
+afterwards (`changelog-place.py`). This happened to KEP-2799's entry after v1.37.2-gr8s.26.
