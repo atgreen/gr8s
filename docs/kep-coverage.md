@@ -125,7 +125,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W47 | [614](https://kep.k8s.io/614) | SCTP Services with `targetPort` different from `port` | `src/network/service-sctp-nat.lisp` | M | open |
 | W48 | [4876](https://kep.k8s.io/4876) | Scheduler volume limits from CSINode (also attach limits, v1.17) | `src/controllers/scheduler.lisp` | M | done |
 | W49 | [1472](https://kep.k8s.io/1472) | Scheduler checks CSIStorageCapacity | `src/controllers/scheduler.lisp` | M | done |
-| W50 | [2317](https://kep.k8s.io/2317) | fsGroup for CSI volumes per `fsGroupPolicy`, delegated when the driver can (also 1682) | `src/kubelet/csi-node.lisp` | M | open |
+| W50 | [2317](https://kep.k8s.io/2317) | fsGroup for CSI volumes per `fsGroupPolicy`, delegated when the driver can (also 1682) | `src/kubelet/csi-node.lisp` | M | done |
 | W51 | [4192](https://kep.k8s.io/4192) | Storage version migration rewrites objects and trims `storedVersions` | `src/resources/typed-apis.lisp` | M | done: objects rewritten; upstream leaves storedVersions to the CRD's owner, and so does gr8s |
 | W52 | [5055](https://kep.k8s.io/5055) | DeviceTaintRules applied; NoExecute device taints evict | `src/controllers/scheduler.lisp` | M | done: rules and eviction; EvictionInProgress status not reported |
 | W53 | — | DaemonSet Pods placed by the scheduler (`ScheduleDaemonSetPods`, v1.17) | `src/controllers/daemonset-controller.lisp` | L | open |
@@ -845,6 +845,7 @@ went GA without a KEP; see the smaller differences.
 | [2307](https://kep.k8s.io/2307) | Job tracking with finalizers | `src/controllers/job-controller.lisp`: the `batch.kubernetes.io/job-tracking` finalizer, `status.uncountedTerminatedPods` written before a finalizer is released. **Tests:** `job-controller-test.lisp` `job-terminal-accounting-does-not-release-tracking-before-durable-write`, `job-reopen-recovers-a-committed-uncounted-failure-before-finalizer-removal`. |
 | [3070](https://kep.k8s.io/3070) | Reserved Service IP range | `services.lisp` `service-range-static-band`; `allocate-service-ip-unlocked` takes the dynamic band first. **Test:** `upstream-parity-test.lisp` `service-addresses-and-node-ports-come-from-above-the-static-band`. |
 | [3570](https://kep.k8s.io/3570) | CPU manager | `src/kubelet/resource-manager.lisp`: `none` and `static`, exclusive CPUs for Guaranteed integer requests, reserved CPUs in the shared pool, init CPUs reused, `cpu_manager_state` and a checkpoint. **Tests:** `resource-manager-test.lisp` `dedicated-cpus-are-exclusive-persistent-and-released`, `ordinary-init-cpus-are-reused-while-sidecars-remain-exclusive`. CPUs are taken lowest first rather than packed by socket and core (see 2625 under [v1.33](#v133)). |
+| [2317](https://kep.k8s.io/2317) | fsGroup handed to CSI drivers | A Pod's fsGroup reaches a CSI volume when its CSIDriver's `fsGroupPolicy` applies it (`File` always, `None` never, `ReadWriteOnceWithFSType` with an fsType and a ReadWriteOnce mode): in `volume_mount_group` to a driver with `VOLUME_MOUNT_GROUP`, otherwise by changing the published tree's ownership, honouring `fsGroupChangePolicy: OnRootMismatch` (`src/kubelet/csi-node.lisp` `csi-fs-group-applies-p`, `set-csi-volume-ownership`). **Test:** `csi-test.lisp` `csi-volumes-get-the-pods-fs-group-per-policy`. |
 
 ### Partial
 
@@ -854,9 +855,7 @@ went GA without a KEP; see the smaller differences.
 
 ### Missing
 
-| KEP | Title | Notes |
-|---|---|---|
-| [2317](https://kep.k8s.io/2317) | fsGroup handed to CSI drivers | `fsGroupPolicy` is stored but unused, `volume_mount_group` is never sent, and CSI volumes get no fsGroup ownership change either ([gaps](k3s-gap-inventory.md)). Non-root Pods may not be able to write. |
+None.
 
 ### Not applicable
 
@@ -973,13 +972,13 @@ None.
 | [592](https://kep.k8s.io/592) | Job `ttlSecondsAfterFinished` | `src/controllers/job-controller.lisp` `collect-finished-job` deletes a finished Job after its TTL, in the foreground, as upstream's controller does. **Test:** `job-indexed-test.lisp` `ttl-after-finished-deletes-the-job`. |
 | [695](https://kep.k8s.io/695) | `fsGroupChangePolicy` | `src/kubelet/storage-volumes.lisp` `apply-volume-fs-group` skips the recursive change under `OnRootMismatch` when the root already matches, without following links. **Test:** `storage-api-test.lisp` `local-volumes-take-the-pods-fs-group-without-following-links`. Applies to local volumes; CSI volumes get no fsGroup (1682). |
 | [2702](https://kep.k8s.io/2702) | HPA `autoscaling/v2` | `src/apiserver/autoscaling-api.lisp` serves `v1` and `v2` only; `hpa-controller.lisp` implements resource metrics and `behavior`. **Tests:** `hpa-controller-test.lisp` `hpa-stabilization-holds-back-a-flapping-recommendation`, `hpa-rate-policies-limit-how-far-one-period-moves`. `Pods`, `Object` and `External` metrics are reported as unmeasurable: there is no custom or external metrics API. |
+| [1682](https://kep.k8s.io/1682) | CSIDriver `fsGroupPolicy` | Defaulted, validated and immutable (`csi-api.lisp`), and applied to CSI volumes (see 2317 under [v1.26](#v126)). |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
 | [563](https://kep.k8s.io/563) | Dual-stack | Services: `ipFamilyPolicy`, `ipFamilies`, `clusterIPs`, moving between single and dual stack (`services.lisp` `normalize-service-cluster-addresses`); per-family node Pod CIDRs and Pod IPs; EndpointSlices per family. **Tests:** `services-test.lisp` `services-upgrade-and-downgrade-dual-stack-without-changing-the-primary`; `pod-pool-test.lisp`; `endpointslices-test.lisp` `endpointslices-partition-dual-stack-pod-addresses-by-service-family`. | Nodes have one IPv4 address, so `hostIPs` and host-network Pods' `podIPs` have one entry; WireGuard endpoints are IPv4 only. Dual-stack acceptance testing is outstanding ([gaps](k3s-gap-inventory.md)). |
-| [1682](https://kep.k8s.io/1682) | CSIDriver `fsGroupPolicy` | Defaulted, validated and immutable (`csi-api.lisp`). | Nothing reads it: CSI volumes never get the Pod's fsGroup under any policy (see 2317 under [v1.26](#v126)). |
 | [1698](https://kep.k8s.io/1698) | Generic ephemeral volumes | `src/resources/storage-controller.lisp` `storage-ensure-ephemeral-claims` creates `<pod>-<volume>` owned by the Pod and never adopts another; the kubelet refuses a claim the Pod doesn't own; claims go with the Pod. Claims are admitted against ResourceQuota. **Tests:** `storage-provisioner-test.lisp` `generic-ephemeral-volumes-get-an-owned-claim-that-binds-and-is-collected`, `generic-ephemeral-volumes-never-adopt-an-existing-claim`, `generic-ephemeral-claims-are-held-to-resource-quota`. | A refused claim (over quota, say) is only logged, with no event; it is tried again on the next pass. |
 | [2365](https://kep.k8s.io/2365) | IngressClass namespaced parameters | `networking-api.lisp` `normalize-ingress-class` defaults `scope` to `Cluster`, and `validate-ingress-class-parameters` checks `kind`, `name`, `apiGroup`, `scope` and `namespace` as upstream. **Test:** `networking-test.lisp` `ingress-class-parameters-are-validated`. | Nothing reads the parameters. |
 

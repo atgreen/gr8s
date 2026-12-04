@@ -212,3 +212,8 @@ A release can also be cut while a PR waits for CI; rebasing it onto the release 
 entry into the released section with no conflict. `merge-pr-wt.sh` and `rebase-pr.sh` now save
 the PR's entry before rebasing (`changelog-entry.py`) and move it back under [Unreleased]
 afterwards (`changelog-place.py`). This happened to KEP-2799's entry after v1.37.2-gr8s.26.
+
+## make check-undefined misses unqualified generic functions
+Calling `list-core-resources` (a generic function in gr8s.resources) unqualified from
+gr8s.controllers passed `make check-undefined` but failed at run time with "#:LIST-CORE-RESOURCES
+is undefined". Qualify cross-package calls by habit, and run the tests that exercise the new path.

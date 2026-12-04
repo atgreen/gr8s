@@ -14,7 +14,9 @@
 (defparameter *csi-rpc-timeout-seconds* 120)
 
 (defstruct csi-plugin
-  name endpoint socket socket-inode node-id max-volumes topology stage-unstage-p)
+  name endpoint socket socket-inode node-id max-volumes topology stage-unstage-p
+  ;; The driver applies a Pod's fsGroup itself, given volume_mount_group (VOLUME_MOUNT_GROUP).
+  mount-group-p)
 
 (defvar *csi-plugins* (make-hash-table :test #'equal)
   "Registered drivers on this agent, by name.")
@@ -119,6 +121,11 @@ this node speaks. A plugin offering none is refused at registration."
                             (some (lambda (capability)
                                     (let ((rpc (gr8s.csi.v1::rpc capability)))
                                       (and rpc (eql 1 (gr8s.csi.v1::proto-rpc-type rpc)))))
+                                  (gr8s.csi.v1::capabilities capabilities))
+                            :mount-group-p
+                            (some (lambda (capability)
+                                    (let ((rpc (gr8s.csi.v1::rpc capability)))
+                                      (and rpc (eql 6 (gr8s.csi.v1::proto-rpc-type rpc)))))
                                   (gr8s.csi.v1::capabilities capabilities)))))
               (bt:with-lock-held (*csi-plugins-lock*)
                 (setf (gethash name *csi-plugins*) plugin))
@@ -291,14 +298,51 @@ serviceAccountTokenInSecrets, in the secrets (KEP-1855, KEP-5538)."
                           :direction :output :if-exists :supersede)
     (com.inuoe.jzon:stringify record :stream stream)))
 
+(defun csi-fs-group-applies-p (policy fs-type access-modes)
+  "Whether a Pod's fsGroup applies to a CSI volume under its CSIDriver's fsGroupPolicy, as the
+kubelet decides (KEP-2317): File always, None never, and the default ReadWriteOnceWithFSType only
+for a volume with an fsType and a ReadWriteOnce or ReadWriteOncePod access mode."
+  (cond ((equal policy "File") t)
+        ((equal policy "None") nil)
+        (t (and (stringp fs-type) (plusp (length fs-type))
+                (some (lambda (mode) (member mode '("ReadWriteOnce" "ReadWriteOncePod") :test #'equal))
+                      (coerce (or access-modes #()) 'list))))))
+
+(defun set-csi-volume-ownership (path group &optional change-policy)
+  "Give the tree at PATH the fsGroup GROUP as the kubelet's SetVolumeOwnership does: each entry
+owned by GROUP, readable and writable by it, and each directory setgid. Under OnRootMismatch, a
+root that already has the group and those bits is left alone. Symbolic links are skipped."
+  (let ((root (uiop:ensure-directory-pathname path)))
+    (unless (and (equal change-policy "OnRootMismatch")
+                 (let ((stat (sb-posix:stat (namestring root))))
+                   (and (= group (sb-posix:stat-gid stat))
+                        (= #o2070 (logand #o2070 (sb-posix:stat-mode stat))))))
+      (labels ((own (pathname directory)
+                 (let* ((name (namestring pathname))
+                        (stat (sb-posix:lstat name))
+                        (mode (sb-posix:stat-mode stat)))
+                   (unless (= #o120000 (logand #o170000 mode))
+                     (sb-posix:chown name (sb-posix:stat-uid stat) group)
+                     (sb-posix:chmod name (logior (logand mode #o7777) #o060 (if directory #o2010 0)))))))
+        (own root t)
+        (uiop:collect-sub*directories
+         root t t
+         (lambda (directory)
+           (unless (equal directory root) (own directory t))
+           (dolist (file (uiop:directory-files directory)) (own file nil))))))))
+
 (defun publish-csi-volume (pod name &key driver handle fs-type mount-flags access-mode attributes
-                                      publish-context stage-secrets publish-secrets readonly)
-  "Stage and publish one volume for POD, returning the path to bind into its containers."
+                                      publish-context stage-secrets publish-secrets readonly fs-group)
+  "Stage and publish one volume for POD, returning the path to bind into its containers. FS-GROUP, when
+the CSIDriver's fsGroupPolicy applies it, goes to a driver that takes volume_mount_group, and is
+otherwise applied by changing the published tree's ownership."
   (let* ((plugin (csi-plugin-for driver))
          (directory (csi-volume-directory (pod-uid pod) name))
          (target (concatenate 'string directory "mount"))
          (capability (csi-volume-capability fs-type mount-flags access-mode))
          (staging (and (csi-plugin-stage-unstage-p plugin) (csi-staging-path driver handle))))
+    (when (and fs-group (csi-plugin-mount-group-p plugin))
+      (setf (gr8s.csi.v1::volume-mount-group (gr8s.csi.v1::mount capability)) (princ-to-string fs-group)))
     (unless (nfs-target-mounted-p target)
       (write-csi-volume-record directory (core-object "driver" driver "volumeHandle" handle
                                                       "targetPath" target "stagingPath" (or staging "")))
@@ -314,7 +358,12 @@ serviceAccountTokenInSecrets, in the secrets (KEP-1855, KEP-5538)."
                               :volume-id handle :publish-context publish-context
                               :staging-target-path (or staging "") :target-path target
                               :volume-capability capability :readonly (not (null readonly))
-                              :secrets publish-secrets :volume-context attributes)))
+                              :secrets publish-secrets :volume-context attributes))
+      ;; A driver without VOLUME_MOUNT_GROUP leaves fsGroup to the kubelet, which owns the tree.
+      (when (and fs-group (not readonly) (not (csi-plugin-mount-group-p plugin)))
+        (set-csi-volume-ownership
+         target fs-group
+         (gethash "fsGroupChangePolicy" (gethash "securityContext" (gethash "spec" (pod-to-object pod)) (core-object))))))
     (uiop:ensure-directory-pathname target)))
 
 (defun materialize-persistent-csi-volume (store pod name volume)
@@ -344,7 +393,11 @@ serviceAccountTokenInSecrets, in the secrets (KEP-1855, KEP-5538)."
           :publish-context (and status (csi-hash-alist (gethash "attachmentMetadata" status)))
           :stage-secrets (csi-secret-data store (gethash "nodeStageSecretRef" source) nil)
           :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) nil) extra-secrets)
-          :readonly readonly)
+          :readonly readonly
+          :fs-group (and (csi-fs-group-applies-p
+                          (and driver-object (gethash "fsGroupPolicy" (gethash "spec" driver-object)))
+                          (gethash "fsType" source) (gethash "accessModes" spec))
+                         (pod-fs-group pod)))
          readonly)))))
 
 (defun materialize-inline-csi-volume (store pod volume)
@@ -371,7 +424,11 @@ serviceAccountTokenInSecrets, in the secrets (KEP-1855, KEP-5538)."
           :attributes (append (csi-hash-alist (gethash "volumeAttributes" source)) extra-attributes)
           :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) (pod-namespace pod))
                                    extra-secrets)
-          :readonly readonly)
+          :readonly readonly
+          ;; An inline volume is the Pod's alone, as a ReadWriteOnce one.
+          :fs-group (and (csi-fs-group-applies-p (gethash "fsGroupPolicy" (gethash "spec" driver-object))
+                                                 (gethash "fsType" source) #("ReadWriteOnce"))
+                         (pod-fs-group pod)))
          readonly)))))
 
 (defun csi-volume-records ()
