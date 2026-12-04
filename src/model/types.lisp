@@ -120,6 +120,9 @@
   ;; T once the Node's first registration applied its agent's --register-with-taints;
   ;; later registrations add none, so a taint removed since stays removed.
   registration-taints-applied
+  ;; The attachable volumes the node's agent last reported mounted (status.volumesInUse),
+  ;; sorted; persisted, so a restarted control plane still won't detach them.
+  (volumes-in-use nil)
   ;; status.addresses written through nodes/status (a cloud controller manager's),
   ;; as a vector of {type, address} objects, or NIL to derive them from the
   ;; underlay address.

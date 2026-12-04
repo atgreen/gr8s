@@ -742,40 +742,45 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
      "status" (or
                (and (node-record-api-only node)
                     (copy-core-object (or (node-record-api-status node) (core-object))))
-               (core-object
-               "conditions" (vector (if (and (node-record-ready-p node) (node-record-runtime-down-message node))
-                                        (core-object "type" "Ready" "status" "False" "reason" "KubeletNotReady"
-                                                     "message" (node-record-runtime-down-message node))
-                                        (node-ready-condition node))
-                                    ;; The standard kubelet pressure conditions, driven by the
-                                    ;; agent's last heartbeat so a pressured node is visible and
-                                    ;; avoidable rather than silently Ready.
-                                    (node-pressure-condition "MemoryPressure" (node-record-memory-pressure node)
-                                                             "KubeletHasInsufficientMemory" "KubeletHasSufficientMemory")
-                                    (node-pressure-condition "DiskPressure" (node-record-disk-pressure node)
-                                                             "KubeletHasDiskPressure" "KubeletHasNoDiskPressure")
-                                    (node-pressure-condition "PIDPressure" (node-record-pid-pressure node)
-                                                             "KubeletHasInsufficientPID" "KubeletHasSufficientPID"))
-               ;; A cloud controller manager's, once it wrote them; else the underlay's.
-               "addresses" (cond ((node-record-status-addresses node)
-                                  (copy-core-object (node-record-status-addresses node)))
-                                 ((and address (plusp (length address)))
-                                  (vector (core-object "type" "InternalIP" "address" address)))
-                                 (t #()))
-               "daemonEndpoints" (core-object "kubeletEndpoint" (core-object "Port" (node-record-kubelet-port node)))
-               ;; The bundled containerd enforces supplementalGroupsPolicy Strict, which the
-               ;; kubelet advertises so the scheduler and users know (KEP-3619).
-               "features" (if (node-record-api-only node)
-                              (core-object)
-                              (core-object "supplementalGroupsPolicy" t))
-               "capacity" (node-resource-list node)
-               "allocatable" (node-resource-list node :allocatable t)
-               ;; What the node's agent reported. An agent too old to report its version
-               ;; shows none, rather than the control plane's: a node that hasn't been
-               ;; upgraded must not look as if it had (podster-igs).
-               "nodeInfo" (core-object "operatingSystem" "linux"
-                                       "architecture" (or (node-record-agent-architecture node) (native-node-architecture))
-                                       "kubeletVersion" (or (node-record-agent-version node) "v0.0.0-unknown")))))))
+               (let ((status
+                   (core-object
+                   "conditions" (vector (if (and (node-record-ready-p node) (node-record-runtime-down-message node))
+                                            (core-object "type" "Ready" "status" "False" "reason" "KubeletNotReady"
+                                                         "message" (node-record-runtime-down-message node))
+                                            (node-ready-condition node))
+                                        ;; The standard kubelet pressure conditions, driven by the
+                                        ;; agent's last heartbeat so a pressured node is visible and
+                                        ;; avoidable rather than silently Ready.
+                                        (node-pressure-condition "MemoryPressure" (node-record-memory-pressure node)
+                                                                 "KubeletHasInsufficientMemory" "KubeletHasSufficientMemory")
+                                        (node-pressure-condition "DiskPressure" (node-record-disk-pressure node)
+                                                                 "KubeletHasDiskPressure" "KubeletHasNoDiskPressure")
+                                        (node-pressure-condition "PIDPressure" (node-record-pid-pressure node)
+                                                                 "KubeletHasInsufficientPID" "KubeletHasSufficientPID"))
+                   ;; A cloud controller manager's, once it wrote them; else the underlay's.
+                   "addresses" (cond ((node-record-status-addresses node)
+                                      (copy-core-object (node-record-status-addresses node)))
+                                     ((and address (plusp (length address)))
+                                      (vector (core-object "type" "InternalIP" "address" address)))
+                                     (t #()))
+                   "daemonEndpoints" (core-object "kubeletEndpoint" (core-object "Port" (node-record-kubelet-port node)))
+                   ;; The bundled containerd enforces supplementalGroupsPolicy Strict, which the
+                   ;; kubelet advertises so the scheduler and users know (KEP-3619).
+                   "features" (if (node-record-api-only node)
+                                  (core-object)
+                                  (core-object "supplementalGroupsPolicy" t))
+                   "capacity" (node-resource-list node)
+                   "allocatable" (node-resource-list node :allocatable t)
+                   ;; What the node's agent reported. An agent too old to report its version
+                   ;; shows none, rather than the control plane's: a node that hasn't been
+                   ;; upgraded must not look as if it had (podster-igs).
+                   "nodeInfo" (core-object "operatingSystem" "linux"
+                                           "architecture" (or (node-record-agent-architecture node) (native-node-architecture))
+                                           "kubeletVersion" (or (node-record-agent-version node) "v0.0.0-unknown")))))
+                 ;; The attachable volumes its agent has mounted, which aren't detached until it unmounts them.
+                 (when (node-record-volumes-in-use node)
+                   (setf (gethash "volumesInUse" status) (coerce (node-record-volumes-in-use node) 'vector)))
+                 status)))))
 
 (defun node-write-input (node method)
   "Return the requested Node object from a typed or JSON PUT, or a patch applied to NODE's view."

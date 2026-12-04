@@ -177,11 +177,55 @@ A changed copy is committed by the caller; an unchanged claim is returned as is.
        (every (lambda (char) (digit-char-p char 16)) (subseq name 4))
        (string= name (string-downcase name))))
 
-(defun reconcile-volume-attachments (store)
-  "Create attachments consumers need and delete those of ours no consumer holds any more.
-Attachments others created, such as a driver's tooling or a test's, are left alone, as
-Kubernetes' attach/detach controller leaves them."
-  (let ((desired (with-store-lock (store) (desired-volume-attachments-unlocked store))))
+(defun csi-unique-volume-name (driver handle)
+  "The unique name the kubelet and the attach/detach controller give a CSI volume."
+  (format nil "kubernetes.io/csi/~A^~A" driver handle))
+
+(defun csi-unique-volume-name-p (name)
+  "True when NAME is a CSI volume's unique name, as a node may report one in use."
+  (and (stringp name) (<= (length name) 1024) (uiop:string-prefix-p "kubernetes.io/csi/" name)
+       (find #\^ name) t))
+
+(defparameter +out-of-service-taint-key+ "node.kubernetes.io/out-of-service")
+
+(defparameter +max-wait-for-unmount-seconds+ 360
+  "How long the attach/detach controller waits for a not-ready node to unmount a volume before
+detaching it anyway: upstream's maxWaitForUnmountDuration of six minutes.")
+
+(defvar *volume-detach-requested* (make-hash-table :test #'equal)
+  "When each VolumeAttachment no consumer needs was first found still mounted, by name.")
+
+(defun node-out-of-service-p (node)
+  "True when NODE carries the node.kubernetes.io/out-of-service taint (KEP-2268)."
+  (some (lambda (taint) (equal +out-of-service-taint-key+ (gethash "key" taint)))
+        (or (node-record-taints node) #())))
+
+(defun volume-attachment-detach-held-p (store attachment now)
+  "True while ATTACHMENT's node still has the volume mounted, as its status.volumesInUse says,
+so the attach/detach controller must not detach it yet. A node that is gone, tainted
+out-of-service, or not ready six minutes after the detach was first wanted holds nothing."
+  (let* ((spec (gethash "spec" attachment))
+         (name (gethash "name" (gethash "metadata" attachment)))
+         (volume-name (gethash "persistentVolumeName" (gethash "source" spec) ))
+         (volume (and volume-name (gethash (core-resource-key "persistentvolumes" nil volume-name)
+                                           (pod-store-resources store))))
+         (source (and volume (gethash "csi" (gethash "spec" volume))))
+         (unique (and source (csi-unique-volume-name (gethash "driver" source) (gethash "volumeHandle" source))))
+         (node (with-store-lock (store) (get-node-unlocked store (gethash "nodeName" spec)))))
+    (if (and node unique (member unique (node-record-volumes-in-use node) :test #'string=)
+             (not (node-out-of-service-p node)))
+        (let ((since (or (gethash name *volume-detach-requested*)
+                         (setf (gethash name *volume-detach-requested*) now))))
+          (or (node-record-ready-p node) (< (- now since) +max-wait-for-unmount-seconds+)))
+        nil)))
+
+(defun reconcile-volume-attachments (store &key (now (get-universal-time)))
+  "Create attachments consumers need and delete those of ours no consumer holds any more,
+once their node has unmounted the volume (volume-attachment-detach-held-p). Attachments
+others created, such as a driver's tooling or a test's, are left alone, as Kubernetes'
+attach/detach controller leaves them."
+  (let ((desired (with-store-lock (store) (desired-volume-attachments-unlocked store)))
+        (held '()))
     (flet ((tolerating-races (thunk)
              (handler-case (funcall thunk)
                (kubernetes-error (condition)
@@ -191,11 +235,17 @@ Kubernetes' attach/detach controller leaves them."
                    (tolerating-races (lambda () (create-core-resource store "volumeattachments" object nil)))))
                desired)
       (dolist (attachment (list-core-resources store "volumeattachments"))
-        (let ((metadata (gethash "metadata" attachment)))
-          (unless (or (gethash (gethash "name" metadata) desired) (gethash "deletionTimestamp" metadata)
-                      (not (gr8s-volume-attachment-name-p (gethash "name" metadata))))
-            (tolerating-races
-             (lambda () (delete-core-resource store "volumeattachments" nil (gethash "name" metadata))))))))))
+        (let* ((metadata (gethash "metadata" attachment)) (name (gethash "name" metadata)))
+          (unless (or (gethash name desired) (gethash "deletionTimestamp" metadata)
+                      (not (gr8s-volume-attachment-name-p name)))
+            (if (volume-attachment-detach-held-p store attachment now)
+                (push name held)
+                (tolerating-races
+                 (lambda () (delete-core-resource store "volumeattachments" nil name)))))))
+      ;; Forget the waits of attachments wanted again or detached.
+      (loop for name in (loop for name being the hash-keys of *volume-detach-requested* collect name)
+            unless (member name held :test #'string=)
+              do (remhash name *volume-detach-requested*)))))
 
 ;;; Node registrations
 

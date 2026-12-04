@@ -2390,7 +2390,14 @@ resource version than the one assigned, and retains a final \"Deleted\" acknowle
 while the server still assigns that UID at that version."
   (let ((pods (list-pods (node-runtime-store node-runtime)))
         (receiver-report (multiple-value-list
-                          (node-runtime-service-receiver-report node-runtime))))
+                          (node-runtime-service-receiver-report node-runtime)))
+        ;; A scan that failed reports nothing, rather than no volumes in use.
+        (volumes-report (if (containerd-runtime-p (node-runtime-runtime node-runtime))
+                            (handler-case (list (gr8s.kubelet::csi-volumes-in-use) t)
+                              (error (condition)
+                                (format *error-output* "gr8s CSI volume scan failed: ~A~%" condition)
+                                (list nil nil)))
+                            (list nil nil))))
     (make-instance
      'gr8s.node.v1::node-status
      :gateway-report-present t
@@ -2416,6 +2423,8 @@ while the server still assigns that UID at that version."
        (handler-case (scan-csi-plugin-registry)
          (error (condition) (format *error-output* "gr8s CSI registry scan failed: ~A~%" condition)))
        (csi-driver-registrations))
+     :volumes-in-use (first volumes-report)
+     :volumes-in-use-present (second volumes-report)
      :volume-expansions
      (when (containerd-runtime-p (node-runtime-runtime node-runtime))
        (handler-case

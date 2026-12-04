@@ -1089,3 +1089,61 @@
           (is (null (gethash "conditions" status))))
         ;; Once the claim shows it, nothing is reported.
         (is (null (gr8s.kubelet::expand-csi-volumes store)))))))
+
+;; KEP-3756 and KEP-2268: a volume is detached only once its node has unmounted it, as its
+;; status.volumesInUse says, unless the node is out of service or long not ready.
+(test attachments-wait-for-the-node-to-stop-using-the-volume
+  (with-temporary-store (store path)
+    (values path)
+    (clrhash gr8s.resources::*volume-detach-requested*)
+    (ready-node store "worker-a" "a" "10.64.0.0/20")
+    (gr8s.resources::create-core-resource store "persistentvolumes" (csi-test-volume "pv") nil)
+    (gr8s.resources::create-core-resource store "persistentvolumeclaims" (storage-test-claim "claim") "default")
+    (gr8s.resources::reconcile-storage-bindings store)
+    (let ((pod (create-pod store (storage-test-pod "consumer" "claim")))
+          (name (gr8s.resources::volume-attachment-name "csi.example.test" "disk-1" "worker-a"))
+          (unique "kubernetes.io/csi/csi.example.test^disk-1"))
+      (gr8s.controllers::schedule-pod store pod)
+      (gr8s.resources::reconcile-volume-attachments store :now 1000)
+      (is-true (gr8s.resources::get-core-resource store "volumeattachments" nil name))
+      ;; The node reports the volume mounted, which its Node shows.
+      (is-true (gr8s.controllers::record-node-volumes-in-use store "worker-a" (list unique unique)))
+      (is (null (gr8s.controllers::record-node-volumes-in-use store "worker-a" (list unique))))
+      (is (equalp (vector unique)
+                  (gethash "volumesInUse" (gethash "status" (gr8s.resources::node-api-object
+                                                             (gr8s.controllers::get-node store "worker-a"))))))
+      ;; Persisted, so a restarted control plane still holds the detach.
+      (is (equal (list unique)
+                 (gr8s.model::node-record-volumes-in-use
+                  (gr8s.store::parse-node-record
+                   (gr8s.store::node-record-to-object (gr8s.controllers::get-node store "worker-a"))))))
+      (is (gr8s.resources::csi-unique-volume-name-p unique))
+      (is (not (gr8s.resources::csi-unique-volume-name-p "kubernetes.io/host-path/x")))
+      ;; The Pod goes, but the volume is still mounted: no detach, however long, while the node is ready.
+      (gr8s.store::remove-pod store "default" "consumer")
+      (gr8s.resources::reconcile-volume-attachments store :now 1100)
+      (gr8s.resources::reconcile-volume-attachments store :now 5000)
+      (is-true (gr8s.resources::get-core-resource store "volumeattachments" nil name))
+      ;; Not ready, it is detached six minutes after the detach was first wanted.
+      (setf (gr8s.model::node-record-ready-p (gr8s.controllers::get-node store "worker-a")) nil)
+      (gr8s.resources::reconcile-volume-attachments store :now 1400)
+      (is-true (gr8s.resources::get-core-resource store "volumeattachments" nil name))
+      (gr8s.resources::reconcile-volume-attachments store :now 1461)
+      (is (null (ignore-errors (gr8s.resources::get-core-resource store "volumeattachments" nil name))))
+      (is (zerop (hash-table-count gr8s.resources::*volume-detach-requested*)))
+      ;; An out-of-service node, or one that no longer reports the volume, holds nothing.
+      (let ((node (gr8s.controllers::get-node store "worker-a"))
+            (attachment (gr8s.resources::core-object
+                         "metadata" (gr8s.resources::core-object "name" name)
+                         "spec" (gr8s.resources::core-object
+                                 "nodeName" "worker-a"
+                                 "source" (gr8s.resources::core-object "persistentVolumeName" "pv")))))
+        (setf (gr8s.model::node-record-ready-p node) t)
+        (is-true (gr8s.resources::volume-attachment-detach-held-p store attachment 2000))
+        (setf (gr8s.model::node-record-taints node)
+              (vector (gr8s.resources::core-object "key" "node.kubernetes.io/out-of-service" "effect" "NoExecute")))
+        (is-false (gr8s.resources::volume-attachment-detach-held-p store attachment 2000))
+        (setf (gr8s.model::node-record-taints node) #())
+        (gr8s.controllers::record-node-volumes-in-use store "worker-a" nil)
+        (is-false (gr8s.resources::volume-attachment-detach-held-p store attachment 2000))
+        (is (null (gethash "volumesInUse" (gethash "status" (gr8s.resources::node-api-object node)))))))))

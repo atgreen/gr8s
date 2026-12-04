@@ -1254,6 +1254,21 @@ connecting, which its Node advertises. An agent too old to report them sends the
             (publish-node-change-unlocked store old node)
             added))))))
 
+(defun record-node-volumes-in-use (store node-name names)
+  "Record the attachable volumes NODE-NAME's agent reports mounted (NAMES), as the kubelet
+   sets status.volumesInUse, persisting only a change. Returns true when they changed."
+  (let ((names (sort (remove-duplicates (copy-list names) :test #'string=) #'string<)))
+    (with-store-lock (store)
+      (let ((node (get-node-unlocked store node-name)))
+        (when (and node (not (equal names (node-record-volumes-in-use node))))
+          (let ((updated (copy-node-record node))
+                (old (node-api-object node)))
+            (setf (node-record-volumes-in-use updated) names)
+            (persist-node store updated)
+            (setf (node-record-volumes-in-use node) names)
+            (publish-node-change-unlocked store old node)
+            t))))))
+
 (defun record-node-provider-id (store node-name provider-id)
   "Persist the PROVIDER-ID NODE-NAME's agent reported, if the Node has none yet. A
    Node's providerID is set once: a different one reported later is ignored, as

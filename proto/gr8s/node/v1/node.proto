@@ -269,6 +269,11 @@ message NodeStatus {
   // failed to (KEP-284, KEP-3107), until the control plane records the claim's
   // new capacity. The server checks each one against a Pod on this node.
   repeated VolumeExpansion volume_expansions = 15;
+  // The attachable volumes this node has mounted, as the kubelet's
+  // status.volumesInUse names them (kubernetes.io/csi/DRIVER^HANDLE), in full when
+  // volumes_in_use_present is set. Short Pod status updates leave both unset.
+  repeated string volumes_in_use = 16;
+  bool volumes_in_use_present = 17;
 }
 
 message VolumeExpansion {

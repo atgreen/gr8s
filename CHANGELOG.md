@@ -18,6 +18,16 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- CSI volumes are no longer detached while still mounted (KEP-3756). Nodes report the
+  volumes they have mounted as `status.volumesInUse`, and a VolumeAttachment no Pod
+  needs is kept until the node has unmounted the volume, the Node is tainted
+  `node.kubernetes.io/out-of-service`, or it has been not ready for six minutes.
+  Previously a volume was detached as soon as its Pod ended, even when a force-deleted
+  Pod still had it mounted.
+- Terminating Pods on a not-ready Node tainted `node.kubernetes.io/out-of-service` are
+  force-deleted and marked Failed (`DeletionByPodGC`), as upstream's Pod garbage
+  collector does after a non-graceful node shutdown (KEP-2268). Previously they stayed
+  `Terminating` until someone force-deleted them.
 - API Priority and Fairness queues requests fairly (KEP-1040). A request's flow, its
   FlowSchema and `distinguisherMethod` user or namespace, is shuffle-sharded onto
   `handSize` of its priority level's `queues` and joins the shortest, and a freed seat
