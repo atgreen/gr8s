@@ -162,6 +162,9 @@ meaning to.
 
 ### Fixed
 
+- `/metrics/resources` serves kube-scheduler's `kube_pod_resource_request` and
+  `kube_pod_resource_limit` for every Pod that hasn't finished (KEP-1748), with
+  upstream's labels (namespace, node, pod, priority, resource, scheduler, unit).
 - A replicated node enrollment publishes its Node outside any write transaction of the
   thread applying it, as the store's other replicated installs do. It meant to, but
   bound a different symbol (`gr8s.controllers::*core-write-active*`) from the store's,

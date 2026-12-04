@@ -107,3 +107,45 @@ attempts of Pods no longer waiting."
          "[STABLE] Scheduling attempt latency in seconds (scheduling algorithm + binding)"
          (loop for result being the hash-keys of (scheduler-metrics-attempt-latencies metrics) using (hash-value histogram)
                collect (cons (list (cons "profile" "default-scheduler") (cons "result" result)) histogram)))))))
+
+;;; /metrics/resources (KEP-1748)
+
+(defun pod-resource-metric-unit (resource)
+  "Return the unit kube-scheduler's resource metrics give RESOURCE."
+  (cond ((equal resource "cpu") "cores")
+        ((or (member resource '("memory" "storage" "ephemeral-storage") :test #'equal)
+             (uiop:string-prefix-p "hugepages-" resource))
+         "bytes")
+        (t "")))
+
+(defun scheduler-resource-metrics-text (store)
+  "Render kube-scheduler's /metrics/resources: kube_pod_resource_request and kube_pod_resource_limit
+for every Pod that hasn't finished, from its effective requests and limits, as upstream does."
+  (let ((requests nil) (limits nil))
+    (with-store-lock (store)
+      (loop for pod being the hash-values of (pod-store-pods store)
+            for spec = (gethash "spec" (pod-to-object pod))
+            unless (terminal-pod-phase-p (gethash (pod-uid pod) (pod-store-pod-observed-phases store)))
+              do (multiple-value-bind (pod-requests pod-limits) (gr8s.kubelet::pod-spec-resource-totals spec)
+                   (flet ((samples (table)
+                            (loop for resource being the hash-keys of table using (hash-value amount)
+                                  when (and (realp amount) (plusp amount))
+                                    collect (list (list (cons "namespace" (pod-namespace pod))
+                                                        (cons "node" (or (pod-node-name pod) ""))
+                                                        (cons "pod" (pod-name pod))
+                                                        (cons "priority" (let ((priority (gethash "priority" spec)))
+                                                                           (if (integerp priority) (princ-to-string priority) "")))
+                                                        (cons "resource" resource)
+                                                        (cons "scheduler" (let ((name (gethash "schedulerName" spec)))
+                                                                            (if (stringp name) name "default-scheduler")))
+                                                        (cons "unit" (pod-resource-metric-unit resource)))
+                                                  amount))))
+                     (setf requests (append (samples pod-requests) requests)
+                           limits (append (samples pod-limits) limits))))))
+    (with-output-to-string (out)
+      (write-prometheus-family out "kube_pod_resource_limit"
+                               "[STABLE] Resources limit for workloads on the cluster, broken down by pod. This shows the resource usage the scheduler and kubelet expect per pod for resources along with the unit for the resource if any."
+                               "gauge" limits)
+      (write-prometheus-family out "kube_pod_resource_request"
+                               "[STABLE] Resources requested by workloads on the cluster, broken down by pod. This shows the resource usage the scheduler and kubelet expect per pod for resources along with the unit for the resource if any."
+                               "gauge" requests))))

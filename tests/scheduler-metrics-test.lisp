@@ -46,3 +46,14 @@
       (gr8s.controllers::note-scheduling-attempt "gone" 1000 "unschedulable" 0.001 nil :metrics metrics)
       (gr8s.controllers::scheduler-pending-pod-counts store :metrics metrics)
       (is (zerop (hash-table-count (gr8s.controllers::scheduler-metrics-pods metrics)))))))
+
+;; KEP-1748: kube-scheduler's /metrics/resources reports each unfinished Pod's requests and limits.
+(test scheduler-resource-metrics-report-pod-requests-and-limits
+  (with-temporary-store (store path)
+    (values path)
+    (create-pod store (policy-test-pod "sized" :requests '("cpu" "500m" "memory" "64Mi") :limits '("memory" "128Mi")))
+    (let ((text (gr8s.controllers::scheduler-resource-metrics-text store)))
+      (is (search "# TYPE kube_pod_resource_request gauge" text))
+      (is (search "kube_pod_resource_request{namespace=\"team\",node=\"\",pod=\"sized\",priority=\"\",resource=\"cpu\",scheduler=\"default-scheduler\",unit=\"cores\"} 0.5" text))
+      (is (search "resource=\"memory\",scheduler=\"default-scheduler\",unit=\"bytes\"} 6.7108864e+07" text))
+      (is (search "kube_pod_resource_limit{namespace=\"team\",node=\"\",pod=\"sized\",priority=\"\",resource=\"memory\",scheduler=\"default-scheduler\",unit=\"bytes\"} 1.34217728e+08" text)))))
