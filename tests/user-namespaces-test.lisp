@@ -92,3 +92,48 @@
     (let ((text (gr8s.kubelet::kubelet-instrumentation-text)))
       (is (search (format nil "kubelet_started_user_namespaced_pods_total 2~%") text))
       (is (search (format nil "kubelet_started_user_namespaced_pods_errors_total 1~%") text)))))
+
+(test user-namespaces-use-the-kubelet-users-subordinate-ids
+  ;; As getKubeletMappings: getsubids' one line, the same for UIDs and GIDs.
+  (is (equal '(131072 7208960) (multiple-value-list (gr8s.kubelet::parse-getsubids-output (format nil "0: kubelet 131072 7208960~%")))))
+  (signals error (gr8s.kubelet::parse-getsubids-output (format nil "0: kubelet 1 2~%1: kubelet 3 4~%")))
+  (signals error (gr8s.kubelet::parse-getsubids-output "0: kubelet 1"))
+  (let* ((root (uiop:ensure-directory-pathname
+                (format nil "/tmp/gr8s-subids-~36R" (random (expt 36 8) (make-random-state t)))))
+         (script (namestring (merge-pathnames "getsubids" root)))
+         (saved (list gr8s.kubelet::*user-namespace-ids-per-pod* gr8s.kubelet::*user-namespace-first-id*
+                      gr8s.kubelet::*user-namespace-id-count*)))
+    (ensure-directories-exist root)
+    (flet ((ids (uids &optional (gids uids))
+             (with-open-file (out script :direction :output :if-exists :supersede)
+               (format out "#!/bin/sh~%if [ \"$1\" = -g ]; then echo '0: kubelet ~A'; else echo '0: kubelet ~A'; fi~%" gids uids))
+             (sb-posix:chmod script #o755)))
+      (unwind-protect
+           (let ((gr8s.kubelet::*getsubids-command* script)
+                 (gr8s.kubelet::*kubelet-user-p* (constantly t)))
+             ;; The kubelet user's range: 110 Pods' worth from 131072.
+             (ids "131072 7208960")
+             (is (equal '(131072 7208960) (multiple-value-list (gr8s.kubelet::configure-user-namespace-ids))))
+             (let ((runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root root)))
+               (is (= 131072 (gr8s.kubelet::containerd-user-namespace-host-id runtime "uid-a")))
+               (is (= 196608 (gr8s.kubelet::containerd-user-namespace-host-id runtime "uid-b"))))
+             ;; Mismatched, misaligned or too small ranges stop the node, as they stop the kubelet.
+             (ids "131072 7208960" "196608 7208960")
+             (signals error (gr8s.kubelet::configure-user-namespace-ids))
+             (ids "100000 7208960")
+             (signals error (gr8s.kubelet::configure-user-namespace-ids))
+             (ids "131072 65536")
+             (signals error (gr8s.kubelet::configure-user-namespace-ids))
+             ;; idsPerPod sets the block size.
+             (ids "262144 14417920")
+             (gr8s.kubelet::configure-user-namespace-ids :ids-per-pod 131072)
+             (is (= 131072 gr8s.kubelet::*user-namespace-ids-per-pod*))
+             (signals error (gr8s.kubelet::configure-user-namespace-ids :ids-per-pod 1000))
+             ;; No kubelet user: every ID from idsPerPod up, as before.
+             (let ((gr8s.kubelet::*kubelet-user-p* (constantly nil)))
+               (is (equal (list 65536 (- (expt 2 32) 65536))
+                          (multiple-value-list (gr8s.kubelet::configure-user-namespace-ids))))))
+        (setf gr8s.kubelet::*user-namespace-ids-per-pod* (first saved)
+              gr8s.kubelet::*user-namespace-first-id* (second saved)
+              gr8s.kubelet::*user-namespace-id-count* (third saved))
+        (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))

@@ -170,6 +170,13 @@ queries as well: `?query=kubelet` reads a service's journal with `journalctl`, o
 log file under `/var/log` when the journal has no such unit, and `?query=/messages` a
 file; `sinceTime`, `untilTime`, `tailLines`, `pattern` and `boot` narrow a journal read.
 
+A Pod with `hostUsers: false` gets its own block of host IDs, as the kubelet gives
+it. The blocks come from the subordinate IDs `getsubids` reports for the host user
+`kubelet`, or from 65536 up when there is no such user or no `getsubids`. A node whose
+range isn't whole blocks, or can't serve 110 Pods, refuses to start, as the kubelet
+does. `--user-namespaces-ids-per-pod` (a multiple of 65536), the kubelet's
+`userNamespaces.idsPerPod`, sets the block size.
+
 A Pod may set the kubelet's safe sysctls. `gr8s serve` and `gr8s agent` take
 `--allowed-unsafe-sysctls`, the kubelet's `allowedUnsafeSysctls`: a comma-separated
 list of names or prefixes ending in `*`, each of which must be namespaced
