@@ -9,6 +9,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- ResourceClaim `status.devices` entries are validated as upstream (KEP-4817): each must
+  name a device the claim has allocated, once, with at most 8 conditions, `data` within
+  10 KiB, and `networkData` within its limits (an interface name of up to 256 bytes, up
+  to 16 IPs in CIDR form). Any entries were accepted.
 - A container's status reports `user.linux` (the uid, gid and supplemental groups its
   process really has, as the runtime reports them), and nodes that run Pods publish
   `status.features.supplementalGroupsPolicy: true`, as upstream (KEP-3619). Neither
