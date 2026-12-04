@@ -142,7 +142,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 |---|---|---|---|---|---|
 | W59 | [2885](https://kep.k8s.io/2885) | Field validation for merge and strategic-merge patches; workload rules as upstream | `src/apiserver/core-resource-http.lisp`, `workload-resources.lisp` | S | open |
 | W60 | [365](https://kep.k8s.io/365) | Paging for Nodes and APIServices; Pod pages as a snapshot | `src/apiserver/node-watch.lisp`, `http.lisp` | S | done: Nodes page; APIServices still list whole, and Node and Pod pages are not snapshots |
-| W61 | [555](https://kep.k8s.io/555) | Apply to `/scale` and the remaining status subresources | `src/apiserver/workload-http.lisp`, `crd-http.lisp`, `policy-http.lisp` | S | open |
+| W61 | [555](https://kep.k8s.io/555) | Apply to `/scale` and the remaining status subresources | `src/apiserver/workload-http.lisp`, `crd-http.lisp`, `policy-http.lisp` | S | done: workload /scale; custom resources' /scale and the other status subresources still refuse apply |
 | W62 | [1393](https://kep.k8s.io/1393) | Default binding of `system:service-account-issuer-discovery` to `system:serviceaccounts` | `src/resources/service-account.lisp` | S | done |
 | W63 | [2579](https://kep.k8s.io/2579) | Pod Security warnings for workload templates and namespace label changes; exemptions configurable | `src/apiserver/pod-security-admission.lisp` | M | open |
 | W64 | [1904](https://kep.k8s.io/1904) | Pod and Node watches resume across restarts | `src/store/journal.lisp` | M | open |
@@ -1014,7 +1014,7 @@ still alpha. 1539's and 1797's `kep.yaml` name their gates differently
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [555](https://kep.k8s.io/555) | Server-side apply | `src/apiserver/server-side-apply.lisp`: managed fields, conflicts until forced, list types and map keys, update managers; built-in, custom and Pod and workload status. **Tests:** `server-side-apply-test.lisp` `apply-reports-conflicts-between-managers-until-forced`, `map-lists-merge-by-key-and-prune-only-what-a-manager-owned`. | Apply to `/scale` (workloads and custom resources), `nodes/status`, `resourcequotas/status`, CSR `/status` and `/approval`, and CRD `/status` answers 415. Scale writes record no manager. No CBOR apply. |
+| [555](https://kep.k8s.io/555) | Server-side apply | `src/apiserver/server-side-apply.lisp`: managed fields, conflicts until forced, list types and map keys, update managers; built-in, custom and Pod and workload status. **Tests:** `server-side-apply-test.lisp` `apply-reports-conflicts-between-managers-until-forced`, `map-lists-merge-by-key-and-prune-only-what-a-manager-owned`. A workload's `/scale` takes apply, owning `spec.replicas` under subresource `scale`, and its Scale writes record their manager (`scale-apply-owns-replicas-and-scale-writes-record-a-manager`). | Apply to custom resources' `/scale`, `nodes/status`, `resourcequotas/status`, CSR `/status` and `/approval`, and CRD `/status` answers 415, and custom resources' Scale writes record no manager. No CBOR apply. |
 | [1693](https://kep.k8s.io/1693) | Deprecated API warnings | Warning headers exist (`field-validation.lisp` `add-warning-header`), and webhook warnings are relayed. A request for a deprecated CRD version warns with its `deprecationWarning`, or upstream's default naming the version to use (`crd-http.lisp` `crd-deprecation-warning`). **Test:** `crd-api-test.lisp` `deprecated-crd-versions-warn-their-clients`. | No `apiserver_requested_deprecated_apis` metric. |
 
 ### Missing

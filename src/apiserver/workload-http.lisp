@@ -113,6 +113,27 @@ An APPLIED write brings the ownership it recorded; any other write's manager com
           (unless dry-run (commit-core-resources store resources revision)))
         copy))))
 
+(defun workload-scale-apply-configuration (resource namespace name)
+  "Read an applied autoscaling/v1 Scale and return it as the parent's own configuration: its
+spec.replicas, which is all a Scale apply can own."
+  (let ((scale (parse-yaml (hunchentoot:raw-post-data :force-text t))))
+    (unless (and (hash-table-p scale) (equal "autoscaling/v1" (gethash "apiVersion" scale))
+                 (equal "Scale" (gethash "kind" scale)))
+      (core-resource-error 400 "BadRequest" "Expected autoscaling/v1 Scale"))
+    (let ((metadata (gethash "metadata" scale)))
+      (when (and (hash-table-p metadata) (gethash "name" metadata) (not (equal name (gethash "name" metadata))))
+        (core-resource-error 400 "BadRequest" "the name of the object (~A) does not match the name on the URL (~A)"
+                             (gethash "name" metadata) name))
+      (when (and (hash-table-p metadata) (nth-value 1 (gethash "managedFields" metadata)))
+        (core-resource-error 400 "BadRequest" "metadata.managedFields must be nil")))
+    (let* ((spec (gethash "spec" scale))
+           (replicas (and (hash-table-p spec) (gethash "replicas" spec))))
+      (unless (or (null replicas) (and (integerp replicas) (<= 0 replicas 2147483647)))
+        (core-resource-error 422 "Invalid" "spec.replicas: Invalid value: must be a non-negative int32"))
+      (core-object "apiVersion" (core-resource-api-version resource) "kind" (core-resource-kind resource)
+                   "metadata" (core-object "name" name)
+                   "spec" (if replicas (core-object "replicas" replicas) (core-object))))))
+
 (defun dispatch-workload-subresource (store path method)
   "Serve independently authorized scale and status without accepting spec writes through status."
   (destructuring-bind (resource namespace name subresource) (workload-subresource-route path)
@@ -122,12 +143,22 @@ An APPLIED write brings the ownership it recorded; any other write's manager com
            (schema (template-schema (if scale "io.k8s.api.autoscaling.v1.Scale"
                                        (workload-schema-name resource "")))))
       (cond ((eq method :get) (json-response representation))
+            ;; Server-side apply of a Scale owns the parent's spec.replicas under subresource scale,
+            ;; conflicting with other managers of it until forced, as upstream (KEP-555).
+            ((and scale (eq method :patch) (equal (request-media-type) "application/apply-patch+yaml"))
+             (let ((configuration (workload-scale-apply-configuration resource namespace name))
+                   (manager (apply-field-manager)) (force (apply-force-p)))
+               (json-response
+                (workload-scale-object
+                 (update-core-resource store resource namespace name
+                                       (lambda (current) (apply-merge current configuration resource manager force "scale"))
+                                       :dry-run (core-resource-dry-run-p))))))
             ((member method '(:put :patch))
              (let* ((dry-run (core-resource-dry-run-p))
                     (applied (and (not scale) (eq method :patch)
                                   (equal (request-media-type) "application/apply-patch+yaml")))
                     ;; An apply records its own ownership; only other status writes are Update managers.
-                    (*apply-update-manager* (unless (or scale applied) (list (apply-default-manager) "status")))
+                    (*apply-update-manager* (unless applied (list (apply-default-manager) (if scale "scale" "status"))))
                     (input (admit-subresource-write store resource subresource namespace name
                                                     (if applied
                                                         (workload-applied-status-input resource namespace name representation)

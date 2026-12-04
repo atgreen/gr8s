@@ -9,6 +9,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A workload's `/scale` accepts server-side apply, as upstream (KEP-555): an applied
+  Scale owns the parent's `spec.replicas` under subresource `scale`, conflicting with its
+  other managers until forced, and an ordinary Scale write records its manager. Apply
+  to `/scale` answered 415.
 - A `kubernetes.io/service-account-token` Secret created by hand is filled in, as
   upstream's tokens controller fills it (KEP-2799): a non-expiring token, `ca.crt` and
   `namespace`. The token authenticates to the API server only while its Secret exists,
