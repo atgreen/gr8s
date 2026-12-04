@@ -9,6 +9,9 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- The kubelet Summary API (`/stats/summary`) reports the node's pressure stall
+  information, as upstream (KEP-4205): `psi` on its `cpu` and `memory`, and an `io`
+  section, from `/proc/pressure`; `only_cpu_and_memory` leaves `io` out.
 - `metrics.k8s.io/v1` is served beside `v1beta1`, and preferred, as KEP-5207 defines
   the API; a client asking only for `v1` got 404.
 - ResourceClaim `status.devices` entries are validated as upstream (KEP-4817): each must

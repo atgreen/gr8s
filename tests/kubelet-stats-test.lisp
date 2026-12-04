@@ -198,3 +198,27 @@ only_cpu_and_memory leaves out the whole of it."
     ;; It serializes as JSON a client can read back.
     (is (= 2 (length (gethash "containers"
                               (aref (gethash "pods" (com.inuoe.jzon:parse (com.inuoe.jzon:stringify summary))) 0)))))))
+
+;; KEP-4205: the Summary API reports the node's pressure stall information.
+(test node-pressure-reaches-the-summary-api
+  (let ((root (uiop:ensure-directory-pathname (format nil "/tmp/gr8s-psi-~D/" (random 1000000000)))))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist (merge-pathnames "pressure/" root))
+           (dolist (name '("cpu" "memory" "io"))
+             (with-open-file (out (merge-pathnames (format nil "pressure/~A" name) root) :direction :output :if-exists :supersede)
+               (format out "some avg10=1.50 avg60=0.75 avg300=0.25 total=12345~%full avg10=0.00 avg60=0.00 avg300=0.00 total=678~%")))
+           (let* ((usage (gr8s.kubelet::measure-node-pressure
+                          (gr8s.kubelet::make-kubelet-usage :time 1793729722000000000 :cpu-core-nanoseconds 5
+                                                            :memory-working-set 10)
+                          :proc-root root))
+                  (stats (gr8s.kubelet::make-kubelet-node-stats :name "node-a" :start-time 0 :usage usage :pods nil))
+                  (node (gethash "node" (gr8s.kubelet::kubelet-stats-summary-object stats)))
+                  (cpu (gethash "psi" (gethash "cpu" node))))
+             (is (= 12345 (gethash "total" (gethash "some" cpu))))
+             (is (= 1.5d0 (gethash "avg10" (gethash "some" cpu))))
+             (is (= 678 (gethash "total" (gethash "full" (gethash "psi" (gethash "memory" node))))))
+             (is (hash-table-p (gethash "psi" (gethash "io" node))))
+             ;; only_cpu_and_memory leaves IO out.
+             (is (null (gethash "io" (gethash "node" (gr8s.kubelet::kubelet-stats-summary-object stats :cpu-and-memory-only t)))))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
