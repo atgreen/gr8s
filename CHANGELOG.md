@@ -23,6 +23,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- User-namespaced Pods (`hostUsers: false`) get their host IDs from the subordinate
+  range `getsubids` reports for the host user `kubelet`, as the kubelet does (KEP-127).
+  A range that isn't whole blocks or can't serve 110 Pods stops the node starting.
+  `--user-namespaces-ids-per-pod` sets the kubelet's `userNamespaces.idsPerPod`.
+  Previously every node used IDs from 65536 up, which could overlap other host users'
+  subordinate ranges.
 - API Priority and Fairness lends and borrows seats (KEP-1040). A priority level may
   lend `lendablePercent` of its seats while it isn't using them, and borrow up to
   `borrowingLimitPercent` more (no limit when that is unset). A level with

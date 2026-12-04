@@ -507,6 +507,11 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--serialize-image-pulls must be true or false"))
                 (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--user-namespaces-ids-per-pod")
+                (let ((ids (ignore-errors (parse-integer value))))
+                  (unless (and ids (plusp ids) (zerop (mod ids 65536)))
+                    (error "--user-namespaces-ids-per-pod must be a positive multiple of 65536"))
+                  (setf (getf options :user-namespaces-ids-per-pod) ids)))
                ((string= option "--enable-system-log-query")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--enable-system-log-query must be true or false"))
@@ -794,6 +799,11 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--serialize-image-pulls must be true or false"))
                 (setf (getf options :serialize-image-pulls) (string= value "true")))
+               ((string= option "--user-namespaces-ids-per-pod")
+                (let ((ids (ignore-errors (parse-integer value))))
+                  (unless (and ids (plusp ids) (zerop (mod ids 65536)))
+                    (error "--user-namespaces-ids-per-pod must be a positive multiple of 65536"))
+                  (setf (getf options :user-namespaces-ids-per-pod) ids)))
                ((string= option "--enable-system-log-query")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--enable-system-log-query must be true or false"))
@@ -2825,6 +2835,10 @@ podPidsLimit."
     ((getf options :runtime-object)
      (values (getf options :runtime-object) nil))
     ((string= (getf options :runtime) "containerd")
+     ;; As the kubelet's userns manager: Pods' user namespaces use the user kubelet's
+     ;; subordinate IDs, and a node whose IDs can't serve them doesn't start.
+     (gr8s.kubelet::configure-user-namespace-ids
+      :ids-per-pod (or (getf options :user-namespaces-ids-per-pod) 65536))
      (if (string= (getf options :containerd-mode) "managed")
          (let* ((state-directory
                   (uiop:ensure-directory-pathname
