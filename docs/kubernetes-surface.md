@@ -156,6 +156,13 @@ Images are pulled one at a time, as upstream's kubelet does by default
 `--max-parallel-image-pulls N`, the kubelet's `maxParallelImagePulls`, to cap
 how many run at once; a pull waiting for its turn shows as still pulling.
 
+The kubelet's `/logs/` (through `/api/v1/nodes/<node>/proxy/logs/`) serves the node's
+`/var/log`. `gr8s serve` and `gr8s agent` take `--enable-system-log-query true`, the
+kubelet's `enableSystemLogQuery` (off by default, as upstream), to answer node log
+queries as well: `?query=kubelet` reads a service's journal with `journalctl`, or its
+log file under `/var/log` when the journal has no such unit, and `?query=/messages` a
+file; `sinceTime`, `untilTime`, `tailLines`, `pattern` and `boot` narrow a journal read.
+
 A Pod may set the kubelet's safe sysctls. `gr8s serve` and `gr8s agent` take
 `--allowed-unsafe-sysctls`, the kubelet's `allowedUnsafeSysctls`: a comma-separated
 list of names or prefixes ending in `*`, each of which must be namespaced

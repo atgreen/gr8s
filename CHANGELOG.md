@@ -7,6 +7,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- The kubelet answers node log queries (KEP-2258) when `gr8s serve` or `gr8s agent` is
+  given `--enable-system-log-query true`, upstream's `enableSystemLogQuery`:
+  `/api/v1/nodes/<node>/proxy/logs/?query=kubelet` reads a service's journal, or its log
+  file under `/var/log`, and `?query=/messages` a file, with `sinceTime`, `untilTime`,
+  `tailLines`, `pattern` and `boot`, validated as upstream. Previously the query was
+  ignored and the `/var/log` listing served.
+
 ### Fixed
 
 - CSI volumes get a Pod's `fsGroup` as the CSIDriver's `fsGroupPolicy` says (KEP-2317):
