@@ -220,6 +220,30 @@
                                                                                               (claim-volume-name store "grows")))))))))
     (values path)))
 
+;; KEP-1790: after an expansion the volume hasn't made, the request may come back down to more
+;; than the claim's capacity, but not to it or below.
+(test claims-recover-from-an-expansion-by-lowering-the-request
+  (with-temporary-store (store path)
+    (let ((class (nfs-class :name "growing")))
+      (setf (gethash "allowVolumeExpansion" class) t)
+      (gr8s.resources::create-core-resource store "storageclasses" class nil))
+    (gr8s.resources::create-core-resource store "persistentvolumeclaims" (storage-test-claim "grows" :class "growing") "default")
+    (gr8s.resources::reconcile-storage-bindings store)
+    (flet ((resize (capacity)
+             (gr8s.resources::update-core-resource
+              store "persistentvolumeclaims" "default" "grows"
+              (lambda (old)
+                (let ((claim (gr8s.resources::copy-core-object old)))
+                  (setf (gethash "storage" (gethash "requests" (gethash "resources" (gethash "spec" claim)))) capacity)
+                  claim)))))
+      (is (equal "1Gi" (gethash "storage" (gethash "capacity" (gethash "status" (claim-object store "grows"))))))
+      ;; The expansion is asked for but not yet made, so the capacity stays at 1Gi.
+      (resize "10Gi")
+      (is-true (resize "3Gi"))
+      (signals kubernetes-error (resize "1Gi"))
+      (signals kubernetes-error (resize "500Mi")))
+    (values path)))
+
 (test default-class-is-seeded-once-and-stays-deleted
   (with-temporary-store (store path)
     (gr8s.resources::seed-default-storage-class store path :path "/srv/volumes")

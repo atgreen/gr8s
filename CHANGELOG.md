@@ -9,6 +9,9 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A bound claim's storage request may come back down after an expansion the volume
+  couldn't make, to anything more than its `status.capacity`, as upstream (KEP-1790).
+  Any decrease was refused, so a failed expansion couldn't be walked back.
 - Pod Security admission warns about workload templates and existing Pods, as upstream
   (KEP-2579): a Deployment, ReplicaSet, StatefulSet, DaemonSet, ReplicationController,
   Job, CronJob or PodTemplate whose Pod template violates its namespace's `warn` level

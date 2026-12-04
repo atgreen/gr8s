@@ -370,10 +370,17 @@ PersistentVolumeClaim, and when both are set they must name the same object."
                   (core-resource-error 422 "Invalid" "PersistentVolumeClaim storageClassName is immutable"))
                 (when (and (gethash "volumeName" old) (not (equal (gethash "volumeName" old) (gethash "volumeName" new))))
                   (core-resource-error 422 "Invalid" "PersistentVolumeClaim volumeName is immutable once assigned"))
+                ;; As upstream (KEP-1790): a request may come back down after an expansion the volume
+                ;; couldn't make, but only to more than the claim's actual capacity.
                 (when (and (gethash "volumeName" old)
                            (< (storage-quantity (gethash "storage" (gethash "requests" (gethash "resources" new))) "storage request")
-                         (storage-quantity (gethash "storage" (gethash "requests" (gethash "resources" old))) "storage request")))
-                  (core-resource-error 422 "Invalid" "PersistentVolumeClaim storage requests cannot shrink"))
+                              (storage-quantity (gethash "storage" (gethash "requests" (gethash "resources" old))) "storage request")))
+                  (let ((capacity (gethash "storage" (gethash "capacity" (gethash "status" before (core-object)) (core-object)))))
+                    (unless (and capacity
+                                 (> (storage-quantity (gethash "storage" (gethash "requests" (gethash "resources" new))) "storage request")
+                                    (storage-quantity capacity "status.capacity")))
+                      (core-resource-error 422 "Invalid"
+                                           "spec.resources.requests.storage: Forbidden: field can not be less than status.capacity"))))
                 (when (and (gethash "volumeName" old)
                            (> (storage-quantity (gethash "storage" (gethash "requests" (gethash "resources" new))) "storage request")
                               (storage-quantity (gethash "storage" (gethash "requests" (gethash "resources" old))) "storage request"))
