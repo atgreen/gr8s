@@ -7,6 +7,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A Gr8Run token credential takes `readPaths`: paths its token reaches for `GET` and
+  `HEAD` only, beside its `paths` for any method. It is a second match of the same
+  SecurityProfile rule, so the one stand-in carries it. multigr8 uses it to let `gh
+  auth status` read `GET /user` without letting a session change the account.
+
 ### Fixed
 
 - `metrics.k8s.io/v1` is served beside `v1beta1`, and preferred, as KEP-5207 defines

@@ -19,7 +19,7 @@
 
 (defparameter +gr8run-credential-fields+
   '("secretRef" "keySecretRef" "knownHostsSecretRef" "hosts" "header" "template" "env"
-    "prefix" "ttl" "kind" "user" "ports" "namespaces" "paths" "methods" "login"))
+    "prefix" "ttl" "kind" "user" "ports" "namespaces" "paths" "methods" "readPaths" "login"))
 
 (defparameter +gr8run-credential-kinds+ '("clientCertificate" "sshKey" "signingKey"))
 
@@ -75,7 +75,7 @@ its other hosts."
                    (or (not present) (and (stringp key) (plusp (length key))))))
       (%gr8run-invalid "~A.~A must name a Secret in the namespace: {name, key}" where field))))
 
-(defparameter +gr8run-token-fields+ '("env" "prefix" "ttl" "header" "template" "paths" "methods")
+(defparameter +gr8run-token-fields+ '("env" "prefix" "ttl" "header" "template" "paths" "methods" "readPaths")
   "What only a token takes: the stand-in the sandbox holds, and where it goes.")
 
 (defparameter +gr8run-handshake-fields+ '("keySecretRef" "knownHostsSecretRef" "user" "ports")
@@ -160,7 +160,9 @@ where its token goes and how it refreshes are the login's (multigr8-1uy.15)."
     (check "paths" (lambda (v) (%gr8run-strings-p v (lambda (p) (plusp (length p)))))
            "must list path prefixes, or =PATH for one path")
     (check "methods" (lambda (v) (%gr8run-strings-p v (lambda (m) (cl-ppcre:scan "^[A-Z]{1,16}$" m))))
-           "must list HTTP methods in capitals")))
+           "must list HTTP methods in capitals")
+    (check "readPaths" (lambda (v) (%gr8run-strings-p v (lambda (p) (plusp (length p)))))
+           "must list path prefixes, or =PATH for one path")))
 
 (defun validate-gr8run (object)
   "Validate Gr8Run OBJECT's spec; signal a 422 naming the first problem."

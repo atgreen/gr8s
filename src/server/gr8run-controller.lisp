@@ -135,9 +135,9 @@ gives each kind. Signals a string error saying what is missing."
          (match (core-object "domains" (gr8s.resources::copy-core-object (gethash "hosts" credential #()))
                              "schemes" (vector "https")))
          (ref (core-object "secret" (core-object "name" secret-name))))
-    (flet ((rule (transformation &key (match match))
+    (flet ((rule (transformation &key (match match) more-matches)
              (let ((rule (core-object "name" rule-name)))
-               (when match (setf (gethash "match" rule) (vector match)))
+               (when match (setf (gethash "match" rule) (coerce (cons match more-matches) 'vector)))
                (setf (gethash "actions" rule) (core-object "tokenTransformation" transformation))
                rule)))
       (cond ((equal kind "signingKey")
@@ -157,20 +157,28 @@ gives each kind. Signals a string error saying what is missing."
             ((equal kind "clientCertificate")
              (rule (core-object "type" "ClientCertificate" "failStrategy" "Block" "credentialRef" ref)))
             (t
-             (when (gethash "paths" credential)
-               (setf (gethash "paths" match)
-                     (map 'vector (lambda (path)
-                                    (if (and (plusp (length path)) (char= #\= (char path 0)))
-                                        (core-object "type" "Exact" "value" (subseq path 1))
-                                        (core-object "type" "Prefix" "value" path)))
-                          (gethash "paths" credential))))
-             (when (gethash "methods" credential)
-               (setf (gethash "methods" match) (gr8s.resources::copy-core-object (gethash "methods" credential))))
-             (setf (gethash "secret" ref) (core-object "name" secret-name "key" "token"))
-             (rule (core-object "type" "ApiKey" "failStrategy" "Block" "credentialRef" ref
-                                "apiKey" (core-object
-                                          "targetHeaders" (core-object "names" (vector (gethash "header" credential "authorization")))
-                                          "value" (core-object "template" (gethash "template" credential "Bearer {{ .Token }}"))))))))))
+             (flet ((paths (paths)
+                      (map 'vector (lambda (path)
+                                     (if (and (plusp (length path)) (char= #\= (char path 0)))
+                                         (core-object "type" "Exact" "value" (subseq path 1))
+                                         (core-object "type" "Prefix" "value" path)))
+                           paths)))
+               (when (gethash "paths" credential)
+                 (setf (gethash "paths" match) (paths (gethash "paths" credential))))
+               (when (gethash "methods" credential)
+                 (setf (gethash "methods" match) (gr8s.resources::copy-core-object (gethash "methods" credential))))
+               (setf (gethash "secret" ref) (core-object "name" secret-name "key" "token"))
+               (rule (core-object "type" "ApiKey" "failStrategy" "Block" "credentialRef" ref
+                                  "apiKey" (core-object
+                                            "targetHeaders" (core-object "names" (vector (gethash "header" credential "authorization")))
+                                            "value" (core-object "template" (gethash "template" credential "Bearer {{ .Token }}"))))
+                     ;; readPaths: where the token goes only to read, GET and HEAD, as
+                     ;; a second match of the same rule, so the one stand-in carries it.
+                     :more-matches (when (plusp (length (gethash "readPaths" credential #())))
+                                     (list (core-object "domains" (gr8s.resources::copy-core-object (gethash "hosts" credential #()))
+                                                        "schemes" (vector "https")
+                                                        "methods" (vector "GET" "HEAD")
+                                                        "paths" (paths (gethash "readPaths" credential))))))))))))
 
 (defun gr8run-login-rules (login i secret-name)
   "The SecurityProfile rules gr8's LoginRules gives login LOGIN, the I-th credential,
