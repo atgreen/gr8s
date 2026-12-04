@@ -7,20 +7,33 @@
 
 (in-package #:gr8s.apiserver)
 
-(defparameter +resource-metrics-version+ "metrics.k8s.io/v1beta1")
+(defparameter +resource-metrics-versions+ '("v1" "v1beta1")
+  "The metrics.k8s.io versions served, preferred first: v1 is GA (KEP-5207); v1beta1 stays for
+the clients that still ask for it.")
+
+(defvar *resource-metrics-version* "metrics.k8s.io/v1beta1"
+  "The metrics.k8s.io group version the current request asked for.")
 (defparameter +resource-metrics-window+ "10s")
 
 (defun resource-metrics-api-group ()
   "Describe the native metrics.k8s.io group."
-  (let ((version (core-object "groupVersion" +resource-metrics-version+ "version" "v1beta1")))
+  (let ((versions (mapcar (lambda (version)
+                             (core-object "groupVersion" (format nil "metrics.k8s.io/~A" version) "version" version))
+                           +resource-metrics-versions+)))
     (core-object "apiVersion" "v1" "kind" "APIGroup" "name" "metrics.k8s.io"
-                 "versions" (vector version) "preferredVersion" version
+                 "versions" (coerce versions 'vector) "preferredVersion" (first versions)
                  "serverAddressByClientCIDRs" #())))
+
+(defun resource-metrics-request-version (path)
+  "Return the metrics.k8s.io version PATH names, if it is one this server serves."
+  (let ((parts (remove "" (uiop:split-string path :separator '(#\/)) :test #'equal)))
+    (and (>= (length parts) 3) (equal "apis" (first parts)) (equal "metrics.k8s.io" (second parts))
+         (find (third parts) +resource-metrics-versions+ :test #'equal))))
 
 (defun resource-metrics-discovery-object ()
   "Describe the read-only NodeMetrics and PodMetrics resources."
   (core-object
-   "apiVersion" "v1" "kind" "APIResourceList" "groupVersion" +resource-metrics-version+
+   "apiVersion" "v1" "kind" "APIResourceList" "groupVersion" *resource-metrics-version*
    "resources"
    (vector
     (core-object "name" "nodes" "singularName" "" "namespaced" nil
@@ -57,7 +70,7 @@
          (memory (and node (gethash "memory" node))))
     (when node
       (core-object
-       "apiVersion" +resource-metrics-version+ "kind" "NodeMetrics"
+       "apiVersion" *resource-metrics-version* "kind" "NodeMetrics"
        "metadata" (core-object "name" (gethash "nodeName" node))
        "timestamp" (usage-timestamp cpu memory)
        "window" +resource-metrics-window+
@@ -79,7 +92,7 @@
                   (loop for container across containers
                         append (list (gethash "cpu" container) (gethash "memory" container)))))
            (core-object
-            "apiVersion" +resource-metrics-version+ "kind" "PodMetrics"
+            "apiVersion" *resource-metrics-version* "kind" "PodMetrics"
             "metadata" (core-object "name" (gethash "name" reference)
                                     "namespace" (gethash "namespace" reference))
             "timestamp" (apply #'usage-timestamp measurements)
@@ -145,7 +158,7 @@
 
 (defun metrics-list-object (resource items)
   "Wrap ITEMS in the appropriate resource metrics list."
-  (core-object "apiVersion" +resource-metrics-version+
+  (core-object "apiVersion" *resource-metrics-version*
                "kind" (if (equal resource "nodes") "NodeMetricsList" "PodMetricsList")
                "metadata" (core-object) "items" (coerce items 'vector)))
 

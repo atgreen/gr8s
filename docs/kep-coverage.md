@@ -172,11 +172,11 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W83 | [127](https://kep.k8s.io/127) | Node `runtimeHandlers` features; ID range from `/etc/subuid` | `src/kubelet/user-namespaces.lisp` | M | open |
 | W84 | [3695](https://kep.k8s.io/3695) | PodResources `Get` errors for a terminated Pod | `src/kubelet/pod-resources.lisp` | S | done |
 | W85 | [2862](https://kep.k8s.io/2862) | `system:kubelet-api-admin` ClusterRole; serve `/pods`, `/configz` | `src/resources/default-cluster-roles.lisp`, `kubelet-server.lisp` | S | done: ClusterRole and health checks; `/pods`, `/runningpods` and `/configz` still 404 |
-| W86 | [5207](https://kep.k8s.io/5207) | `metrics.k8s.io/v1` | `src/apiserver/resource-metrics-api.lisp` | S | open |
+| W86 | [5207](https://kep.k8s.io/5207) | `metrics.k8s.io/v1` | `src/apiserver/resource-metrics-api.lisp` | S | done |
 | W87 | [4817](https://kep.k8s.io/4817) | ResourceClaim `status.devices` checks and authorization | `src/resources/typed-apis.lisp` | S | done: validation; per-driver authorization still missing |
 | W88 | [3352](https://kep.k8s.io/3352) | Discovery `freshness: Stale` and ETags | `src/apiserver/aggregated-discovery.lisp` | S | done |
 | W89 | [2799](https://kep.k8s.io/2799) | Track and invalidate legacy token Secrets, or drop the path | `src/resources/service-account.lisp` | S | open |
-| W90 | [3836](https://kep.k8s.io/3836) | Node-wide proxy health endpoint | `src/network/pod-host-ports.lisp` | S | open |
+| W90 | [3836](https://kep.k8s.io/3836) | Node-wide proxy health endpoint | `src/network/pod-host-ports.lisp` | M | open: agents don't see their Node, so a node can't tell it is being deleted or tainted for removal; needs that reported to it |
 | W91 | [2258](https://kep.k8s.io/2258) | Node log query | `src/apiserver/kubelet-server.lisp` | M | open |
 | W92 | [5328](https://kep.k8s.io/5328) | Node declared features | `src/apiserver/node-session.lisp` | M | open |
 | W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | open |
@@ -249,6 +249,7 @@ Each entry gives:
 | [4762](https://kep.k8s.io/4762) | Arbitrary FQDN as a Pod's hostname (`spec.hostnameOverride`) | **Code:** `src/kubelet/pod-hostname.lisp`: `validate-pod-hostname-fields`, `pod-runtime-hostname`, `pod-runtime-domain`, `validate-pod-hostname-update`. **Test:** `pod-hostname-test.lisp` `hostname-override-replaces-the-hostname-and-drops-the-domain`. **Live:** the override is accepted; it is refused with `setHostnameAsFQDN` and refused when not RFC 1123. |
 | [5311](https://kep.k8s.io/5311) | Relaxed validation for Service names | **Code:** `src/controllers/services.lisp` validates names as RFC 1123 labels. **Test:** `generated-pod-names-test.lisp` `http-resource-names-distinguish-subdomains-from-service-and-namespace-labels`. **Live:** `1-svc` is created and `a.b` is refused. |
 | [6072](https://kep.k8s.io/6072) | DRA standard `resource.kubernetes.io/numaNode` attribute | **Code:** `src/controllers/scheduler.lisp`: `dra-device-qualified-attribute` resolves `resource.kubernetes.io/` across drivers; `dra-constraints-satisfied-p` applies matchAttribute and distinctAttribute. **Test:** `scheduler-test.lisp` `scheduler-backtracks-to-satisfy-dra-match-attribute-constraints`. The list form needs DRAListTypeAttributes, which is alpha in v1.37. |
+| [5207](https://kep.k8s.io/5207) | `metrics.k8s.io` API definition | **Code:** `src/apiserver/resource-metrics-api.lisp`, which serves the API natively in place of metrics-server, at `v1` (preferred) and `v1beta1`. **Test:** `resource-metrics-api-test.lisp`. |
 
 ### Partial
 
@@ -261,7 +262,6 @@ Each entry gives:
 | [4317](https://kep.k8s.io/4317) | Pod Certificates | **API:** served at `certificates.k8s.io/v1`. **Code:** `src/controllers/pod-certificate-signer.lisp`; kubelet in `src/kubelet/pod-volume-projection.lisp` `pod-certificate-volume-files`. **Tests:** `pod-certificate-test.lisp`, `podcertificaterequest-test.lisp`; 7 conformance cases. | Only `ECDSAP256` keys are accepted. Writes to a request's status aren't validated and need no `sign` permission. |
 | [4817](https://kep.k8s.io/4817) | ResourceClaim `status.devices` | Stored and validated as upstream: each entry names an allocated device once, within the limits on conditions, data and networkData (`src/resources/typed-apis.lisp` `validate-resource-claim-device-statuses`). **Test:** `typed-apis-test.lisp` `resource-claim-device-statuses-are-validated`. | No `update-device-status` authorization on `drivers`, so any writer of `resourceclaims/status` may set any driver's entries. |
 | [5055](https://kep.k8s.io/5055) | DRA device taints and tolerations | **Code:** `src/controllers/scheduler.lisp` `dra-device-tolerated-p`. DeviceTaintRule served at `resource.k8s.io/v1` (`validate-device-taint-rule-spec`). **Tests:** `scheduler-test.lisp` `scheduler-skips-untolerated-dra-device-taints`; `typed-apis-test.lisp` `device-taint-rules-follow-the-v1-lifecycle`. | DeviceTaintRules have no effect: the scheduler reads only a slice's own taints. No NoExecute eviction, `tolerationSeconds` or `EvictionInProgress` status. |
-| [5207](https://kep.k8s.io/5207) | `metrics.k8s.io` API definition | **Code:** `src/apiserver/resource-metrics-api.lisp`, which serves the API natively in place of metrics-server. **Test:** `resource-metrics-api-test.lisp`. | Only `v1beta1` is served; `metrics.k8s.io/v1` isn't. Today's kubectl and HPA fall back, but a v1-only client gets 404. |
 
 ### Missing
 

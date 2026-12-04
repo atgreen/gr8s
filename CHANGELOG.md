@@ -9,6 +9,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- `metrics.k8s.io/v1` is served beside `v1beta1`, and preferred, as KEP-5207 defines
+  the API; a client asking only for `v1` got 404.
 - ResourceClaim `status.devices` entries are validated as upstream (KEP-4817): each must
   name a device the claim has allocated, once, with at most 8 conditions, `data` within
   10 KiB, and `networkData` within its limits (an interface name of up to 256 bytes, up

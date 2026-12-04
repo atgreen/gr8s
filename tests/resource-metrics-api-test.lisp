@@ -69,7 +69,11 @@
          (discovery (gr8s.apiserver::resource-metrics-discovery-object))
          (resources (gethash "resources" discovery)))
     (is (equal "metrics.k8s.io" (gethash "name" group)))
-    (is (equal "v1beta1" (gr8s.apiserver::table-get group "preferredVersion" "version")))
+    ;; KEP-5207: v1 is served and preferred, beside v1beta1.
+    (is (equal "v1" (gr8s.apiserver::table-get group "preferredVersion" "version")))
+    (is (equal '("v1" "v1beta1") (map 'list (lambda (version) (gethash "version" version)) (gethash "versions" group))))
+    (is (equal "v1" (gr8s.apiserver::resource-metrics-request-version "/apis/metrics.k8s.io/v1/nodes")))
+    (is (null (gr8s.apiserver::resource-metrics-request-version "/apis/metrics.k8s.io/v2/nodes")))
     (is (equal '("nodes" "pods")
                (map 'list (lambda (resource) (gethash "name" resource)) resources)))
     (is (every (lambda (resource)
@@ -87,6 +91,8 @@
                (gr8s.apiserver::resource-metrics-object
                 store summaries path :get :label-selector labels :field-selector fields)))
         (is (= 1 (length (gethash "items" (request "/apis/metrics.k8s.io/v1beta1/nodes")))))
+        (let ((gr8s.apiserver::*resource-metrics-version* "metrics.k8s.io/v1"))
+          (is (equal "metrics.k8s.io/v1" (gethash "apiVersion" (request "/apis/metrics.k8s.io/v1/nodes/node-a")))))
         (is (equal "node-a" (gr8s.apiserver::table-get
                              (request "/apis/metrics.k8s.io/v1beta1/nodes/node-a")
                              "metadata" "name")))
