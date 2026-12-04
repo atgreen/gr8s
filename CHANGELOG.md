@@ -162,6 +162,8 @@ meaning to.
 
 ### Fixed
 
+- The PodResources API's `Get` refuses a Pod that has Succeeded or Failed, as upstream
+  (KEP-3695) ("pod NAME in namespace NS is terminated"); `List` already skipped them.
 - The `system:kubelet-api-admin` ClusterRole exists, as upstream's bootstrap policy
   defines it (KEP-2862), granting every kubelet API subresource including `nodes/pods`,
   `nodes/configz` and `nodes/healthz`; nothing granted those by default. The kubelet

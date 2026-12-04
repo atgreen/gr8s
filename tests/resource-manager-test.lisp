@@ -209,6 +209,22 @@
                (node (first (gr8s.podresources.v1::nodes (gr8s.podresources.v1::topology memory)))))
           (is (= 1 (gr8s.podresources.v1::id node))))))))
 
+;; KEP-3695: Get refuses a terminated Pod, as List skips it.
+(test podresources-get-refuses-a-terminated-pod
+  (with-temporary-store (store path)
+    (let* ((manager (test-resource-manager path :store store))
+           (pod (create-pod store (rm-test-pod "finished" (list (rm-test-container "main" "2")))))
+           (request (make-instance 'gr8s.podresources.v1::get-pod-resources-request
+                                   :pod-name "finished" :pod-namespace "default")))
+      (is-true (gr8s.kubelet::podresources-get manager nil request))
+      (gr8s.store::with-store-lock (store)
+        (setf (gethash (pod-uid pod) (gr8s.store::pod-store-pod-observed-statuses store))
+              (gr8s.resources::core-object "phase" "Succeeded")))
+      (let ((condition (handler-case (progn (gr8s.kubelet::podresources-get manager nil request) nil)
+                         (ag-grpc:grpc-status-error (condition) condition))))
+        (is-true condition)
+        (is (search "is terminated" (princ-to-string condition)))))))
+
 (test podresources-unix-endpoint-uses-standard-status-and-stops-with-open-client
   (with-temporary-store (store path)
     (let* ((manager (test-resource-manager path :store store))

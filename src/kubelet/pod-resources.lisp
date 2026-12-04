@@ -94,6 +94,11 @@
                                           (equal (pr::pod-namespace request) (pod-namespace pod))))
                         (list-pods (node-resource-manager-store manager)))))
       (unless pod (error 'ag-grpc:grpc-status-error :code ag-grpc:+grpc-status-not-found+ :message "Pod not found"))
+      ;; As upstream's Get (KEP-3695): a terminated Pod holds no resources to report, as List skips it.
+      (when (terminal-pod-phase-p (gethash "phase" (or (pod-observed-status (node-resource-manager-store manager) pod) (core-object))))
+        (error 'ag-grpc:grpc-status-error :code ag-grpc:+grpc-status-not-found+
+                                          :message (format nil "pod ~A in namespace ~A is terminated"
+                                                           (pod-name pod) (pod-namespace pod))))
       (make-instance 'pr::get-pod-resources-response :pod-resources (podresources-pod manager dra pod)))))
 
 (defun podresources-allocatable (manager)
