@@ -161,6 +161,39 @@
       (is-false (refused-p (apply #'claim (loop for i below 8 collect (sub (format nil "s~D" i))))))
       (is-true (refused-p (apply #'claim (loop for i below 9 collect (sub (format nil "s~D" i)))))))))
 
+;; KEP-4817: status.devices entries must name allocated devices and keep within upstream's limits.
+(test resource-claim-device-statuses-are-validated
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (labels ((device (&rest fields)
+               (apply #'gr8s.resources::core-object "driver" "gpu.example.com" "pool" "node-a" "device" "gpu-0" fields))
+             (claim (&rest entries)
+               (gr8s.resources::core-object
+                "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+                "metadata" (gr8s.resources::core-object "name" "device" "namespace" "default")
+                "spec" (gr8s.resources::core-object "devices" (gr8s.resources::core-object "requests" #()))
+                "status" (gr8s.resources::core-object
+                          "allocation" (gr8s.resources::core-object
+                                        "devices" (gr8s.resources::core-object
+                                                   "results" (vector (gr8s.resources::core-object
+                                                                      "request" "gpu" "driver" "gpu.example.com"
+                                                                      "pool" "node-a" "device" "gpu-0"))))
+                          "devices" (coerce entries 'vector))))
+             (refused-p (object)
+               (handler-case
+                   (let ((gr8s.resources::*typed-api-status-write* t))
+                     (gr8s.resources::normalize-typed-api-resource "resourceclaims" object "default" "device" store)
+                     nil)
+                 (error () t))))
+      (is-false (refused-p (claim (device "networkData" (gr8s.resources::core-object
+                                                         "interfaceName" "eth1" "ips" #("10.1.2.3/24" "fd00::1/64"))))))
+      (is-true (refused-p (claim (device "device" "gpu-9"))))
+      (is-true (refused-p (claim (device) (device))))
+      (is-true (refused-p (claim (device "conditions" (coerce (loop repeat 9 collect (gr8s.resources::core-object "type" "Ready")) 'vector)))))
+      (is-true (refused-p (claim (device "networkData" (gr8s.resources::core-object "ips" #("10.1.2.3"))))))
+      (is-true (refused-p (claim (device "networkData" (gr8s.resources::core-object
+                                                        "interfaceName" (make-string 257 :initial-element #\a)))))))))
+
 (test dra-admin-access-requires-the-namespace-opt-in-label
   (with-temporary-store (store path)
     (declare (ignore path))
