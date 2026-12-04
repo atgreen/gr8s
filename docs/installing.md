@@ -98,7 +98,8 @@ On the worker, set `TOKEN` and `CA_PIN` to the returned JSON `token` and `caPin`
 values. Where the token arrives as a file instead (cloud-init writes one), set
 `INSTALL_GR8S_TOKEN_FILE` to its path and leave `--token` out: the installer moves
 the token into the service's mode-0600 environment file, as it does a `--token`,
-and deletes the file once the install has succeeded. Set `192.0.2.11` to the worker's reachable address. Run from a checkout
+and deletes the file once the install has succeeded. Cloud machines that Cluster API
+creates are installed this way; see [cloud workers with Cluster API](cluster-api.md). Set `192.0.2.11` to the worker's reachable address. Run from a checkout
 containing the installer and lifecycle scripts plus the binary:
 
 ```sh
