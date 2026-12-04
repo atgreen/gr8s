@@ -1618,6 +1618,10 @@ otherwise. Returns the updated Secret."
                                           (slot-value status 'gr8s.node.v1::csi-drivers))
          (kubernetes-error (condition)
            (format *error-output* "gr8s CSINode ~A update failed: ~A~%" node-name condition)))
+       (when (slot-value status 'gr8s.node.v1::volumes-in-use-present)
+         (gr8s.controllers::record-node-volumes-in-use
+          (node-grpc-server-store server) node-name
+          (remove-if-not #'gr8s.resources::csi-unique-volume-name-p (slot-value status 'gr8s.node.v1::volumes-in-use))))
        (let ((expansions (slot-value status 'gr8s.node.v1::volume-expansions)))
          (when expansions
            (gr8s.resources::apply-node-volume-expansions

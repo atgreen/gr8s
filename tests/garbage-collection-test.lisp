@@ -332,3 +332,26 @@ does. Returns the Pod."
                                                                             :pod-cidr "10.88.2.0/24"))
         (is (= 0 (gr8s.controllers::collect-pods-on-absent-nodes reconciler :now 2100)))
         (is-true (get-pod store namespace (pod-name returning)))))))
+
+(test terminating-pods-on-out-of-service-nodes-are-force-deleted
+  ;; KEP-2268: after a non-graceful shutdown the Pods' deletion waits on a dead node until
+  ;; an administrator taints it node.kubernetes.io/out-of-service; then they go at once.
+  (with-temporary-store (store path)
+    (values path)
+    (let* ((server (gr8s.apiserver::%make-node-grpc-server :store store))
+           (reconciler (make-reconciler store (gr8s.controllers::make-control-plane-runtime store server)))
+           (object (com.inuoe.jzon:parse *valid-pod-json*)))
+      (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "dead-id" :name "dead"
+                                                                          :pod-cidr "10.88.1.0/24"))
+      (setf (gethash "name" (gethash "metadata" object)) "stuck")
+      (let* ((pod (gr8s.controllers::persist-pod-assignment store (create-pod store (parse-pod object)) "dead"))
+             (namespace (pod-namespace pod)))
+        (gr8s.kubelet::delete-reconciled-pod reconciler namespace "stuck")
+        (is-true (gethash "deletionTimestamp" (gethash "metadata" (pod-to-object (get-pod store namespace "stuck")))))
+        ;; Not ready but untainted: it stays Terminating.
+        (is (= 0 (gr8s.controllers::collect-terminating-pods-on-out-of-service-nodes reconciler)))
+        (is-true (get-pod store namespace "stuck"))
+        (setf (gr8s.model::node-record-taints (gr8s.controllers::get-node store "dead"))
+              (vector (gr8s.resources::core-object "key" "node.kubernetes.io/out-of-service" "effect" "NoExecute")))
+        (is (= 1 (gr8s.controllers::collect-terminating-pods-on-out-of-service-nodes reconciler)))
+        (is (null (ignore-errors (get-pod store namespace "stuck"))))))))

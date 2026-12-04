@@ -254,7 +254,13 @@ kubelet's part and the Kubernetes controllers' part:
   `WaitForFirstConsumer`. It creates the PV, which then binds as normal.
 - **Attaching:** gr8s creates a VolumeAttachment for `external-attacher` and waits
   for `status.attached`. A CSIDriver with `attachRequired: false` skips this, and
-  as in Kubernetes, a driver with no CSIDriver object is assumed to need it.
+  as in Kubernetes, a driver with no CSIDriver object is assumed to need it. A volume
+  is detached only once its node no longer lists it in `status.volumesInUse`, unless
+  the node is tainted `node.kubernetes.io/out-of-service` or has been not ready for
+  six minutes since the detach was wanted.
+- **Non-graceful shutdown:** on a not-ready Node tainted
+  `node.kubernetes.io/out-of-service`, terminating Pods are force-deleted and marked
+  Failed (`DeletionByPodGC`), so their controllers replace them and their volumes detach.
 - **Mounting:** the agent calls `NodeStageVolume` and `NodePublishVolume` at the
   kubelet's own paths, then unpublishes when the Pod ends. It unstages when the last
   Pod on the node stops using the volume.

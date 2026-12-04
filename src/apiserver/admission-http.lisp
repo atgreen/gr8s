@@ -115,10 +115,12 @@ A refusal is logged and the controller tries again on a later pass, as an API cl
                 controller resource namespace name condition))
       nil)))
 
-(defun delete-controller-pod (reconciler namespace name controller &key uid)
-  "Delete a Pod as CONTROLLER once the webhooks allow it, returning whether it went ahead."
+(defun delete-controller-pod (reconciler namespace name controller &key uid grace-period)
+  "Delete a Pod as CONTROLLER once the webhooks allow it, returning whether it went ahead.
+GRACE-PERIOD 0 force-deletes it."
   (when (controller-delete-allowed-p (reconciler-store reconciler) "pods" namespace name controller)
-    (delete-reconciled-pod reconciler namespace name :uid uid)
+    (apply #'delete-reconciled-pod reconciler namespace name :uid uid
+           (and grace-period (list :grace-period grace-period)))
     t))
 
 (defun admission-delete-options (options)

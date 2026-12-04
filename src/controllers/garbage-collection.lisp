@@ -143,3 +143,26 @@ Returns the number of Pods deleted."
                  (kubernetes-error (condition)
                    (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition)))))
     deleted))
+
+;;; Terminating Pods on out-of-service Nodes (KEP-2268)
+
+(defun collect-terminating-pods-on-out-of-service-nodes (reconciler)
+  "Force-delete the terminating Pods of Nodes that are not ready and carry the
+node.kubernetes.io/out-of-service taint, as Kubernetes' Pod garbage collector does for a
+non-graceful node shutdown: they are marked Failed with a DisruptionTarget condition, and
+their volumes may then be detached at once. Returns the number of Pods deleted."
+  (let ((store (reconciler-store reconciler)) (deleted 0))
+    (dolist (pod (list-pods store) deleted)
+      (let* ((node-name (pod-node-name pod))
+             (node (and node-name (plusp (length node-name)) (get-node store node-name))))
+        (when (and node (not (node-record-ready-p node))
+                   (gr8s.resources::node-out-of-service-p node)
+                   (gethash "deletionTimestamp" (gethash "metadata" (pod-to-object pod))))
+          (handler-case
+              (progn
+                (gr8s.resources::record-pod-disruption-target store pod "DeletionByPodGC" "PodGC: node is out-of-service" :fail t)
+                (when (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod)
+                                             "pod-garbage-collector" :uid (pod-uid pod) :grace-period 0)
+                  (incf deleted)))
+            (kubernetes-error (condition)
+              (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition)))))))))

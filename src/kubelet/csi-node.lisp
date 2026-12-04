@@ -484,6 +484,17 @@ A failure leaves the record behind, so the Pod's deletion retries it."
     (dolist (relative '("volumes/kubernetes.io~csi/" "volumes/" ""))
       (ignore-errors (sb-posix:rmdir (concatenate 'string prefix relative))))))
 
+;;; Volumes in use (status.volumesInUse)
+
+(defun csi-volumes-in-use ()
+  "The unique names of the CSI volumes this node has published, as the kubelet reports them
+in status.volumesInUse: kubernetes.io/csi/DRIVER^HANDLE, sorted."
+  (sort (remove-duplicates
+         (loop for (nil . record) in (csi-volume-records)
+               collect (gr8s.resources::csi-unique-volume-name (gethash "driver" record) (gethash "volumeHandle" record)))
+         :test #'string=)
+        #'string<))
+
 ;;; Volume expansion on the node (KEP-284, KEP-3107)
 
 (defvar *csi-volume-expansions* (make-hash-table :test #'equal)

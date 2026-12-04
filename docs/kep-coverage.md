@@ -33,7 +33,7 @@ each release's last patch.
 | [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
 | [v1.29](#v129) | 10 | 10 | 5 | 4 | 1 | 0 |
-| [v1.28](#v128) | 15 | 9 | 7 | 1 | 1 | 6 |
+| [v1.28](#v128) | 15 | 9 | 8 | 1 | 0 | 6 |
 | [v1.27](#v127) | 16 | 10 | 4 | 4 | 2 | 6 |
 | [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
 | [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
@@ -94,7 +94,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W21 | [24](https://kep.k8s.io/24) | AppArmor really applied by the managed containerd (needs an AppArmor host to test) | `src/kubelet/managed-containerd.lisp` | M | open |
 | W22 | [2413](https://kep.k8s.io/2413) | `--seccomp-default` (RuntimeDefault for containers without a profile) | `src/kubelet/pod-volumes.lisp`, `src/server/main.lisp` | S | done |
 | W23 | [3017](https://kep.k8s.io/3017) | Unhealthy-Pod eviction deletes with a resourceVersion precondition | `src/apiserver/pod-eviction.lisp` | S | done |
-| W24 | [3756](https://kep.k8s.io/3756) | Detach only once the node stops using a volume (`volumesInUse`); `out-of-service` taint force-deletes and detaches (2268) | `src/resources/csi-api.lisp`, `node-taints.lisp` | M | open |
+| W24 | [3756](https://kep.k8s.io/3756) | Detach only once the node stops using a volume (`volumesInUse`); `out-of-service` taint force-deletes and detaches (2268) | `src/resources/csi-api.lisp`, `node-taints.lisp` | M | done |
 | W25 | [3299](https://kep.k8s.io/3299) | KMS: a key per write (or a write-count limit) under one KMS key | `src/resources/secret-encryption.lisp` | M | blocked: a new envelope needs a two-release rollout (read it first, then write it) so HA members mid-upgrade can decrypt; maintainer to decide |
 | W26 | [1860](https://kep.k8s.io/1860) | Validate and default `status.loadBalancer.ingress[].ipMode` | `src/controllers/services.lisp` | S | done |
 | W27 | [4601](https://kep.k8s.io/4601) | SubjectAccessReview selector validation; CEL `fieldSelector()` and `labelSelector()` | `src/resources/auth-reviews.lisp`, cl-cel | S | validation done; CEL functions open (cl-cel) |
@@ -662,7 +662,7 @@ Not counted here:
 |---|---|---|---|
 | [1610](https://kep.k8s.io/1610) | `ContainerResource` HPA metrics | `src/controllers/hpa-controller.lisp` `hpa-resource-proposal` uses the named container's usage and request. | Nothing found since a missing container is a missing metric and the source is validated (`hpa-controller-test.lisp` `container-resource-metrics-naming-an-absent-container-scale-nothing`). |
 | [3488](https://kep.k8s.io/3488) | ValidatingAdmissionPolicy | `src/apiserver/admission-policies.lisp`: matching, bindings, params, variables, match conditions, `Deny` and `Warn`, `failurePolicy`, `status.typeChecking`, the authorizer. Custom resource parameters are read at the version the policy names (`admission-policy-param-type`). **Tests:** `typed-apis-test.lisp` `validating-admission-policy-denies-selected-writes`, `validating-admission-policy-reads-custom-resource-parameters`; `crd-validation-rules-test.lisp` `policies-report-type-checking-in-status`, `policy-expressions-share-a-runtime-budget`. | `Audit` does nothing, and audit annotations go to stderr, not the audit log. Expressions aren't compiled when the policy is written. |
-| [3756](https://kep.k8s.io/3756) | Volume reconstruction after a kubelet restart | Replaced by durable records: the agent keeps its Pods and per-volume records (CSI `vol_data.json`) and cleans up from them after a restart (`cleanup-pod-volumes`). **Tests:** `csi-test.lisp` `the-last-pod-using-a-volume-unstages-it`; `agent-runtime-test.lisp`. | Mounts the records don't know (a lost store) are never found. No `node.status.volumesInUse` or `volumesAttached`, so `reconcile-volume-attachments` detaches as soon as a Pod ends, possibly while a force-deleted Pod's volume is still mounted (data safety). |
+| [3756](https://kep.k8s.io/3756) | Volume reconstruction after a kubelet restart | Replaced by durable records: the agent keeps its Pods and per-volume records (CSI `vol_data.json`) and cleans up from them after a restart (`cleanup-pod-volumes`). **Tests:** `csi-test.lisp` `the-last-pod-using-a-volume-unstages-it`; `agent-runtime-test.lisp`. | Mounts the records don't know (a lost store) are never found. Nodes report `status.volumesInUse` and `reconcile-volume-attachments` holds a detach until the node has unmounted the volume (`volume-attachment-detach-held-p`; `csi-test.lisp` `attachments-wait-for-the-node-to-stop-using-the-volume`), but `status.volumesAttached` isn't filled in. |
 | [3838](https://kep.k8s.io/3838) | Mutable scheduling directives of gated Pods | Done since this review: `validate-pod-spec-update` allows a client only images, a lowered deadline, added tolerations, removed gates and, while gated, scheduling directives. | Gated directives may change without upstream's finer limits (nodeSelector additions only, node affinity only narrowed). **Test:** `http-test.lisp` `pod-updates-change-only-what-upstream-allows`. |
 
 ### Not applicable
@@ -751,6 +751,7 @@ alpha.
 | [2595](https://kep.k8s.io/2595) | Expanded DNS configuration | `src/kubelet/pod-dns-config.lisp` `validate-pod-dns-spec` (32 searches, 2048 characters); `pod-dns-fit-limits` trims the merged list. **Test:** `pod-dns-config-test.lisp` `pod-dns-config-validates-literal-addresses-searches-and-required-none-servers`. |
 | [3333](https://kep.k8s.io/3333) | Retroactive default StorageClass | `src/resources/storage-controller.lisp` `reconcile-storage-bindings` gives unbound claims with no class the current default; `""` opts out. **Test:** `storage-api-test.lisp` `retroactive-default-class-respects-explicit-opt-out`. |
 | [3325](https://kep.k8s.io/3325) | SelfSubjectReview | `src/resources/auth-reviews.lisp` answers `selfsubjectreviews` with the caller's user info, `extra` included for every identity: a service account's, a certificate user's `credential-id`, an impersonated user's (`user-info-object`); every authenticated user may ask. **Test:** `typed-apis-test.lisp` `user-info-reports-every-identitys-extra`. |
+| [2268](https://kep.k8s.io/2268) | Non-graceful node shutdown | **Code:** `src/controllers/garbage-collection.lisp` `collect-terminating-pods-on-out-of-service-nodes` force-deletes the terminating Pods of a not-ready Node tainted `node.kubernetes.io/out-of-service`, marking them Failed with `DisruptionTarget` (`DeletionByPodGC`); `src/resources/csi-api.lisp` `volume-attachment-detach-held-p` then lets their volumes detach though the node never unmounted them. **Tests:** `garbage-collection-test.lisp` `terminating-pods-on-out-of-service-nodes-are-force-deleted`; `csi-test.lisp` `attachments-wait-for-the-node-to-stop-using-the-volume`. |
 
 ### Partial
 
@@ -758,9 +759,7 @@ None.
 
 ### Missing
 
-| KEP | Title | Notes |
-|---|---|---|
-| [2268](https://kep.k8s.io/2268) | Non-graceful node shutdown | The `node.kubernetes.io/out-of-service` taint is treated as any NoExecute taint: Pods are deleted gracefully and stay `Terminating` on a dead node until someone force-deletes them or deletes the Node. Nothing force-deletes them or detaches their volumes. |
+None.
 
 ### Not applicable
 
