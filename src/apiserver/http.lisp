@@ -1657,14 +1657,16 @@ the request for drain diagnostics. Debug tunnels route without a lease."
           ((string= path "/apis/gr8s.io/v1") (trace-resources-response))
           ((string= path "/apis/metrics.k8s.io")
            (json-response (resource-metrics-api-group)))
-          ((string= path "/apis/metrics.k8s.io/v1beta1")
-           (json-response (resource-metrics-discovery-object)))
-          ((uiop:string-prefix-p "/apis/metrics.k8s.io/v1beta1/" path)
-           (json-response
-            (resource-metrics-object
-             store (runtime-resource-metrics runtime) path method
-             :label-selector (hunchentoot:get-parameter "labelSelector")
-             :field-selector (hunchentoot:get-parameter "fieldSelector"))))
+          ((resource-metrics-request-version path)
+           (let ((*resource-metrics-version*
+                   (format nil "metrics.k8s.io/~A" (resource-metrics-request-version path))))
+             (if (= 3 (length (remove "" (uiop:split-string path :separator '(#\/)) :test #'equal)))
+                 (json-response (resource-metrics-discovery-object))
+                 (json-response
+                  (resource-metrics-object
+                   store (runtime-resource-metrics runtime) path method
+                   :label-selector (hunchentoot:get-parameter "labelSelector")
+                   :field-selector (hunchentoot:get-parameter "fieldSelector"))))))
           ((string= path "/apis/admissionregistration.k8s.io") (json-response (admission-api-group-object)))
           ((string= path "/apis/admissionregistration.k8s.io/v1") (admission-discovery-response))
           ((string= path "/openapi/v3/apis/admissionregistration.k8s.io/v1") (openapi-v3-response +admission-api-version+))
