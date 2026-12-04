@@ -19,6 +19,9 @@
 (defvar *flowcontrol-snapshot* nil
   "List of store, revision, read time, classification table and level limits, replaced as a whole.")
 
+(defvar *flowcontrol-request-flow* nil
+  "The flow the current request classified as: its FlowSchema's name and distinguisher.")
+
 (defun flowcontrol-table (store)
   "Return (schema . level-uid) pairs in match order, rereading them only when something changed."
   (let ((snapshot *flowcontrol-snapshot*) (revision (pod-store-resource-revision store))
@@ -100,23 +103,33 @@
             do (when (some (lambda (rule)
                              (flowcontrol-rule-matches-p rule username groups path verb group resource namespace))
                            (or (gethash "rules" (gethash "spec" schema)) #()))
-                 (return (values (gethash "uid" (gethash "metadata" schema)) level)))))))
+                 (return (values (gethash "uid" (gethash "metadata" schema)) level
+                                 ;; The flow: the schema and, by its distinguisherMethod, the user or namespace.
+                                 (format nil "~A~C~A" (object-name schema) (code-char 0)
+                                         (let ((method (table-get schema "spec" "distinguisherMethod" "type")))
+                                           (cond ((equal method "ByUser") username)
+                                                 ((equal method "ByNamespace") (or namespace ""))
+                                                 (t "")))))))))))
 
 (defun flowcontrol-note-request (store identity path method)
   "Say on the response which FlowSchema and priority level this request classified as,
-returning the level's UID."
-  (multiple-value-bind (schema level) (flowcontrol-classify store identity path method (true-parameter-p (hunchentoot:parameter "watch")))
+returning the level's UID; the request's flow goes in *FLOWCONTROL-REQUEST-FLOW*."
+  (multiple-value-bind (schema level flow) (flowcontrol-classify store identity path method (true-parameter-p (hunchentoot:parameter "watch")))
+    (setf *flowcontrol-request-flow* flow)
     (when schema
       (setf (hunchentoot:header-out "X-Kubernetes-PF-FlowSchema-UID") schema
             (hunchentoot:header-out "X-Kubernetes-PF-PriorityLevel-UID") level))
     level))
 
 ;;; Seats: each limited priority level may run its share of the server's seats at once.
-;;; A request beyond that waits in its level's queue, if the level queues and the queue
-;;; has room, for at most a quarter of the request timeout as upstream's does; otherwise
-;;; it is refused with 429 and Retry-After. Exempt levels and long-running requests take
-;;; no seat. Requests wait first come, first served: the shuffle-sharded fair queues
-;;; that upstream divides a level's queue into are not modelled.
+;;; A request beyond that waits in one of its level's queues, if the level queues and that
+;;; queue has room, for at most a quarter of the request timeout as upstream's does;
+;;; otherwise it is refused with 429 and Retry-After. Exempt levels and long-running
+;;; requests take no seat. As upstream's fair queuing does, a flow (its FlowSchema and
+;;; distinguisher) is shuffle-sharded onto handSize of the level's queues and joins the
+;;; shortest of them, and a freed seat goes to the queue with the fewest requests running,
+;;; so one flow can't take a whole level. Queues are served by that least-running rule,
+;;; not upstream's virtual finish times, and every request takes one seat.
 
 (defparameter +flowcontrol-queue-wait-seconds+ 15
   "Longest a request waits for a seat, upstream's quarter of the 60 second request timeout.")
@@ -128,15 +141,21 @@ returning the level's UID."
   "Guards *FLOWCONTROL-SEATS*.")
 
 (defvar *flowcontrol-seat-freed* (bt:make-condition-variable :name "gr8s flowcontrol seat freed")
-  "Signalled whenever a seat is given back.")
+  "Signalled whenever a seat is handed to a waiting request.")
+
+(defstruct (flowcontrol-level-state (:conc-name flowcontrol-state-))
+  (executing 0) (queues (make-hash-table)) (dispatches 0))
+
+(defstruct flowcontrol-queue
+  (waiting '()) (executing 0) (served 0))
 
 (defvar *flowcontrol-seats* (make-hash-table :test #'equal)
-  "From priority level UID to a cons of the seats in use and the requests waiting.")
+  "From priority level UID to its FLOWCONTROL-LEVEL-STATE.")
 
 (defun flowcontrol-level-limits (levels)
-  "Return a table from each limited level's UID to its seat limit and queue capacity.
-A level's limit is its nominal share of the server's seats, at least one; a Reject level
-has no queue, and a Queue level holds queues times queueLengthLimit."
+  "Return a table from each limited level's UID to its (seats queues queue-length hand-size).
+A level's seats are its nominal share of the server's seats, at least one; a Reject level
+has no queues, and a Queue level upstream's defaults of 64 queues of 50, hands of 8."
   (let* ((limited (remove-if-not (lambda (level) (hash-table-p (table-get level "spec" "limited"))) levels))
          (shares (lambda (level) (or (table-get level "spec" "limited" "nominalConcurrencyShares") 30)))
          (total (reduce #'+ (mapcar shares limited)))
@@ -144,12 +163,105 @@ has no queue, and a Queue level holds queues times queueLengthLimit."
     (dolist (level limited table)
       (let* ((response (table-get level "spec" "limited" "limitResponse"))
              (queuing (and (hash-table-p response) (equal "Queue" (gethash "type" response))
-                           (or (gethash "queuing" response) (core-object)))))
+                           (or (gethash "queuing" response) (core-object))))
+             (queues (if queuing (max 1 (gethash "queues" queuing 64)) 0)))
         (setf (gethash (gethash "uid" (gethash "metadata" level)) table)
-              (cons (max 1 (if (plusp total) (ceiling (* +flowcontrol-server-seats+ (funcall shares level)) total) 1))
-                    (if queuing
-                        (* (gethash "queues" queuing 64) (gethash "queueLengthLimit" queuing 50))
-                        0)))))))
+              (list (max 1 (if (plusp total) (ceiling (* +flowcontrol-server-seats+ (funcall shares level)) total) 1))
+                    queues
+                    (if queuing (gethash "queueLengthLimit" queuing 50) 0)
+                    (if queuing (max 1 (min queues (gethash "handSize" queuing 8))) 0)))))))
+
+(defun flowcontrol-flow-hash (flow)
+  "FLOW's 64-bit hash, the first eight bytes of its SHA-256 read little-endian."
+  (let ((digest (ironclad:digest-sequence :sha256 (trivial-utf-8:string-to-utf-8-bytes (or flow "")))))
+    (loop for index from 0 below 8 sum (ash (aref digest index) (* 8 index)))))
+
+(defun flowcontrol-deal-hand (hash deck hand)
+  "The HAND distinct queue indexes below DECK that upstream's shuffle-sharding dealer gives HASH."
+  (let ((remainders (make-array hand)))
+    (dotimes (i hand)
+      (multiple-value-bind (next remainder) (floor hash (- deck i))
+        (setf (aref remainders i) remainder hash next)))
+    (loop for i from 0 below hand
+          collect (let ((card (aref remainders i)))
+                    (loop for j from i above 0
+                          do (when (>= card (aref remainders (1- j))) (incf card)))
+                    card))))
+
+(defun flowcontrol-queue-at (state index)
+  (or (gethash index (flowcontrol-state-queues state))
+      (setf (gethash index (flowcontrol-state-queues state)) (make-flowcontrol-queue))))
+
+(defun flowcontrol-choose-queue (state flow queues hand-size)
+  "The index of the queue FLOW joins: of the queues dealt to it, the one holding fewest requests."
+  (let ((best nil) (best-load nil))
+    (dolist (index (flowcontrol-deal-hand (flowcontrol-flow-hash flow) queues hand-size) best)
+      (let* ((queue (flowcontrol-queue-at state index))
+             (load (+ (length (flowcontrol-queue-waiting queue)) (flowcontrol-queue-executing queue))))
+        (when (or (null best-load) (< load best-load))
+          (setf best index best-load load))))))
+
+(defun flowcontrol-waiting-p (state)
+  (loop for queue being the hash-values of (flowcontrol-state-queues state)
+        thereis (flowcontrol-queue-waiting queue)))
+
+(defun flowcontrol-dispatch (state limit)
+  "Hand LIMIT's free seats to waiting requests, each to the head of the queue with the fewest
+requests running, the one served longest ago first among equals."
+  (loop while (< (flowcontrol-state-executing state) limit)
+        do (let ((chosen nil))
+             (loop for queue being the hash-values of (flowcontrol-state-queues state)
+                   when (and (flowcontrol-queue-waiting queue)
+                             (or (null chosen)
+                                 (< (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
+                                 (and (= (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
+                                      (< (flowcontrol-queue-served queue) (flowcontrol-queue-served chosen)))))
+                     do (setf chosen queue))
+             (unless chosen (return))
+             (let ((waiter (pop (flowcontrol-queue-waiting chosen))))
+               (setf (car waiter) t)
+               (incf (flowcontrol-state-executing state))
+               (incf (flowcontrol-queue-executing chosen))
+               (setf (flowcontrol-queue-served chosen) (incf (flowcontrol-state-dispatches state)))))))
+
+(defun flowcontrol-acquire-seat (level entry &optional flow)
+  "Take one of LEVEL's seats as ENTRY, its (seats queues queue-length hand-size), allows,
+for a request of FLOW, waiting in FLOW's queue when the seats are all taken. Returns the
+queue's index, or NIL for a level without queues, to give back with the seat."
+  (destructuring-bind (limit queues queue-length hand-size) entry
+    (bt:with-lock-held (*flowcontrol-seats-lock*)
+      (let* ((state (or (gethash level *flowcontrol-seats*)
+                        (setf (gethash level *flowcontrol-seats*) (make-flowcontrol-level-state))))
+             (index (and (plusp queues) (flowcontrol-choose-queue state flow queues hand-size)))
+             (queue (and index (flowcontrol-queue-at state index))))
+        (cond
+          ((and (< (flowcontrol-state-executing state) limit) (not (flowcontrol-waiting-p state)))
+           (incf (flowcontrol-state-executing state))
+           (when queue
+             (incf (flowcontrol-queue-executing queue))
+             (setf (flowcontrol-queue-served queue) (incf (flowcontrol-state-dispatches state)))))
+          ((or (null queue) (>= (length (flowcontrol-queue-waiting queue)) queue-length))
+           (flowcontrol-refuse))
+          (t
+           (let ((waiter (list nil))
+                 (deadline (+ (get-internal-real-time) (* +flowcontrol-queue-wait-seconds+ internal-time-units-per-second))))
+             (setf (flowcontrol-queue-waiting queue) (append (flowcontrol-queue-waiting queue) (list waiter)))
+             (loop until (car waiter)
+                   do (let ((left (/ (- deadline (get-internal-real-time)) internal-time-units-per-second)))
+                        (when (<= left 0)
+                          (setf (flowcontrol-queue-waiting queue) (delete waiter (flowcontrol-queue-waiting queue)))
+                          (flowcontrol-refuse))
+                        (bt:condition-wait *flowcontrol-seat-freed* *flowcontrol-seats-lock* :timeout left))))))
+        index))))
+
+(defun flowcontrol-release-seat (level entry &optional index)
+  "Give back one of LEVEL's seats, taken from queue INDEX, and hand free seats to waiters."
+  (bt:with-lock-held (*flowcontrol-seats-lock*)
+    (let ((state (gethash level *flowcontrol-seats*)))
+      (decf (flowcontrol-state-executing state))
+      (when index (decf (flowcontrol-queue-executing (flowcontrol-queue-at state index))))
+      (flowcontrol-dispatch state (first entry))
+      (sb-thread:condition-broadcast *flowcontrol-seat-freed*))))
 
 (defun flowcontrol-long-running-p (path method)
   "Recognize the requests upstream's long-running check exempts: watches, proxies,
@@ -165,31 +277,6 @@ and the exec, attach, port-forward and log subresources."
     (setf (hunchentoot:header-out "Retry-After") "1"))
   (core-resource-error 429 "TooManyRequests" "Too many requests, please try again later."))
 
-(defun flowcontrol-acquire-seat (level limit capacity)
-  "Take one of LEVEL's LIMIT seats, waiting in its queue of CAPACITY when they are all taken."
-  (bt:with-lock-held (*flowcontrol-seats-lock*)
-    (let ((state (or (gethash level *flowcontrol-seats*)
-                     (setf (gethash level *flowcontrol-seats*) (cons 0 0)))))
-      (cond
-        ((< (car state) limit) (incf (car state)))
-        ((>= (cdr state) capacity) (flowcontrol-refuse))
-        (t
-         (incf (cdr state))
-         (let ((deadline (+ (get-internal-real-time) (* +flowcontrol-queue-wait-seconds+ internal-time-units-per-second))))
-           (unwind-protect
-                (loop until (< (car state) limit)
-                      do (let ((left (/ (- deadline (get-internal-real-time)) internal-time-units-per-second)))
-                           (when (<= left 0) (flowcontrol-refuse))
-                           (bt:condition-wait *flowcontrol-seat-freed* *flowcontrol-seats-lock* :timeout left)))
-             (decf (cdr state)))
-           (incf (car state))))))))
-
-(defun flowcontrol-release-seat (level)
-  "Give back one of LEVEL's seats and wake whoever waits for one."
-  (bt:with-lock-held (*flowcontrol-seats-lock*)
-    (decf (car (gethash level *flowcontrol-seats*)))
-    (sb-thread:condition-broadcast *flowcontrol-seat-freed*)))
-
 (defun flowcontrol-call-with-seat (store path method function)
   "Call FUNCTION holding a seat of the current request's priority level, when that level is limited."
   (let* ((level *flowcontrol-request-level*)
@@ -200,10 +287,9 @@ and the exec, attach, port-forward and log subresources."
          (entry (and limits (gethash level limits))))
     (if (null entry)
         (funcall function)
-        (progn
-          (flowcontrol-acquire-seat level (car entry) (cdr entry))
+        (let ((index (flowcontrol-acquire-seat level entry *flowcontrol-request-flow*)))
           (unwind-protect (funcall function)
-            (flowcontrol-release-seat level))))))
+            (flowcontrol-release-seat level entry index))))))
 
 ;;; Mandatory objects and status
 

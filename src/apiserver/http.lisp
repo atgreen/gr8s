@@ -1514,7 +1514,8 @@ PATH overrides the routed path, which lets the dashboard proxy re-dispatch a
       (let ((path (progn (read-request-body request) path))
             (method (hunchentoot:request-method request))
             (*crd-field-validation* (crd-request-field-validation)))
-        (let ((*flowcontrol-request-level*
+        (let* ((*flowcontrol-request-flow* *flowcontrol-request-flow*)
+               (*flowcontrol-request-level*
                 (if (and store (not *authenticated-api-identity*))
                     (call-with-brief-store-access
                      store path

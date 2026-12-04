@@ -18,6 +18,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- API Priority and Fairness queues requests fairly (KEP-1040). A request's flow, its
+  FlowSchema and `distinguisherMethod` user or namespace, is shuffle-sharded onto
+  `handSize` of its priority level's `queues` and joins the shortest, and a freed seat
+  goes to the queue with the fewest requests running. Previously a level had one
+  first-come, first-served queue, so a single busy client could fill it and starve
+  everyone else at that level.
 - Pod sandboxes now carry the Pod's resources and its RuntimeClass overhead in the
   CRI `LinuxPodSandboxConfig` (`resources` and `overhead`), computed as the kubelet's
   `applySandboxResources` does (KEP-688), so runtimes that size a sandbox, such as

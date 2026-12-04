@@ -150,7 +150,8 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W66 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 `?hash=` caching and ETags | `src/apiserver/crd-openapi.lisp` | S | done |
 | W67 | [3673](https://kep.k8s.io/3673) | `maxParallelImagePulls` | `src/kubelet/container-images.lisp` | S | done |
 | W68 | [4210](https://kep.k8s.io/4210) | Image garbage collection, with `imageMaximumGCAge` | `src/kubelet/` | M | done |
-| W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | open |
+| W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | done: partial; shuffle-sharded fair queuing by flow, the rest is W98 |
+| W98 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: seat borrowing (`lendablePercent`, `borrowingLimitPercent`), zero-share levels, request width, virtual-time dispatch | `src/apiserver/flowcontrol.lisp` | M | open |
 | W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | done |
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
@@ -680,9 +681,9 @@ Not counted here:
 ### Smaller differences noticed
 
 - **API Priority and Fairness:** implemented (`src/apiserver/flowcontrol.lisp`:
-  classification, seats, queueing, 429s, mandatory objects, response headers), but
-  queues are first come, first served (no shuffle sharding; `distinguisherMethod`
-  ignored), with no borrowing and no per-request width. A level with
+  classification, seats, shuffle-sharded fair queuing by flow, 429s, mandatory objects,
+  response headers), but queues are served by fewest requests running rather than
+  virtual finish time, with no borrowing and no per-request width. A level with
   `nominalConcurrencyShares: 0` gets one seat, where upstream gives none. The
   suggested objects aren't installed, and edited mandatory objects aren't reset.
 - **3352:** `freshness` is always `Current`; an unavailable aggregated API is
@@ -711,7 +712,7 @@ planned GA in v1.29; its gate lives in the external snapshotter and was still al
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
 | [365](https://kep.k8s.io/365) | Paginated lists | Built-in and custom resources page through `template-list-page` with signed tokens, snapshots at the token's revision, `remainingItemCount`, and 410 with a fresh token when expired. **Tests:** `core-resource-http-test.lisp` `core-resource-http-selectors-pagination-and-expiration`; `durable-resource-watches-test.lisp` `durable-resource-history-expires-with-a-replacement-token`; `crd-api-test.lisp` `custom-lists-and-continue-tokens-cannot-replay-a-previous-definition`. Nodes and Pods page with the same tokens, resuming after the last name (`node-watch.lisp` `node-list-page`; `bootstrap-resource-test.lisp` `node-lists-page-with-limit-and-continue`). | APIServices ignore `limit` and `continue` and return everything. Node and Pod pages after the first show the objects as they are then, not a snapshot, and have no `remainingItemCount`. |
-| [1040](https://kep.k8s.io/1040) | API Priority and Fairness | `src/apiserver/flowcontrol.lisp`: classification, seats per level, queueing, 429s, mandatory objects. **Tests:** `crd-validation-rules-test.lisp` `requests-classify-by-flow-schema-and-report-it`, `priority-levels-share-seats-and-queue-or-refuse-the-rest`. | Queues are first come, first served: no shuffle sharding, so one flow can fill a level. No borrowing, no request width, no suggested objects; see [v1.30](#v130). |
+| [1040](https://kep.k8s.io/1040) | API Priority and Fairness | `src/apiserver/flowcontrol.lisp`: classification, seats per level, queueing, 429s, mandatory objects. **Tests:** `crd-validation-rules-test.lisp` `requests-classify-by-flow-schema-and-report-it`, `priority-levels-share-seats-and-queue-or-refuse-the-rest`. Fair queuing: a flow (FlowSchema and `distinguisherMethod` user or namespace) is shuffle-sharded onto `handSize` of the level's queues and joins the shortest; a freed seat goes to the queue with the fewest requests running (`flowcontrol-deal-hand`, `flowcontrol-dispatch`; `priority-levels-queue-flows-fairly`). | Dispatch approximates upstream's virtual finish times. No borrowing, no request width, no suggested objects; see [v1.30](#v130). |
 | [2485](https://kep.k8s.io/2485) | ReadWriteOncePod | Validated (`storage-api.lisp` `validate-storage-access-modes`); the scheduler refuses a node while another Pod uses the claim (`storage-controller.lisp` `pod-node-storage-failure`). | No preemption of a lower-priority Pod holding the claim. CSI gets `SINGLE_NODE_WRITER`, never `SINGLE_NODE_SINGLE_WRITER`. Only assigned Pods hold the claim since this review (`storage-api-test.lisp` `read-write-once-pod-claims-go-to-the-first-pod-scheduled`). |
 | [3299](https://kep.k8s.io/3299) | KMS v2 | `src/protocol/kms-v2.lisp` speaks upstream's plugin protocol; `src/resources/secret-encryption.lisp` wraps a data key with the plugin and follows key ID rotation; the `kms-providers` health check. Configured by flags instead of an EncryptionConfiguration file, on purpose ([Secrets](configmap-secret-api.md)). **Tests:** `kms-v2-test.lisp` (7 tests). | One data key encrypts every Secret until the KMS key rotates: no per-write key derivation (`KMSv2KDF`), so random-nonce reuse limits aren't bounded. Only Secrets are encrypted. |
 | [3466](https://kep.k8s.io/3466) | Component health SLIs | The API server serves `/metrics/slis`: `kubernetes_healthcheck`, each health check's current result, and `kubernetes_healthchecks_total`, how often each has passed or failed (`server.lisp` `health-sli-metrics-text`). **Test:** `http-test.lisp` `health-checks-are-reported-as-slis`. | The kubelet has no `/metrics/slis`. |
