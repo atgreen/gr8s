@@ -965,3 +965,46 @@
                                                 (gr8s.resources::core-object "exec" (gr8s.resources::core-object "command" #("ready")))))))
     ;; With nothing to observe or run first, removal stops it as before.
     (is (null (stops (gap-container "app"))))))
+
+;; KEP-4210: unused images are collected by disk use and, with imageMaximumGCAge, by age.
+(test image-garbage-collection-follows-the-kubelets-rules
+  (let* ((now 1000000)
+         (images '(("used" 100 nil) ("pinned" 100 t) ("new" 100 nil) ("old" 300 nil) ("older" 200 nil) ("oldest" 400 nil))))
+    (flet ((records ()
+             (let ((table (make-hash-table :test #'equal)))
+               (setf (gethash "used" table) (cons 0 0) (gethash "pinned" table) (cons 0 0)
+                     (gethash "new" table) (cons (- now 60) (- now 60))
+                     (gethash "old" table) (cons 0 (- now 3000))
+                     (gethash "older" table) (cons 0 (- now 5000))
+                     (gethash "oldest" table) (cons 0 (- now 9000)))
+               table)))
+      ;; Below the high threshold and with no maximum age, nothing goes.
+      (let ((gr8s.kubelet::*image-maximum-gc-age* 0))
+        (is (null (gr8s.kubelet::plan-image-garbage-collection images '("used") now :used 50 :capacity 100
+                                                               :records (records)))))
+      ;; imageMaximumGCAge removes what has gone unused that long, however much space is free.
+      (let ((gr8s.kubelet::*image-maximum-gc-age* 4000))
+        (is (equal '("older" "oldest")
+                   (sort (gr8s.kubelet::plan-image-garbage-collection images '("used") now :used 1 :capacity 100
+                                                                      :records (records))
+                         #'string<))))
+      ;; At 90% use, the least recently used go until 80% is reached; in-use, pinned and new images stay.
+      (let ((gr8s.kubelet::*image-maximum-gc-age* 0))
+        (is (equal '("oldest")
+                   (gr8s.kubelet::plan-image-garbage-collection images '("used") now :used 900 :capacity 1000
+                                                                :records (records))))
+        ;; Freeing down to 50% takes more than one image, still least recently used first.
+        (let ((gr8s.kubelet::*image-gc-low-threshold* 50))
+          (is (equal '("older" "oldest")
+                     (sort (gr8s.kubelet::plan-image-garbage-collection images '("used") now :used 1000 :capacity 1000
+                                                                        :records (records))
+                           #'string<))))))))
+
+(test image-gc-flags-parse-as-the-kubelets
+  (is (= 5400 (gr8s.server::parse-go-duration-seconds "--image-maximum-gc-age" "1h30m")))
+  (is (= 0 (gr8s.server::parse-go-duration-seconds "--image-maximum-gc-age" "0s")))
+  (is (= 0 (gr8s.server::parse-go-duration-seconds "--image-maximum-gc-age" "0")))
+  (signals error (gr8s.server::parse-go-duration-seconds "--image-maximum-gc-age" "10"))
+  (signals error (gr8s.server::parse-go-duration-seconds "--image-maximum-gc-age" "1d"))
+  (is (= 85 (gr8s.server::parse-image-gc-percent "--image-gc-high-threshold" "85")))
+  (signals error (gr8s.server::parse-image-gc-percent "--image-gc-high-threshold" "101")))

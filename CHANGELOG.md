@@ -9,6 +9,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Nodes garbage collect unused images, as the kubelet's image manager does (KEP-4210):
+  every five minutes, and before any Pod is evicted for disk pressure, the least recently
+  used go once the image filesystem is 85% full, until 80%; in-use, pinned and newly seen
+  images are kept. `gr8s serve` and `gr8s agent` take `--image-gc-high-threshold`,
+  `--image-gc-low-threshold` and `--image-maximum-gc-age` (the kubelet's
+  `imageMaximumGCAge`). Images were never removed, and disk pressure evicted Pods instead.
 - `service.kubernetes.io/topology-mode: Auto` allocates topology-aware hints, as upstream
   (KEP-2433): ready endpoints get `forZones` hints in proportion to each zone's share of
   the ready nodes' CPU, within 20%, and no hints are given when a node or endpoint has no
