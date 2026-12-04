@@ -144,7 +144,8 @@ returning the level's UID; the request's flow goes in *FLOWCONTROL-REQUEST-FLOW*
   "Signalled whenever a seat is handed to a waiting request.")
 
 (defstruct (flowcontrol-level-state (:conc-name flowcontrol-state-))
-  (executing 0) (queues (make-hash-table)) (dispatches 0))
+  ;; EXECUTING counts BORROWED seats too; LENT are this level's own seats other levels hold.
+  (executing 0) (borrowed 0) (lent 0) (queues (make-hash-table)) (dispatches 0))
 
 (defstruct flowcontrol-queue
   (waiting '()) (executing 0) (served 0))
@@ -152,24 +153,47 @@ returning the level's UID; the request's flow goes in *FLOWCONTROL-REQUEST-FLOW*
 (defvar *flowcontrol-seats* (make-hash-table :test #'equal)
   "From priority level UID to its FLOWCONTROL-LEVEL-STATE.")
 
+(defun flowcontrol-level-shares (level)
+  "LEVEL's nominalConcurrencyShares: a Limited level's (30 by default), an Exempt one's (0)."
+  (if (hash-table-p (table-get level "spec" "limited"))
+      (or (table-get level "spec" "limited" "nominalConcurrencyShares") 30)
+      (or (table-get level "spec" "exempt" "nominalConcurrencyShares") 0)))
+
+(defun flowcontrol-nominal-seats (level levels)
+  "LEVEL's nominal seats, as upstream's NominalCL: its share of the server's seats among every
+level's nominalConcurrencyShares, rounded up. A level with no shares has none of its own."
+  (let ((total (reduce #'+ (mapcar #'flowcontrol-level-shares levels))))
+    (if (plusp total)
+        (ceiling (* +flowcontrol-server-seats+ (flowcontrol-level-shares level)) total)
+        0)))
+
+(defun flowcontrol-round-percent (seats percent)
+  "PERCENT of SEATS rounded half away from zero, as upstream's math.Round."
+  (floor (+ (* seats percent 1/100) 1/2)))
+
 (defun flowcontrol-level-limits (levels)
-  "Return a table from each limited level's UID to its (seats queues queue-length hand-size).
-A level's seats are its nominal share of the server's seats, at least one; a Reject level
-has no queues, and a Queue level upstream's defaults of 64 queues of 50, hands of 8."
-  (let* ((limited (remove-if-not (lambda (level) (hash-table-p (table-get level "spec" "limited"))) levels))
-         (shares (lambda (level) (or (table-get level "spec" "limited" "nominalConcurrencyShares") 30)))
-         (total (reduce #'+ (mapcar shares limited)))
-         (table (make-hash-table :test #'equal)))
-    (dolist (level limited table)
-      (let* ((response (table-get level "spec" "limited" "limitResponse"))
-             (queuing (and (hash-table-p response) (equal "Queue" (gethash "type" response))
-                           (or (gethash "queuing" response) (core-object))))
-             (queues (if queuing (max 1 (gethash "queues" queuing 64)) 0)))
-        (setf (gethash (gethash "uid" (gethash "metadata" level)) table)
-              (list (max 1 (if (plusp total) (ceiling (* +flowcontrol-server-seats+ (funcall shares level)) total) 1))
-                    queues
-                    (if queuing (gethash "queueLengthLimit" queuing 50) 0)
-                    (if queuing (max 1 (min queues (gethash "handSize" queuing 8))) 0)))))))
+  "Return a table from each limited level's UID to its (seats queues queue-length hand-size
+lendable borrowing-limit). Seats are the level's nominal share of the server's seats; it may
+lend lendablePercent of them when idle and borrow up to borrowingLimitPercent more, without
+limit when that is unset. A Reject level has no queues, and a Queue level upstream's defaults
+of 64 queues of 50, hands of 8."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (level levels table)
+      (let ((limited (table-get level "spec" "limited")))
+        (when (hash-table-p limited)
+          (let* ((response (gethash "limitResponse" limited))
+                 (queuing (and (hash-table-p response) (equal "Queue" (gethash "type" response))
+                               (or (gethash "queuing" response) (core-object))))
+                 (queues (if queuing (max 1 (gethash "queues" queuing 64)) 0))
+                 (seats (flowcontrol-nominal-seats level levels))
+                 (borrowing (gethash "borrowingLimitPercent" limited)))
+            (setf (gethash (gethash "uid" (gethash "metadata" level)) table)
+                  (list seats
+                        queues
+                        (if queuing (gethash "queueLengthLimit" queuing 50) 0)
+                        (if queuing (max 1 (min queues (gethash "handSize" queuing 8))) 0)
+                        (flowcontrol-round-percent seats (or (gethash "lendablePercent" limited) 0))
+                        (and (integerp borrowing) (flowcontrol-round-percent seats borrowing))))))))))
 
 (defun flowcontrol-flow-hash (flow)
   "FLOW's 64-bit hash, the first eight bytes of its SHA-256 read little-endian."
@@ -205,62 +229,115 @@ has no queues, and a Queue level upstream's defaults of 64 queues of 50, hands o
   (loop for queue being the hash-values of (flowcontrol-state-queues state)
         thereis (flowcontrol-queue-waiting queue)))
 
-(defun flowcontrol-dispatch (state limit)
-  "Hand LIMIT's free seats to waiting requests, each to the head of the queue with the fewest
-requests running, the one served longest ago first among equals."
-  (loop while (< (flowcontrol-state-executing state) limit)
-        do (let ((chosen nil))
-             (loop for queue being the hash-values of (flowcontrol-state-queues state)
-                   when (and (flowcontrol-queue-waiting queue)
-                             (or (null chosen)
-                                 (< (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
-                                 (and (= (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
-                                      (< (flowcontrol-queue-served queue) (flowcontrol-queue-served chosen)))))
-                     do (setf chosen queue))
-             (unless chosen (return))
-             (let ((waiter (pop (flowcontrol-queue-waiting chosen))))
-               (setf (car waiter) t)
-               (incf (flowcontrol-state-executing state))
-               (incf (flowcontrol-queue-executing chosen))
-               (setf (flowcontrol-queue-served chosen) (incf (flowcontrol-state-dispatches state)))))))
+(defun flowcontrol-level-state (level)
+  (or (gethash level *flowcontrol-seats*)
+      (setf (gethash level *flowcontrol-seats*) (make-flowcontrol-level-state))))
 
-(defun flowcontrol-acquire-seat (level entry &optional flow)
-  "Take one of LEVEL's seats as ENTRY, its (seats queues queue-length hand-size), allows,
-for a request of FLOW, waiting in FLOW's queue when the seats are all taken. Returns the
-queue's index, or NIL for a level without queues, to give back with the seat."
-  (destructuring-bind (limit queues queue-length hand-size) entry
+(defun flowcontrol-own-seat-free-p (state entry)
+  "True when STATE's level has one of its own seats, from ENTRY, neither used nor lent."
+  (< (+ (- (flowcontrol-state-executing state) (flowcontrol-state-borrowed state))
+        (flowcontrol-state-lent state))
+     (first entry)))
+
+(defun flowcontrol-lender (level entry limits)
+  "Another limited level in LIMITS with an idle seat it may lend to LEVEL, which may still
+borrow under ENTRY's borrowing limit; NIL when there is none."
+  (destructuring-bind (&optional seats queues queue-length hand-size (lendable 0) borrowing-limit) entry
+    (declare (ignore seats queues queue-length hand-size lendable))
+    (when (and limits (or (null borrowing-limit)
+                          (< (flowcontrol-state-borrowed (flowcontrol-level-state level)) borrowing-limit)))
+      (loop for other being the hash-keys of limits using (hash-value other-entry)
+            for other-state = (flowcontrol-level-state other)
+            when (and (not (equal other level))
+                      (< (flowcontrol-state-lent other-state) (or (fifth other-entry) 0))
+                      (flowcontrol-own-seat-free-p other-state other-entry))
+              return other))))
+
+(defun flowcontrol-take-seat (level state entry limits)
+  "Take a seat for LEVEL: one of its own, else one an idle level lends it. Returns
+(values taken-p lender)."
+  (cond ((flowcontrol-own-seat-free-p state entry)
+         (incf (flowcontrol-state-executing state))
+         (values t nil))
+        (t
+         (let ((lender (flowcontrol-lender level entry limits)))
+           (when lender
+             (incf (flowcontrol-state-executing state))
+             (incf (flowcontrol-state-borrowed state))
+             (incf (flowcontrol-state-lent (flowcontrol-level-state lender)))
+             (values t lender))))))
+
+(defun flowcontrol-dispatch (level state entry limits)
+  "Hand seats LEVEL can take to its waiting requests, each to the head of the queue with the
+fewest requests running, the one served longest ago first among equals."
+  (loop
+    (let ((chosen nil))
+      (loop for queue being the hash-values of (flowcontrol-state-queues state)
+            when (and (flowcontrol-queue-waiting queue)
+                      (or (null chosen)
+                          (< (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
+                          (and (= (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
+                               (< (flowcontrol-queue-served queue) (flowcontrol-queue-served chosen)))))
+              do (setf chosen queue))
+      (unless chosen (return))
+      (multiple-value-bind (taken lender) (flowcontrol-take-seat level state entry limits)
+        (unless taken (return))
+        (let ((waiter (pop (flowcontrol-queue-waiting chosen))))
+          (setf (first waiter) t (second waiter) lender)
+          (incf (flowcontrol-queue-executing chosen))
+          (setf (flowcontrol-queue-served chosen) (incf (flowcontrol-state-dispatches state))))))))
+
+(defun flowcontrol-acquire-seat (level entry &optional flow limits)
+  "Take one of LEVEL's seats as ENTRY, its (seats queues queue-length hand-size lendable
+borrowing-limit), allows, for a request of FLOW, or borrow an idle one from another level in
+LIMITS; wait in FLOW's queue when there is none. Returns the ticket to give back with it."
+  (destructuring-bind (limit queues queue-length hand-size &rest lending) entry
+    (declare (ignore limit lending))
     (bt:with-lock-held (*flowcontrol-seats-lock*)
-      (let* ((state (or (gethash level *flowcontrol-seats*)
-                        (setf (gethash level *flowcontrol-seats*) (make-flowcontrol-level-state))))
+      (let* ((state (flowcontrol-level-state level))
              (index (and (plusp queues) (flowcontrol-choose-queue state flow queues hand-size)))
              (queue (and index (flowcontrol-queue-at state index))))
-        (cond
-          ((and (< (flowcontrol-state-executing state) limit) (not (flowcontrol-waiting-p state)))
-           (incf (flowcontrol-state-executing state))
-           (when queue
-             (incf (flowcontrol-queue-executing queue))
-             (setf (flowcontrol-queue-served queue) (incf (flowcontrol-state-dispatches state)))))
-          ((or (null queue) (>= (length (flowcontrol-queue-waiting queue)) queue-length))
-           (flowcontrol-refuse))
-          (t
-           (let ((waiter (list nil))
-                 (deadline (+ (get-internal-real-time) (* +flowcontrol-queue-wait-seconds+ internal-time-units-per-second))))
-             (setf (flowcontrol-queue-waiting queue) (append (flowcontrol-queue-waiting queue) (list waiter)))
-             (loop until (car waiter)
-                   do (let ((left (/ (- deadline (get-internal-real-time)) internal-time-units-per-second)))
-                        (when (<= left 0)
-                          (setf (flowcontrol-queue-waiting queue) (delete waiter (flowcontrol-queue-waiting queue)))
-                          (flowcontrol-refuse))
-                        (bt:condition-wait *flowcontrol-seat-freed* *flowcontrol-seats-lock* :timeout left))))))
-        index))))
+        (multiple-value-bind (taken lender)
+            (and (not (flowcontrol-waiting-p state)) (flowcontrol-take-seat level state entry limits))
+          (cond
+            (taken
+             (when queue
+               (incf (flowcontrol-queue-executing queue))
+               (setf (flowcontrol-queue-served queue) (incf (flowcontrol-state-dispatches state))))
+             (cons index lender))
+            ((or (null queue) (>= (length (flowcontrol-queue-waiting queue)) queue-length))
+             (flowcontrol-refuse))
+            (t
+             (let ((waiter (list nil nil))
+                   (deadline (+ (get-internal-real-time) (* +flowcontrol-queue-wait-seconds+ internal-time-units-per-second))))
+               (setf (flowcontrol-queue-waiting queue) (append (flowcontrol-queue-waiting queue) (list waiter)))
+               (loop until (first waiter)
+                     do (let ((left (/ (- deadline (get-internal-real-time)) internal-time-units-per-second)))
+                          (when (<= left 0)
+                            (setf (flowcontrol-queue-waiting queue) (delete waiter (flowcontrol-queue-waiting queue)))
+                            (flowcontrol-refuse))
+                          (bt:condition-wait *flowcontrol-seat-freed* *flowcontrol-seats-lock* :timeout left)))
+               (cons index (second waiter))))))))))
 
-(defun flowcontrol-release-seat (level entry &optional index)
-  "Give back one of LEVEL's seats, taken from queue INDEX, and hand free seats to waiters."
+(defun flowcontrol-release-seat (level entry &optional ticket limits)
+  "Give back LEVEL's seat TICKET names, returning a borrowed one to its lender, and hand the
+seats that frees to waiting requests, of this level or, through lending, of others."
   (bt:with-lock-held (*flowcontrol-seats-lock*)
-    (let ((state (gethash level *flowcontrol-seats*)))
+    (let ((state (flowcontrol-level-state level))
+          (index (car ticket)) (lender (cdr ticket)))
       (decf (flowcontrol-state-executing state))
       (when index (decf (flowcontrol-queue-executing (flowcontrol-queue-at state index))))
-      (flowcontrol-dispatch state (first entry))
+      (when lender
+        (decf (flowcontrol-state-borrowed state))
+        (decf (flowcontrol-state-lent (flowcontrol-level-state lender))))
+      (flowcontrol-dispatch level state entry limits)
+      (when limits
+        (maphash (lambda (other other-entry)
+                   (unless (equal other level)
+                     (let ((other-state (gethash other *flowcontrol-seats*)))
+                       (when (and other-state (flowcontrol-waiting-p other-state))
+                         (flowcontrol-dispatch other other-state other-entry limits)))))
+                 limits))
       (sb-thread:condition-broadcast *flowcontrol-seat-freed*))))
 
 (defun flowcontrol-long-running-p (path method)
@@ -287,9 +364,9 @@ and the exec, attach, port-forward and log subresources."
          (entry (and limits (gethash level limits))))
     (if (null entry)
         (funcall function)
-        (let ((index (flowcontrol-acquire-seat level entry *flowcontrol-request-flow*)))
+        (let ((ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits)))
           (unwind-protect (funcall function)
-            (flowcontrol-release-seat level entry index))))))
+            (flowcontrol-release-seat level entry ticket limits))))))
 
 ;;; Mandatory objects and status
 
@@ -378,17 +455,11 @@ and the exec, attach, port-forward and log subresources."
               (kubernetes-error () nil))))))))
 
 (defun flowcontrol-metrics-text (store)
-  "Publish each limited priority level's nominal seats, as upstream's metric does."
-  (let* ((levels (list-core-resources store "prioritylevelconfigurations"))
-         (limited (remove-if-not (lambda (level) (hash-table-p (table-get level "spec" "limited"))) levels))
-         (total (reduce #'+ (mapcar (lambda (level) (or (table-get level "spec" "limited" "nominalConcurrencyShares") 30)) limited))))
+  "Publish each priority level's nominal seats, as upstream's metric does."
+  (let ((levels (list-core-resources store "prioritylevelconfigurations")))
     (with-output-to-string (out)
       (format out "# HELP apiserver_flowcontrol_nominal_limit_seats Nominal number of execution seats configured for each priority level~%")
       (format out "# TYPE apiserver_flowcontrol_nominal_limit_seats gauge~%")
       (dolist (level levels)
         (format out "apiserver_flowcontrol_nominal_limit_seats{priority_level=~S} ~D~%"
-                (object-name level)
-                (if (member level limited)
-                    (ceiling (* +flowcontrol-server-seats+ (or (table-get level "spec" "limited" "nominalConcurrencyShares") 30))
-                             (max 1 total))
-                    0))))))
+                (object-name level) (flowcontrol-nominal-seats level levels))))))

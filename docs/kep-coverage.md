@@ -122,7 +122,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W44 | [3085](https://kep.k8s.io/3085) | PodReadyToStartContainers False once a Pod is terminal | `src/kubelet/pod-conditions.lisp` | S | done |
 | W45 | [3762](https://kep.k8s.io/3762) | PV `lastPhaseTransitionTime` on create and `/status` writes | `src/resources/storage-api.lisp` | S | done |
 | W46 | [1143](https://kep.k8s.io/1143) | Honour `node.kubernetes.io/exclude-from-external-load-balancers` | `src/controllers/service-lb-controller.lisp` | S | done |
-| W47 | [614](https://kep.k8s.io/614) | SCTP Services with `targetPort` different from `port` | `src/network/service-sctp-nat.lisp` | M | open |
+| W47 | [614](https://kep.k8s.io/614) | SCTP Services with `targetPort` different from `port` | `src/network/service-sctp-nat.lisp` | L | open: rewriting the port changes SCTP's CRC32c, which covers the whole packet, so the TC classifier must recompute it in eBPF (no helper does) |
 | W48 | [4876](https://kep.k8s.io/4876) | Scheduler volume limits from CSINode (also attach limits, v1.17) | `src/controllers/scheduler.lisp` | M | done |
 | W49 | [1472](https://kep.k8s.io/1472) | Scheduler checks CSIStorageCapacity | `src/controllers/scheduler.lisp` | M | done |
 | W50 | [2317](https://kep.k8s.io/2317) | fsGroup for CSI volumes per `fsGroupPolicy`, delegated when the driver can (also 1682) | `src/kubelet/csi-node.lisp` | M | done |
@@ -151,7 +151,8 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W67 | [3673](https://kep.k8s.io/3673) | `maxParallelImagePulls` | `src/kubelet/container-images.lisp` | S | done |
 | W68 | [4210](https://kep.k8s.io/4210) | Image garbage collection, with `imageMaximumGCAge` | `src/kubelet/` | M | done |
 | W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | done: partial; shuffle-sharded fair queuing by flow, the rest is W98 |
-| W98 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: seat borrowing (`lendablePercent`, `borrowingLimitPercent`), zero-share levels, request width, virtual-time dispatch | `src/apiserver/flowcontrol.lisp` | M | open |
+| W98 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: seat borrowing (`lendablePercent`, `borrowingLimitPercent`), zero-share levels, request width, virtual-time dispatch | `src/apiserver/flowcontrol.lisp` | M | done: partial; seats lent on demand and zero-share levels, the rest is W100 |
+| W100 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: request width (list and watch seats), virtual-time dispatch, seat reallocation from measured demand, lending by Exempt levels | `src/apiserver/flowcontrol.lisp` | M | open |
 | W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | done |
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
@@ -182,7 +183,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W91 | [2258](https://kep.k8s.io/2258) | Node log query | `src/apiserver/kubelet-server.lisp` | M | done |
 | W92 | [5328](https://kep.k8s.io/5328) | Node declared features | `src/apiserver/node-session.lisp` | M | open |
 | W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | done: partial; API server spans over OTLP/gRPC, kubelet tracing is W99 |
-| W99 | [2831](https://kep.k8s.io/2831) | Kubelet tracing: spans for the node's work and CRI calls, with trace context passed to containerd | `src/kubelet/`, `src/otel/` | M | open |
+| W99 | [2831](https://kep.k8s.io/2831) | Kubelet tracing: spans for the node's work and CRI calls, with trace context passed to containerd | `src/kubelet/`, `src/otel/` | M | open: ag-gRPC never runs a channel's client interceptors or sends its default metadata, so CRI calls can't carry `traceparent` without fixing the library or wrapping each of the 35 call sites |
 | W94 | [740](https://kep.k8s.io/740) | External service account token signer | `src/resources/service-account-tokens.lisp` | L | open |
 | W95 | [2365](https://kep.k8s.io/2365) | IngressClass parameters validation | `src/resources/networking-api.lisp` | S | done |
 
@@ -683,9 +684,11 @@ Not counted here:
 
 - **API Priority and Fairness:** implemented (`src/apiserver/flowcontrol.lisp`:
   classification, seats, shuffle-sharded fair queuing by flow, 429s, mandatory objects,
-  response headers), but queues are served by fewest requests running rather than
-  virtual finish time, with no borrowing and no per-request width. A level with
-  `nominalConcurrencyShares: 0` gets one seat, where upstream gives none. The
+  response headers, lending and borrowing within `lendablePercent` and
+  `borrowingLimitPercent`), but queues are served by fewest requests running rather
+  than virtual finish time, idle seats are lent on demand rather than reallocated from
+  measured demand every 10 seconds, Exempt levels lend nothing, and every request takes
+  one seat. The
   suggested objects aren't installed, and edited mandatory objects aren't reset.
 - **3352:** `freshness` is always `Current`; an unavailable aggregated API is
   left out rather than listed `Stale`. No ETag.
@@ -713,7 +716,7 @@ planned GA in v1.29; its gate lives in the external snapshotter and was still al
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
 | [365](https://kep.k8s.io/365) | Paginated lists | Built-in and custom resources page through `template-list-page` with signed tokens, snapshots at the token's revision, `remainingItemCount`, and 410 with a fresh token when expired. **Tests:** `core-resource-http-test.lisp` `core-resource-http-selectors-pagination-and-expiration`; `durable-resource-watches-test.lisp` `durable-resource-history-expires-with-a-replacement-token`; `crd-api-test.lisp` `custom-lists-and-continue-tokens-cannot-replay-a-previous-definition`. Nodes and Pods page with the same tokens, resuming after the last name (`node-watch.lisp` `node-list-page`; `bootstrap-resource-test.lisp` `node-lists-page-with-limit-and-continue`). | APIServices ignore `limit` and `continue` and return everything. Node and Pod pages after the first show the objects as they are then, not a snapshot, and have no `remainingItemCount`. |
-| [1040](https://kep.k8s.io/1040) | API Priority and Fairness | `src/apiserver/flowcontrol.lisp`: classification, seats per level, queueing, 429s, mandatory objects. **Tests:** `crd-validation-rules-test.lisp` `requests-classify-by-flow-schema-and-report-it`, `priority-levels-share-seats-and-queue-or-refuse-the-rest`. Fair queuing: a flow (FlowSchema and `distinguisherMethod` user or namespace) is shuffle-sharded onto `handSize` of the level's queues and joins the shortest; a freed seat goes to the queue with the fewest requests running (`flowcontrol-deal-hand`, `flowcontrol-dispatch`; `priority-levels-queue-flows-fairly`). | Dispatch approximates upstream's virtual finish times. No borrowing, no request width, no suggested objects; see [v1.30](#v130). |
+| [1040](https://kep.k8s.io/1040) | API Priority and Fairness | `src/apiserver/flowcontrol.lisp`: classification, seats per level, queueing, 429s, mandatory objects. **Tests:** `crd-validation-rules-test.lisp` `requests-classify-by-flow-schema-and-report-it`, `priority-levels-share-seats-and-queue-or-refuse-the-rest`. Fair queuing: a flow (FlowSchema and `distinguisherMethod` user or namespace) is shuffle-sharded onto `handSize` of the level's queues and joins the shortest; a freed seat goes to the queue with the fewest requests running (`flowcontrol-deal-hand`, `flowcontrol-dispatch`; `priority-levels-queue-flows-fairly`). | Dispatch approximates upstream's virtual finish times. Idle seats are lent on demand (`flowcontrol-lender`; `priority-levels-lend-idle-seats-and-zero-share-levels-borrow`), where upstream reallocates them from measured demand every 10 seconds. No request width, no suggested objects; see [v1.30](#v130). |
 | [2485](https://kep.k8s.io/2485) | ReadWriteOncePod | Validated (`storage-api.lisp` `validate-storage-access-modes`); the scheduler refuses a node while another Pod uses the claim (`storage-controller.lisp` `pod-node-storage-failure`). | No preemption of a lower-priority Pod holding the claim. CSI gets `SINGLE_NODE_WRITER`, never `SINGLE_NODE_SINGLE_WRITER`. Only assigned Pods hold the claim since this review (`storage-api-test.lisp` `read-write-once-pod-claims-go-to-the-first-pod-scheduled`). |
 | [3299](https://kep.k8s.io/3299) | KMS v2 | `src/protocol/kms-v2.lisp` speaks upstream's plugin protocol; `src/resources/secret-encryption.lisp` wraps a data key with the plugin and follows key ID rotation; the `kms-providers` health check. Configured by flags instead of an EncryptionConfiguration file, on purpose ([Secrets](configmap-secret-api.md)). **Tests:** `kms-v2-test.lisp` (7 tests). | One data key encrypts every Secret until the KMS key rotates: no per-write key derivation (`KMSv2KDF`), so random-nonce reuse limits aren't bounded. Only Secrets are encrypted. |
 | [3466](https://kep.k8s.io/3466) | Component health SLIs | The API server serves `/metrics/slis`: `kubernetes_healthcheck`, each health check's current result, and `kubernetes_healthchecks_total`, how often each has passed or failed (`server.lisp` `health-sli-metrics-text`). **Test:** `http-test.lisp` `health-checks-are-reported-as-slis`. | The kubelet has no `/metrics/slis`. |

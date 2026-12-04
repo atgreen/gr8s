@@ -557,8 +557,8 @@
                                                               "queuing" (gr8s.resources::core-object "queues" 2 "queueLengthLimit" 3)))
                          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "exempt" "uid" "exempt")
                                             "spec" (gr8s.resources::core-object "type" "Exempt"))))))
-      (is (equal '(500 0 0 0) (gethash "big" limits)))
-      (is (equal '(100 2 3 2) (gethash "small" limits)))
+      (is (equal '(500 0 0 0 0 nil) (gethash "big" limits)))
+      (is (equal '(100 2 3 2 0 nil) (gethash "small" limits)))
       (is (null (gethash "exempt" limits)))))
   ;; One seat and no queue: the second request is refused with 429. The waiter below runs
   ;; in its own thread, so the level is a fresh one in the shared table.
@@ -584,6 +584,59 @@
     (gr8s.apiserver::flowcontrol-release-seat level entry (first taken))
     (is (= 0 (gr8s.apiserver::flowcontrol-state-executing (gethash level gr8s.apiserver::*flowcontrol-seats*))))
     (remhash level gr8s.apiserver::*flowcontrol-seats*)))
+
+(test priority-levels-lend-idle-seats-and-zero-share-levels-borrow
+  (flet ((level (name shares &rest fields)
+           (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" name "uid" name)
+                                        "spec" (gr8s.resources::core-object
+                                                "type" "Limited"
+                                                "limited" (apply #'gr8s.resources::core-object
+                                                                 "nominalConcurrencyShares" shares
+                                                                 "limitResponse" (gr8s.resources::core-object "type" "Reject")
+                                                                 fields)))))
+    ;; Every level's shares count, the Exempt one's included; lending and borrowing are
+    ;; percentages of a level's nominal seats, rounded; no shares, no seats of its own.
+    (let* ((levels (list (level "lender" 3 "lendablePercent" 50)
+                         (level "capped" 1 "borrowingLimitPercent" 50)
+                         (level "zero" 0)
+                         (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "exempt" "uid" "exempt")
+                                                      "spec" (gr8s.resources::core-object
+                                                              "type" "Exempt"
+                                                              "exempt" (gr8s.resources::core-object "nominalConcurrencyShares" 2)))))
+           (limits (gr8s.apiserver::flowcontrol-level-limits levels)))
+      (is (equal '(300 0 0 0 150 nil) (gethash "lender" limits)))
+      (is (equal '(100 0 0 0 0 50) (gethash "capped" limits)))
+      (is (equal '(0 0 0 0 0 nil) (gethash "zero" limits)))
+      (is (= 200 (gr8s.apiserver::flowcontrol-nominal-seats (fourth levels) levels)))))
+  ;; A level with one seat it may lend, and a zero-share level that may borrow it.
+  (let* ((lender (format nil "test-lender-~A" (gr8s.store::generate-uid)))
+         (borrower (format nil "test-borrower-~A" (gr8s.store::generate-uid)))
+         (limits (make-hash-table :test #'equal)))
+    (setf (gethash lender limits) '(1 0 0 0 1 nil)
+          (gethash borrower limits) '(0 0 0 0 0 nil))
+    (flet ((refused-p (level)
+             (handler-case (progn (gr8s.apiserver::flowcontrol-acquire-seat level (gethash level limits) nil limits) nil)
+               (gr8s.model::kubernetes-error (condition) (= 429 (gr8s.model::kubernetes-error-status-code condition))))))
+      ;; Without lending, the zero-share level can run nothing.
+      (handler-case (progn (gr8s.apiserver::flowcontrol-acquire-seat borrower '(0 0 0 0 0 nil)) (is-false t))
+        (gr8s.model::kubernetes-error () (is-true t)))
+      (let ((ticket (gr8s.apiserver::flowcontrol-acquire-seat borrower (gethash borrower limits) nil limits)))
+        (is (equal lender (cdr ticket)))
+        ;; Lent, the seat isn't the lender's to use, nor to lend again.
+        (is-true (refused-p lender))
+        (is-true (refused-p borrower))
+        (gr8s.apiserver::flowcontrol-release-seat borrower (gethash borrower limits) ticket limits))
+      ;; Given back, it is the lender's again.
+      (let ((ticket (gr8s.apiserver::flowcontrol-acquire-seat lender (gethash lender limits) nil limits)))
+        (is (null (cdr ticket)))
+        ;; In use by the lender, it can't be lent.
+        (is-true (refused-p borrower))
+        (gr8s.apiserver::flowcontrol-release-seat lender (gethash lender limits) ticket limits))
+      ;; A borrowing limit of zero borrows nothing.
+      (setf (gethash borrower limits) '(0 0 0 0 0 0))
+      (is-true (refused-p borrower)))
+    (remhash lender gr8s.apiserver::*flowcontrol-seats*)
+    (remhash borrower gr8s.apiserver::*flowcontrol-seats*)))
 
 (test priority-levels-queue-flows-fairly
   ;; Upstream's shuffle-sharding dealer: distinct queues, as its Deal computes them.
