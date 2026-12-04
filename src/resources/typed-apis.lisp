@@ -764,6 +764,50 @@ the claim has allocated, once, and keeps within the limits on conditions, data a
                   (pod-deletion-time (gethash "creationTimestamp" (gethash "metadata" object))))))
     (and created (- now created))))
 
+(defun storage-version-migration-rewrite (store group resource checkpoint)
+  "Store every GROUP/RESOURCE object no newer than CHECKPOINT again, as upstream's migrator's empty
+patch makes the API server do (KEP-4192): a custom resource converted to its definition's storage
+version, any other object as it stands, so it is written at the current storage version and with
+the current encryption. An object changed since is left, as upstream skips a conflict. Returns how
+many were rewritten. Pods and Nodes have no stored versions and are left alone."
+  (when (and (equal group "") (member resource '("pods" "nodes") :test #'equal))
+    (return-from storage-version-migration-rewrite 0))
+  (let* ((definition (find-if (lambda (definition)
+                                (let ((spec (gethash "spec" definition (core-object))))
+                                  (and (equal group (gethash "group" spec))
+                                       (equal resource (gethash "plural" (gethash "names" spec (core-object)))))))
+                              (list-core-resources store "customresourcedefinitions")))
+         (key-name (if definition (crd-custom-key definition) resource))
+         (storage (and definition (gethash "name" (crd-storage-version definition))))
+         (checkpoint (or (ignore-errors (parse-integer checkpoint)) 0))
+         ;; (key resource-version replacement), converted outside the lock: conversion may call a webhook.
+         (rewrites
+           (loop for (key . object) in (with-store-lock (store)
+                                          (loop for key being the hash-keys of (pod-store-resources store) using (hash-value object)
+                                                when (equal (first key) key-name)
+                                                  collect (cons key (copy-core-object object))))
+                 for version = (gethash "resourceVersion" (gethash "metadata" object))
+                 when (<= (or (ignore-errors (parse-integer version)) 0) checkpoint)
+                   collect (list key version
+                                 (if (and storage (not (equal (gethash "apiVersion" object) (format nil "~A/~A" group storage))))
+                                     (crd-object-at-version definition object storage)
+                                     object)))))
+    (if (null rewrites)
+        0
+        (with-core-write (store)
+          (let ((resources (copy-core-resource-index store))
+                (revision (1+ (pod-store-resource-revision store)))
+                (count 0))
+            (loop for (key version replacement) in rewrites
+                  for current = (gethash key resources)
+                  when (and current (equal version (gethash "resourceVersion" (gethash "metadata" current))))
+                    do (let ((stored (copy-core-object replacement)))
+                         (setf (gethash "resourceVersion" (gethash "metadata" stored)) (write-to-string revision)
+                               (gethash key resources) stored)
+                         (incf count)))
+            (when (plusp count) (commit-core-resources store resources revision))
+            count)))))
+
 (defun reconcile-storage-version-migrations (store &key (now (get-universal-time)))
   "Complete or fail every unfinished StorageVersionMigration."
   (dolist (object (list-core-resources store "storageversionmigrations"))
@@ -777,7 +821,15 @@ the claim has allocated, once, and keeps within the limits on conditions, data a
              (uid (gethash "uid" (gethash "metadata" object))))
         (unless (and (eq targets :unknown) age (< age +storage-version-migration-grace-seconds+))
           (handler-case
-              (let ((*typed-api-status-write* t))
+              (let* ((*typed-api-status-write* t)
+                     (checkpoint (let ((value (gethash "resourceVersion" (gethash "status" object (core-object)))))
+                                   (if (and (stringp value) (plusp (length value)))
+                                       value
+                                       (write-to-string (pod-store-resource-revision store)))))
+                     (migrated (if (eq targets :unknown)
+                                   0
+                                   (storage-version-migration-rewrite store (gethash "group" spec "")
+                                                                      (gethash "resource" spec "") checkpoint))))
                 (update-core-resource
                  store "storageversionmigrations" nil name
                  (lambda (current)
@@ -791,12 +843,11 @@ the claim has allocated, once, and keeps within the limits on conditions, data a
                           "migration encountered unhandled error: unable to obtain GVR from discovery" stamp)
                          (progn
                            (unless (plusp (length (gethash "resourceVersion" status "")))
-                             (setf (gethash "resourceVersion" status)
-                                   (write-to-string (pod-store-resource-revision store))))
+                             (setf (gethash "resourceVersion" status) checkpoint))
                            (set-storage-version-migration-condition
                             status "Running" "MigrationRunning"
                             (if targets
-                                (format nil "The migration is running, ~D objects verified migrated" (length targets))
+                                (format nil "The migration is running, ~D objects verified migrated" migrated)
                                 "The migration is running")
                             stamp)
                            (set-storage-version-migration-condition

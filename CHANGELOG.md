@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A StorageVersionMigration stores its resource's objects again, as upstream's migrator
+  does (KEP-4192): custom resources are converted to their definition's storage version,
+  and other objects, Secrets among them, are written anew with the current encryption
+  key. Objects changed since the migration began are left. Migrations reported success
+  without rewriting anything.
 - A bound claim's storage request may come back down after an expansion the volume
   couldn't make, to anything more than its `status.capacity`, as upstream (KEP-1790).
   Any decrease was refused, so a failed expansion couldn't be walked back.

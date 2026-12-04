@@ -867,3 +867,47 @@
   (is-false (gr8s.resources::typed-api-trait-p "leases" :status))
   (is (equal "io.k8s.api.coordination.v1.Lease"
              (gr8s.resources::typed-api-schema-name "leases"))))
+
+;; KEP-4192: a migration stores each object again, a custom resource at its storage version.
+(test storage-version-migrations-rewrite-objects-at-the-storage-version
+  (with-temporary-store (store directory)
+    (values directory)
+    (flet ((version (name storage)
+             (gr8s.resources::core-object "name" name "served" t "storage" storage
+                                          "schema" (gr8s.resources::core-object
+                                                    "openAPIV3Schema" (gr8s.resources::core-object
+                                                                       "type" "object" "x-kubernetes-preserve-unknown-fields" t))))
+           (stored (key) (gr8s.store::with-store-lock (store) (gr8s.resources::copy-core-object (gethash key (gr8s.store::pod-store-resources store))))))
+      (gr8s.resources::create-core-resource
+       store "customresourcedefinitions"
+       (gr8s.resources::core-object
+        "apiVersion" "apiextensions.k8s.io/v1" "kind" "CustomResourceDefinition"
+        "metadata" (gr8s.resources::core-object "name" "widgets.example.com")
+        "spec" (gr8s.resources::core-object
+                "group" "example.com" "scope" "Namespaced"
+                "names" (gr8s.resources::core-object "plural" "widgets" "singular" "widget" "kind" "Widget" "listKind" "WidgetList")
+                "versions" (vector (version "v1" t) (version "v2" nil))))
+       nil)
+      ;; A Widget written while v1 was the storage version.
+      (let ((key (list "custom:example.com/widgets" "default" "one")))
+        (gr8s.resources::with-core-write (store)
+          (let ((resources (gr8s.resources::copy-core-resource-index store))
+                (revision (1+ (gr8s.store::pod-store-resource-revision store))))
+            (setf (gethash key resources)
+                  (gr8s.resources::core-object "apiVersion" "example.com/v1" "kind" "Widget"
+                                               "metadata" (gr8s.resources::core-object
+                                                           "name" "one" "namespace" "default" "uid" "widget-uid"
+                                                           "resourceVersion" (write-to-string revision))))
+            (gr8s.resources::commit-core-resources store resources revision)))
+        ;; v2 becomes the storage version; a migration rewrites the Widget at v2.
+        (gr8s.resources::update-core-resource
+         store "customresourcedefinitions" nil "widgets.example.com"
+         (lambda (crd)
+           (setf (gethash "versions" (gethash "spec" crd)) (vector (version "v1" nil) (version "v2" t)))
+           crd))
+        (let ((before (gethash "resourceVersion" (gethash "metadata" (stored key)))))
+          (gr8s.resources::create-core-resource store "storageversionmigrations" (svm-test-object "widgets" "example.com" "widgets") nil)
+          (gr8s.resources::reconcile-storage-version-migrations store)
+          (is (equal "True" (gethash "status" (svm-test-condition store "widgets" "Succeeded"))))
+          (is (equal "example.com/v2" (gethash "apiVersion" (stored key))))
+          (is (not (equal before (gethash "resourceVersion" (gethash "metadata" (stored key)))))))))))
