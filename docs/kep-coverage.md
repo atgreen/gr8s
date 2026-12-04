@@ -37,7 +37,7 @@ each release's last patch.
 | [v1.27](#v127) | 16 | 10 | 4 | 4 | 2 | 6 |
 | [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
 | [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
-| [v1.24](#v124) | 20 | 15 | 9 | 4 | 2 | 5 |
+| [v1.24](#v124) | 20 | 15 | 10 | 3 | 2 | 5 |
 | [v1.23](#v123) | 11 | 7 | 3 | 4 | 0 | 4 |
 | [v1.22](#v122) | 14 | 9 | 6 | 2 | 1 | 5 |
 | [v1.21](#v121) | 12 | 8 | 4 | 4 | 0 | 4 |
@@ -145,7 +145,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W61 | [555](https://kep.k8s.io/555) | Apply to `/scale` and the remaining status subresources | `src/apiserver/workload-http.lisp`, `crd-http.lisp`, `policy-http.lisp` | S | done: workload /scale; custom resources' /scale and the other status subresources still refuse apply |
 | W62 | [1393](https://kep.k8s.io/1393) | Default binding of `system:service-account-issuer-discovery` to `system:serviceaccounts` | `src/resources/service-account.lisp` | S | done |
 | W63 | [2579](https://kep.k8s.io/2579) | Pod Security warnings for workload templates and namespace label changes; exemptions configurable | `src/apiserver/pod-security-admission.lisp` | M | done: warnings and Pod updates; exemptions and defaults aren't configurable yet |
-| W64 | [1904](https://kep.k8s.io/1904) | Pod and Node watches resume across restarts | `src/store/journal.lisp` | M | open |
+| W64 | [1904](https://kep.k8s.io/1904) | Pod and Node watches resume across restarts | `src/store/journal.lisp` | M | done: matches upstream, whose watch cache starts empty after a restart and answers older resourceVersions with 410 too; no code change |
 | W65 | [1693](https://kep.k8s.io/1693) | Warnings for deprecated CRD versions | `src/apiserver/crd-http.lisp` | S | done |
 | W66 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 `?hash=` caching and ETags | `src/apiserver/crd-openapi.lisp` | S | done |
 | W67 | [3673](https://kep.k8s.io/3673) | `maxParallelImagePulls` | `src/kubelet/container-images.lisp` | S | done |
@@ -937,6 +937,7 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 | [2784](https://kep.k8s.io/2784) | CSR `expirationSeconds` | Validated (at least 600, `csr-resources.lisp`); the signer issues the shorter of it and its maximum (`csr-signer.lisp` `sign-approved-csr-certificate`). No test of the minimum or of the issued certificate's expiry. |
 | [1923](https://kep.k8s.io/1923) | Prefer the nominated node | After preempting, `%schedule-pod` places a Pod on its nominated node whenever it still fits, before ranking the others (`scheduler.lisp`). **Test:** `policy-api-test.lisp` `scheduler-tries-the-nominated-node-first`. |
 | [1472](https://kep.k8s.io/1472) | Storage capacity tracking | For a late-bound claim it would provision, the scheduler requires, when the provisioner's CSIDriver sets `storageCapacity`, a CSIStorageCapacity of the claim's class whose `nodeTopology` reaches the node and whose `maximumVolumeSize` (else `capacity`) holds the request, as upstream's `hasEnoughCapacity` (`storage-controller.lisp` `storage-capacity-sufficient-p`). **Test:** `csi-test.lisp` `late-bound-claims-need-storage-capacity-on-the-node`. |
+| [1904](https://kep.k8s.io/1904) | Watch resumption after a restart | Stored resources keep their history across restarts, so old resourceVersions resume (`core-resources.lisp`, `podtemplate-history.lisp`); bookmarks carry the store's revision every 20 seconds. Pod and Node watches from before a restart get 410 and relist, as upstream's do: its watch cache starts from a fresh list after a restart and answers an older resourceVersion with `too old resource version`. The case the KEP fixes, a cache behind its clients, can't arise: Pod revisions resume past a reserved block (`load-pod-revision`), never behind one already issued. **Tests:** `durable-resource-watches-test.lisp` `durable-list-pages-survive-mixed-resource-mutations-and-restart`; `pod-watch-test.lisp` `watch-list-ends-initial-events-with-a-bookmark-on-every-storage-path`, `restart-expires-old-watches-and-never-reuses-a-revision`. |
 
 ### Partial
 
@@ -944,7 +945,6 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 |---|---|---|---|
 | [284](https://kep.k8s.io/284) | Volume expansion | Growth only where the class allows it (`storage-api.lisp` `storage-claim-expandable-p`); gr8s's provisioners record the new size (capacity is advisory). **Test:** `storage-provisioner-test.lisp` `claims-grow-only-where-their-class-allows`. | CSI depends on the external resizer, which sets `Resizing` and `FileSystemResizePending`; the agent then grows the filesystem with `NodeExpandVolume` and the control plane records the new capacity (`csi-node.lisp` `expand-csi-volumes`, `storage-controller.lisp` `apply-node-volume-expansions`). gr8s's own provisioners set no resize conditions. An unbound claim's request can change freely. |
 | [688](https://kep.k8s.io/688) | Pod overhead | Copied from the RuntimeClass at admission and checked (`pod-admission-policy.lisp`); counted by the scheduler, quota and resource manager (`pod-spec-resource-totals`). **Tests:** `policy-api-test.lisp` `runtime-class-admission-resolves-handler-overhead-and-scheduling`. | The sandbox gets the Pod's resources and overhead in `LinuxPodSandboxConfig`, as the kubelet sends them (`container-resources.lisp` `pod-sandbox-linux-resources`; `container-resources-test.lisp` `sandboxes-carry-the-pods-resources-and-overhead`), so VM-based runtimes can size for them. They aren't enforced: gr8s creates no Pod-level cgroup, so the overhead limits nothing (W97). |
-| [1904](https://kep.k8s.io/1904) | Watch resumption after a restart | Stored resources keep their history across restarts, so old resourceVersions resume (`core-resources.lisp`, `podtemplate-history.lisp`); bookmarks carry the store's revision every 20 seconds. **Tests:** `durable-resource-watches-test.lisp` `durable-list-pages-survive-mixed-resource-mutations-and-restart`; `pod-watch-test.lisp` `watch-list-ends-initial-events-with-a-bookmark-on-every-storage-path`. | Pod and Node watches from before a restart always get 410 (their journal is in memory; `pod-watch-test.lisp` `restart-expires-old-watches-and-never-reuses-a-revision`), so every client relists them. |
 | [3136](https://kep.k8s.io/3136) | Beta APIs off by default | gr8s serves no beta API of upstream's by default but one. | `certificates.k8s.io/v1beta1` (PodCertificateRequest) is served and in discovery by default (`csr-http.lisp`), where upstream has it off; no `--runtime-config`. Not listed as a difference. |
 
 ### Missing
