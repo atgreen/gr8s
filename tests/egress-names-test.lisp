@@ -193,3 +193,145 @@
                                  (gethash "kubernetes.gr8s.internal" (gr8s.network::egress-name-table-by-name table))))))
     ;; Any other name answering privately is still refused.
     (is (equal '(nil 5) (multiple-value-list (gr8s.network::egress-name-answer table "rebind.example.com"))))))
+
+;;; registry.gr8s.internal (podster-zouh): a second fixed name, the cluster's image
+;;; registry, chosen by the administrator's label on its Service, never by a resolver.
+
+(defun registry-test-service (name namespace address &key (labelled t) server-name)
+  "A ClusterIP Service NAMESPACE/NAME at ADDRESS on port 5000, labelled as the cluster's
+registry when LABELLED, annotated with SERVER-NAME when given."
+  (let ((metadata (gr8s.resources::core-object "name" name "namespace" namespace)))
+    (when labelled
+      (setf (gethash "labels" metadata) (gr8s.resources::core-object "gr8s.io/registry" "true")))
+    (when server-name
+      (setf (gethash "annotations" metadata)
+            (gr8s.resources::core-object "gr8s.io/registry-server-name" server-name)))
+    (gr8s.resources::core-object
+     "apiVersion" "v1" "kind" "Service" "metadata" metadata
+     "spec" (gr8s.resources::core-object
+             "clusterIP" address
+             "selector" (gr8s.resources::core-object "app" name)
+             "ports" (vector (gr8s.resources::core-object "port" 5000 "targetPort" 5000))))))
+
+(test the-registry-service-is-the-labelled-one-first-by-namespace-and-name
+  (let ((zot (registry-test-service "zot" "registry" "10.96.0.20"))
+        (other (registry-test-service "harbor" "tools" "10.96.0.30"))
+        (unlabelled (registry-test-service "a" "a" "10.96.0.40" :labelled nil))
+        (headless (registry-test-service "b" "b" "None")))
+    (is (eq zot (gr8s.network::cluster-registry-service (list other unlabelled headless zot))))
+    (is (equal "10.96.0.20" (gr8s.network::cluster-registry-address zot)))
+    (is (null (gr8s.network::cluster-registry-service (list unlabelled headless))))
+    (is (null (gr8s.network::cluster-registry-address nil)))
+    ;; A label valued other than "true" marks nothing.
+    (setf (gethash "gr8s.io/registry" (gethash "labels" (gethash "metadata" zot))) "false")
+    (is (eq other (gr8s.network::cluster-registry-service (list zot other))))
+    ;; The server name: the annotation, else the Service's own DNS name.
+    (is (equal "harbor.tools.svc" (gr8s.network::cluster-registry-server-name other)))
+    (is (equal "registry.lab.labdroid.net"
+               (gr8s.network::cluster-registry-server-name
+                (registry-test-service "zot" "registry" "10.96.0.20"
+                                       :server-name "Registry.lab.labdroid.net"))))))
+
+(test registry-gr8s-internal-follows-the-labelled-service-and-fails-closed
+  (with-temporary-store (store path)
+    (declare (ignorable path))
+    (gr8s.resources::ensure-default-service-cidr store)
+    (let* ((now 1000)
+           (resolved '())
+           (runtime (gr8s.agent::%make-node-runtime :runtime t :store store))
+           (table (gr8s.network::make-egress-name-table
+                   :clock (lambda () now)
+                   :fixed (lambda (name) (gr8s.agent::node-runtime-fixed-name runtime name))
+                   ;; A resolver that would answer the name publicly: never asked.
+                   :resolve (lambda (name) (push name resolved) (values '("93.184.216.34") 30 0)))))
+      (flet ((pinned ()
+               (gr8s.network::egress-name-addresses
+                (gethash "registry.gr8s.internal" (gr8s.network::egress-name-table-by-name table)))))
+        ;; No labelled Service: no answer, and the resolver isn't asked instead.
+        (is (equal '(nil 3) (multiple-value-list
+                             (gr8s.network::egress-name-answer table "registry.gr8s.internal"))))
+        (gr8s.resources::create-core-resource
+         store "services" (registry-test-service "zot" "registry" "10.96.0.20" :labelled nil) "registry")
+        (incf now 31)
+        (is (equal '(nil 3) (multiple-value-list
+                             (gr8s.network::egress-name-answer table "registry.gr8s.internal"))))
+        ;; The administrator labels it: the name answers, pinned to its ClusterIP.
+        (gr8s.resources::update-core-resource
+         store "services" "registry" "zot"
+         (lambda (service)
+           (setf (gethash "labels" (gethash "metadata" service))
+                 (gr8s.resources::core-object "gr8s.io/registry" "true"))
+           service))
+        (incf now 31)
+        (multiple-value-bind (address ttl) (gr8s.network::egress-name-answer table "Registry.gr8s.internal.")
+          (is (gr8s.network::egress-synthetic-address-p address))
+          (is (plusp ttl))
+          (is (equal '("10.96.0.20") (pinned)))
+          ;; Another registry replaces it: once the mapping expires, the new one is used.
+          (gr8s.resources::delete-core-resource store "services" "registry" "zot")
+          (gr8s.resources::create-core-resource
+           store "services" (registry-test-service "zot2" "registry" "10.96.0.21") "registry")
+          (incf now 31)
+          (multiple-value-bind (name addresses) (gr8s.network::egress-name-for-connect table address)
+            (is (equal "registry.gr8s.internal" name))
+            (is (equal '("10.96.0.21") addresses))))
+        ;; The API's fixed name is as before, and a private answer for any other name
+        ;; is still refused.
+        (is (stringp (gr8s.network::egress-name-answer table "kubernetes.gr8s.internal")))
+        (is (null resolved))
+        (let ((private (gr8s.network::make-egress-name-table
+                        :clock (lambda () now)
+                        :fixed (lambda (name) (gr8s.agent::node-runtime-fixed-name runtime name))
+                        :resolve (lambda (name) (declare (ignore name)) (values '("10.96.0.20") 30 0)))))
+          (is (equal '(nil 5) (multiple-value-list
+                               (gr8s.network::egress-name-answer private "registry.lab.labdroid.net")))))))))
+
+(test registry-upstream-is-verified-as-its-server-name-against-the-cluster-ca
+  (with-temporary-store (store path)
+    (gr8s.resources::ensure-default-service-cidr store)
+    (let ((ca (merge-pathnames "ca.crt" path))
+          (runtime (gr8s.agent::%make-node-runtime :runtime t :store store)))
+      (with-open-file (out ca :direction :output :if-exists :supersede)
+        (write-string (ctb-test-ca-pem "registry-upstream") out))
+      (setf (gr8s.agent::node-runtime-cluster-ca-path runtime) ca)
+      ;; No registry Service: a name with no certificate, which the proxy refuses.
+      (multiple-value-bind (name certificates)
+          (gr8s.agent::node-runtime-cluster-upstream runtime "10.80.0.5" "registry.gr8s.internal")
+        (is (equal "registry.gr8s.internal" name))
+        (is (null certificates)))
+      (gr8s.resources::create-core-resource
+       store "services" (registry-test-service "zot" "registry" "10.96.0.20"
+                                               :server-name "registry.lab.labdroid.net")
+       "registry")
+      (multiple-value-bind (name certificates)
+          (gr8s.agent::node-runtime-cluster-upstream runtime "10.80.0.5" "REGISTRY.gr8s.internal")
+        (is (equal "registry.lab.labdroid.net" name))
+        (is (= 1 (length certificates)))
+        (is (equalp (first (gr8s.kube-client::parse-pem-certificates (ctb-test-ca-pem "registry-upstream")))
+                    (first certificates))))
+      ;; Without its annotation, the Service's own name.
+      (gr8s.resources::update-core-resource
+       store "services" "registry" "zot"
+       (lambda (service) (remhash "annotations" (gethash "metadata" service)) service))
+      (is (equal "zot.registry.svc"
+                 (gr8s.agent::node-runtime-cluster-upstream runtime "10.80.0.5" "registry.gr8s.internal")))
+      ;; Any other host is verified against the system's roots, as before.
+      (is (null (gr8s.agent::node-runtime-cluster-upstream runtime "10.80.0.5" "registry.lab.labdroid.net"))))))
+
+(test a-pinned-upstream-with-no-certificate-is-refused
+  (let ((proxy (gr8s.controllers::make-egress-proxy
+                :decide (lambda (&rest arguments) (declare (ignore arguments)) t)
+                :upstream-trust (lambda (peer host) (declare (ignore peer host))
+                                  (values "registry.lab.labdroid.net" nil)))))
+    (signals error (gr8s.controllers::egress-upstream-tls-stream proxy "10.80.0.5" "registry.gr8s.internal" nil))))
+
+(test the-node-sees-the-registry-label-and-server-name-of-a-service
+  (let* ((service (registry-test-service "zot" "registry" "10.96.0.20" :server-name "registry.lab.labdroid.net"))
+         (metadata (gethash "metadata" service)))
+    (setf (gethash "private" (gethash "annotations" metadata)) "excluded"
+          (gethash "team" (gethash "labels" metadata)) "excluded")
+    (let ((public (gethash "metadata" (gr8s.kubelet::service-discovery-public-object service))))
+      (is (equal "true" (gethash "gr8s.io/registry" (gethash "labels" public))))
+      (is (equal "registry.lab.labdroid.net" (gethash "gr8s.io/registry-server-name" (gethash "annotations" public))))
+      (is (= 1 (hash-table-count (gethash "labels" public))))
+      (is (= 1 (hash-table-count (gethash "annotations" public)))))))

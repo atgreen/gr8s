@@ -141,6 +141,36 @@ policy. A Pod captured only by a SecurityProfile, to have credentials injected
 without a hostname allowlist, keeps real DNS answers: its public TCP is redirected
 to the proxy, which admits it by the TLS SNI or HTTP Host. Every other Pod is
 untouched. `198.18.0.0/15` is reserved: Pod pools and ServiceCIDRs may not overlap it.
+
+Two names are the exception, because the node answers them itself and no resolver
+does. `kubernetes.gr8s.internal` is the in-cluster API at `10.96.0.1`, verified as
+`kubernetes.default.svc` against the cluster CA (podster-1prn).
+`registry.gr8s.internal` is the cluster's image registry (podster-zouh): the ClusterIP
+of the Service the administrator labels `gr8s.io/registry: "true"`, at that Service's
+ports, so `registry.gr8s.internal:5000` reaches a registry Service on port 5000. When
+several Services carry the label, the first by namespace and then name is used, so
+every node chooses the same one. The node reads the Service again each time the name's
+30-second mapping expires, so it follows a Service created, relabelled or replaced
+after the node started. With no labelled Service the name is NXDOMAIN, and it is never
+looked up upstream instead. When the proxy terminates TLS to the registry (to inject a
+credential for `registry.gr8s.internal`), it verifies the registry's certificate against
+the cluster CA alone, as the name in the Service's `gr8s.io/registry-server-name`
+annotation, or as the Service's own name `NAME.NAMESPACE.svc` without one. To mark a
+registry:
+
+```sh
+kubectl -n registry label service zot gr8s.io/registry=true
+kubectl -n registry annotate service zot gr8s.io/registry-server-name=registry.example.com
+```
+
+This keeps the rebinding guard whole. A DNS answer can never open a path to a
+cluster address; only a name gr8s defines, pinned to an address the administrator
+chose by labelling a Service, can. The trust is only as narrow as the label: anyone
+who may update a Service in any namespace can label it, and a namespace that sorts
+first wins. So on a cluster whose tenants may change Services, restrict who may set
+`gr8s.io/registry` (podster-adv5). Neither name grants
+anything by itself: a Pod reaches `registry.gr8s.internal` only when its policy names
+that host (a Gr8Run's `spec.policy.hosts`, as for any other host).
 See [`egress-names.lisp`](../src/network/egress-names.lisp) and
 [`egress-proxy.lisp`](../src/controllers/egress-proxy.lisp).
 

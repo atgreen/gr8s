@@ -337,6 +337,52 @@ egress proxy relays it to the in-cluster API, injecting the run's token.")
 (defparameter +gr8-run-api-server-name+ "kubernetes.default.svc"
   "The name the API server's certificate is verified as, behind +GR8-RUN-API-HOST+.")
 
+(defparameter +gr8-run-registry-host+ "registry.gr8s.internal"
+  "The name a gr8 run's fenced Pod reaches the cluster's image registry by
+(podster-zouh): the ClusterIP of the Service the administrator labels
++REGISTRY-SERVICE-LABEL+, at that Service's own ports. Like +GR8-RUN-API-HOST+, a name
+the node answers itself, never a resolver.")
+
+(defparameter +registry-service-label+ "gr8s.io/registry"
+  "The label, valued \"true\", that marks a Service as the cluster's image registry.")
+
+(defparameter +registry-server-name-annotation+ "gr8s.io/registry-server-name"
+  "The annotation on the registry Service naming what its certificate is verified as;
+by default the Service's own name, NAME.NAMESPACE.svc.")
+
+(defun cluster-registry-service (services)
+  "The Service among SERVICES labelled +REGISTRY-SERVICE-LABEL+ \"true\" with a
+ClusterIP, or NIL. When several are, the first by namespace then name, so every node
+picks the same one."
+  (flet ((key (service)
+           (let ((metadata (gethash "metadata" service)))
+             (format nil "~A/~A" (gethash "namespace" metadata "") (gethash "name" metadata "")))))
+    (first (sort (remove-if-not
+                  (lambda (service)
+                    (let* ((metadata (gethash "metadata" service))
+                           (labels (and (hash-table-p metadata) (gethash "labels" metadata)))
+                           (spec (gethash "spec" service))
+                           (address (and (hash-table-p spec) (gethash "clusterIP" spec))))
+                      (and (hash-table-p labels)
+                           (equal "true" (gethash +registry-service-label+ labels))
+                           (stringp address) (ignore-errors (ipv4-network-octets address)) t)))
+                  (copy-list services))
+                 #'string< :key #'key))))
+
+(defun cluster-registry-address (service)
+  "The address +GR8-RUN-REGISTRY-HOST+ stands at for registry SERVICE: its ClusterIP."
+  (and service (gethash "clusterIP" (gethash "spec" service))))
+
+(defun cluster-registry-server-name (service)
+  "The name registry SERVICE's certificate is verified as: its
++REGISTRY-SERVER-NAME-ANNOTATION+, else NAME.NAMESPACE.svc."
+  (let* ((metadata (gethash "metadata" service))
+         (annotations (gethash "annotations" metadata))
+         (named (and (hash-table-p annotations) (gethash +registry-server-name-annotation+ annotations))))
+    (if (and (stringp named) (plusp (length (string-trim " " named))))
+        (string-downcase (string-trim " " named))
+        (format nil "~A.~A.svc" (gethash "name" metadata) (gethash "namespace" metadata)))))
+
 (defun gr8-run-namespace-pod-p (pod namespace-labels)
   "Whether POD is in a gr8 run's own namespace (podster-1prn), one NAMESPACE-LABELS
 shows labelled gr8s.io/gr8-run: confined as the run's sandbox is, it reaches the node

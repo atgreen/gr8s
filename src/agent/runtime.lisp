@@ -26,6 +26,7 @@
 (defstruct (node-runtime (:constructor %make-node-runtime))
   state-directory
   (node-name nil)   ; the Node this agent runs, for Service traffic policies
+  (cluster-ca-path nil) ; the agent's ca.crt: the cluster CA, the registry's upstream trust
   (node-id "")     ; accepted durable ServerHello identity, fences node replacement
   runtime
   manager
@@ -291,25 +292,59 @@ first connection can come sooner."
               return current
             do (sleep 0.1))))
 
+(defun node-runtime-registry-service (node-runtime)
+  "The Service the cluster's administrator labelled as its image registry
+(podster-zouh), as this node's store has it; NIL when none."
+  (gr8s.network::cluster-registry-service
+   (ignore-errors (list-core-resources (node-runtime-store node-runtime) "services"))))
+
+(defun node-runtime-fixed-name (node-runtime name)
+  "(values address fixed-p) for NAME, when it is a name this node answers itself rather
+than a resolver: the in-cluster API (podster-1prn), and the cluster's registry, at its
+Service's ClusterIP as the store has it now (podster-zouh), or no address when there
+is none."
+  (cond ((equal name gr8s.network::+gr8-run-api-host+)
+         (values gr8s.network::+gr8-run-api-address+ t))
+        ((equal name gr8s.network::+gr8-run-registry-host+)
+         (values (gr8s.network::cluster-registry-address (node-runtime-registry-service node-runtime)) t))
+        (t (values nil nil))))
+
+(defun node-runtime-cluster-ca-certificates (node-runtime)
+  "The cluster CA's certificates from the agent's ca.crt; NIL when it can't be read."
+  (let* ((path (node-runtime-cluster-ca-path node-runtime))
+         (pem (and path (ignore-errors (uiop:read-file-string path)))))
+    (and (stringp pem) (plusp (length pem))
+         (ignore-errors (gr8s.kube-client::parse-pem-certificates pem)))))
+
 (defun node-runtime-cluster-upstream (node-runtime peer host)
-  "For the gr8 run's sandbox at PEER reaching +GR8-RUN-API-HOST+ (podster-1prn): (values
-the API server's name and the cluster CA's certificates) to verify the in-cluster API
-by, from the run's credential Secret; else NIL, and the system's roots verify HOST."
-  (when (equal (string-downcase host) gr8s.network::+gr8-run-api-host+)
-    (let* ((ip-map (first (node-runtime-egress-view node-runtime)))
-           (pod (and ip-map (gethash peer ip-map)))
-           ;; Qualified, as the injector's is (podster-sxfe): unqualified it signalled
-           ;; UNDEFINED-FUNCTION, which IGNORE-ERRORS made "no Secret".
-           (secret (and pod (ignore-errors
-                             (gr8s.resources::get-core-resource
-                              (node-runtime-store node-runtime) "secrets"
-                              (gr8s.network::np-pod-namespace pod)
-                              (concatenate 'string (gr8s.network::np-pod-name pod) "-cluster")))))
-           (pem (and secret (ignore-errors (gr8s.network::secret-credential secret "ca.crt"))))
-           (certificates (and (stringp pem) (plusp (length pem))
-                              (ignore-errors (gr8s.kube-client::parse-pem-certificates pem)))))
-      (when certificates
-        (values gr8s.network::+gr8-run-api-server-name+ certificates)))))
+  "(values a name and the certificates to verify HOST's upstream by) for HOST a name the
+node pins inside the cluster; else NIL, and the system's roots verify HOST. For the gr8
+run's sandbox at PEER reaching +GR8-RUN-API-HOST+ (podster-1prn), the API server's name
+and the cluster CA from the run's credential Secret. For +GR8-RUN-REGISTRY-HOST+
+(podster-zouh), the registry Service's server name and the cluster CA the agent holds."
+  (let ((host (string-downcase host)))
+    (cond
+      ((equal host gr8s.network::+gr8-run-api-host+)
+       (let* ((ip-map (first (node-runtime-egress-view node-runtime)))
+              (pod (and ip-map (gethash peer ip-map)))
+              ;; Qualified, as the injector's is (podster-sxfe): unqualified it signalled
+              ;; UNDEFINED-FUNCTION, which IGNORE-ERRORS made "no Secret".
+              (secret (and pod (ignore-errors
+                                (gr8s.resources::get-core-resource
+                                 (node-runtime-store node-runtime) "secrets"
+                                 (gr8s.network::np-pod-namespace pod)
+                                 (concatenate 'string (gr8s.network::np-pod-name pod) "-cluster")))))
+              (pem (and secret (ignore-errors (gr8s.network::secret-credential secret "ca.crt"))))
+              (certificates (and (stringp pem) (plusp (length pem))
+                                 (ignore-errors (gr8s.kube-client::parse-pem-certificates pem)))))
+         (when certificates
+           (values gr8s.network::+gr8-run-api-server-name+ certificates))))
+      ((equal host gr8s.network::+gr8-run-registry-host+)
+       ;; Never the system's roots: with no registry Service or no CA, the name comes
+       ;; without certificates and the proxy refuses the connection.
+       (let ((service (node-runtime-registry-service node-runtime)))
+         (values (if service (gr8s.network::cluster-registry-server-name service) host)
+                 (and service (node-runtime-cluster-ca-certificates node-runtime))))))))
 
 (defun node-runtime-binary-verdict (node-runtime peer peer-port host)
   "Whether the program in the Pod at PEER that opened the connection from PEER-PORT may
@@ -1790,10 +1825,8 @@ the node from starting."
                                      (node-runtime-client-certificate node-runtime peer host))
                ;; A gr8 run reaches the API server by a name of its own (podster-1prn).
                :upstream-trust (lambda (peer host) (node-runtime-cluster-upstream node-runtime peer host))
-               :fixed-names (let ((names (make-hash-table :test #'equal)))
-                              (setf (gethash gr8s.network::+gr8-run-api-host+ names)
-                                    gr8s.network::+gr8-run-api-address+)
-                              names)
+               ;; ... and the cluster's registry, followed as its Service changes (podster-zouh).
+               :fixed-names (lambda (name) (node-runtime-fixed-name node-runtime name))
                ;; The hosts a refused stand-in's credentials are for (podster-wv1w.12).
                :bindings (lambda (peer)
                            (destructuring-bind (&optional ip-map specs cluster-policies profiles &rest more)

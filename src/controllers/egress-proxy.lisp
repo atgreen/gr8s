@@ -606,9 +606,10 @@ and REPORT, when given, sees it too."
 port there and on the synthetic range to it, and serve the egress DNS gate on its port 53.
 DECIDE is as EGRESS-PROXY documents; PATTERNS-FOR as START-EGRESS-DNS-GATE does. The gate
 and the proxy share one table of synthetic addresses, whose names are looked up at the
-node DNS server, UPSTREAMS, except those FIXED-NAMES (a hash table of name -> address)
-answers itself: the name a gr8 run reaches the API server by (podster-1prn). Returns
-(values proxy steering gate)."
+node DNS server, UPSTREAMS, except those FIXED-NAMES (a hash table of name -> address,
+or a function of a name returning (values address fixed-p)) answers itself: the names a
+gr8 run reaches the API server (podster-1prn) and the cluster's registry (podster-zouh)
+by. Returns (values proxy steering gate)."
   (gr8s.network::ensure-node-gateway (list gr8s.foundation:*node-gateway-address* address))
   (handler-case (gr8s.network::ensure-egress-synthetic-route)
     (error (condition)
@@ -1341,8 +1342,9 @@ can't agree to: a TLS 1.2-only server sends handshake_failure or protocol_versio
 
 (defun egress-upstream-tls-stream (proxy peer host stream)
   "STREAM to HOST's upstream, over TLS verified against the system's roots, or, for a
-host the proxy's UPSTREAM-TRUST names (the cluster's own API, podster-1prn), as the
-name it gives against the certificates it gives alone. A client certificate the proxy's
+host the proxy's UPSTREAM-TRUST names (the cluster's own API, podster-1prn, and its
+registry, podster-zouh), as the name it gives against the certificates it gives alone;
+a name given with no certificates refuses the connection. A client certificate the proxy's
 CLIENT-CERTIFICATE gives for the Pod at PEER and HOST is presented (podster-wv1w.32);
 one it can't read refuses the connection rather than go without. A server that refuses
 TLS 1.3 signals EGRESS-UPSTREAM-TLS-REFUSED."
@@ -1356,6 +1358,8 @@ TLS 1.3 signals EGRESS-UPSTREAM-TLS-REFUSED."
       (error "the client certificate for ~A is unavailable" host))
     (multiple-value-bind (name certificates)
         (and (egress-proxy-upstream-trust proxy) (funcall (egress-proxy-upstream-trust proxy) peer host))
+      (when (and name (null certificates))
+        (error "no certificate verifies ~A's upstream as ~A" host name))
       (if certificates
           (let ((context (pure-tls:make-tls-context :verify-mode pure-tls:+verify-required+
                                                     :auto-load-system-ca nil)))
