@@ -134,7 +134,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W56 | [3107](https://kep.k8s.io/3107) | `NodeExpandVolume`, with `nodeExpandSecretRef` (also 284) | `src/kubelet/csi-node.lisp` | M | open |
 | W57 | [2433](https://kep.k8s.io/2433) | `service.kubernetes.io/topology-mode: Auto` hints | `src/controllers/endpointslice-controller.lisp` | M | open |
 | W58 | [5004](https://kep.k8s.io/5004) | DRA extended resources | `src/controllers/scheduler.lisp` | L | open |
-| W96 | — | `install-node-enrollment-command` binds `gr8s.controllers::*core-write-active*`, a different symbol from the store's, so the binding has no effect (SBCL warns); decide what it should do | `src/controllers/scheduler.lisp` | S | open |
+| W96 | — | `install-node-enrollment-command` binds `gr8s.controllers::*core-write-active*`, a different symbol from the store's, so the binding has no effect (SBCL warns); decide what it should do | `src/controllers/scheduler.lisp` | S | done: binds the store's symbol, so a replicated enrollment publishes outside any write transaction |
 
 ### Tier 3: Common workloads
 

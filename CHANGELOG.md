@@ -162,6 +162,10 @@ meaning to.
 
 ### Fixed
 
+- A replicated node enrollment publishes its Node outside any write transaction of the
+  thread applying it, as the store's other replicated installs do. It meant to, but
+  bound a different symbol (`gr8s.controllers::*core-write-active*`) from the store's,
+  so on a leader applying inside a write the Node was staged into that write instead.
 - The PodResources API's `Get` refuses a Pod that has Succeeded or Failed, as upstream
   (KEP-3695) ("pod NAME in namespace NS is terminated"); `List` already skipped them.
 - The `system:kubelet-api-admin` ClusterRole exists, as upstream's bootstrap policy
