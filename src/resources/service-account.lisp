@@ -82,6 +82,49 @@
               (error condition)))
           secret)))))
 
+(defun reconcile-legacy-token-secrets (store)
+  "Fill and prune kubernetes.io/service-account-token Secrets as upstream's tokens controller does
+(KEP-2799): a Secret naming a live account by kubernetes.io/service-account.name gets a legacy
+token, the cluster CA and its namespace, and the account's UID recorded, while one whose account
+is gone, or has been replaced since, is deleted, and its token with it. No Secret is created."
+  (let ((ca (getf (pod-store-in-cluster-config store) :ca-pem)))
+    (dolist (secret (list-core-resources store "secrets"))
+      (when (equal "kubernetes.io/service-account-token" (gethash "type" secret))
+        (let* ((metadata (gethash "metadata" secret))
+               (namespace (gethash "namespace" metadata)) (name (gethash "name" metadata))
+               (annotations (gethash "annotations" metadata (core-object)))
+               (account-name (gethash "kubernetes.io/service-account.name" annotations))
+               (recorded (gethash "kubernetes.io/service-account.uid" annotations))
+               (account (and (stringp account-name)
+                             (handler-case (get-core-resource store "serviceaccounts" namespace account-name)
+                               (kubernetes-error () nil))))
+               (uid (and account (gethash "uid" (gethash "metadata" account))))
+               (data (gethash "data" secret (core-object))))
+          (handler-case
+              (cond ((gethash "deletionTimestamp" metadata))
+                    ((or (null account) (and (stringp recorded) (plusp (length recorded)) (not (equal recorded uid))))
+                     (delete-core-resource store "secrets" namespace name :uid (gethash "uid" metadata)))
+                    ((and ca (notevery (lambda (key) (gethash key data)) '("token" "ca.crt" "namespace")))
+                     (let ((token (mint-legacy-service-account-token store account name)))
+                       (update-core-resource
+                        store "secrets" namespace name
+                        (lambda (current)
+                          (unless (equal (gethash "uid" metadata) (gethash "uid" (gethash "metadata" current)))
+                            (core-resource-error 409 "Conflict" "Secret identity has changed"))
+                          (let ((current-data (or (gethash "data" current) (setf (gethash "data" current) (core-object))))
+                                (current-annotations (gethash "annotations" (gethash "metadata" current))))
+                            (flet ((put (key value)
+                                     (unless (gethash key current-data)
+                                       (setf (gethash key current-data)
+                                             (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes value))))))
+                              (put "token" token)
+                              (put "ca.crt" ca)
+                              (put "namespace" namespace))
+                            (setf (gethash "kubernetes.io/service-account.uid" current-annotations) uid))
+                          current)))))
+            (kubernetes-error (condition)
+              (unless (member (kubernetes-error-status-code condition) '(404 409 422)) (error condition)))))))))
+
 (defun pod-automount-service-account-p (spec account)
   "Resolve Pod and account automount settings, preserving explicit false values."
   (multiple-value-bind (value present) (gethash "automountServiceAccountToken" spec)
