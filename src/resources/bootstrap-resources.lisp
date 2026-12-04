@@ -766,9 +766,12 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                    "daemonEndpoints" (core-object "kubeletEndpoint" (core-object "Port" (node-record-kubelet-port node)))
                    ;; The bundled containerd enforces supplementalGroupsPolicy Strict, which the
                    ;; kubelet advertises so the scheduler and users know (KEP-3619).
-                   "features" (if (node-record-api-only node)
-                                  (core-object)
-                                  (core-object "supplementalGroupsPolicy" t))
+                   "features" (cond ((node-record-api-only node) (core-object))
+                                    ;; As the runtime said; an agent that hasn't, the bundled containerd.
+                                    ((eq :unknown (node-record-supplemental-groups-policy node))
+                                     (core-object "supplementalGroupsPolicy" t))
+                                    (t (core-object "supplementalGroupsPolicy"
+                                                    (node-record-supplemental-groups-policy node))))
                    "capacity" (node-resource-list node)
                    "allocatable" (node-resource-list node :allocatable t)
                    ;; What the node's agent reported. An agent too old to report its version
@@ -778,6 +781,15 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                                            "architecture" (or (node-record-agent-architecture node) (native-node-architecture))
                                            "kubeletVersion" (or (node-record-agent-version node) "v0.0.0-unknown")))))
                  ;; The attachable volumes its agent has mounted, which aren't detached until it unmounts them.
+                 ;; KEP-127, KEP-3857: what each of the runtime's handlers implements.
+                 (when (node-record-runtime-handlers node)
+                   (setf (gethash "runtimeHandlers" status)
+                         (map 'vector (lambda (handler)
+                                        (destructuring-bind (name recursive user-namespaces) handler
+                                          (core-object "name" name
+                                                       "features" (core-object "recursiveReadOnlyMounts" recursive
+                                                                               "userNamespaces" user-namespaces))))
+                              (node-record-runtime-handlers node))))
                  (when (node-record-volumes-in-use node)
                    (setf (gethash "volumesInUse" status) (coerce (node-record-volumes-in-use node) 'vector)))
                  status)))))

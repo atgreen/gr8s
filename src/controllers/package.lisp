@@ -26,6 +26,8 @@
    #:node-record-cloud-provider
    #:node-record-registration-taints-applied
    #:node-record-volumes-in-use
+   #:node-record-runtime-handlers
+   #:node-record-supplemental-groups-policy
    #:node-record-status-addresses
    #:node-record-last-heartbeat
    #:node-record-lease-deadline

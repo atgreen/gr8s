@@ -2381,6 +2381,38 @@ The revision is zero when risk inventory or owner readback is unavailable."
               (values nil 0))))
     (error () (values nil 0))))
 
+(defvar *runtime-handlers-report* nil
+  "The last CRI Status handler report, as (time handlers present supplemental-groups-policy).")
+
+(defparameter +runtime-handlers-refresh-seconds+ 60
+  "How often the runtime's handler features are asked for again; they change only with the runtime.")
+
+(defun node-runtime-handlers-report (node-runtime)
+  "(handlers present supplemental-groups-policy) for the node's report: RuntimeHandlerReport
+messages from containerd's CRI Status, asked at most once a minute; nothing is reported when
+the runtime isn't containerd or can't be asked."
+  (let ((runtime (node-runtime-runtime node-runtime)) (now (get-universal-time))
+        (cached *runtime-handlers-report*))
+    (cond
+      ((not (containerd-runtime-p runtime)) (list nil nil nil))
+      ((and cached (< (- now (first cached)) +runtime-handlers-refresh-seconds+)) (rest cached))
+      (t
+       (let ((report
+               (handler-case
+                   (multiple-value-bind (handlers supplemental)
+                       (gr8s.runtime.containerd::cri-runtime-handlers (gr8s.runtime.containerd::containerd-runtime-socket-path runtime))
+                     (list (mapcar (lambda (handler)
+                                     (destructuring-bind (name recursive user-namespaces) handler
+                                       (make-instance 'gr8s.node.v1::runtime-handler-report
+                                                      :name name :recursive-read-only-mounts recursive
+                                                      :user-namespaces user-namespaces)))
+                                   handlers)
+                           t supplemental))
+                 (error () nil))))
+         (if report
+             (progn (setf *runtime-handlers-report* (cons now report)) report)
+             (list nil nil nil)))))))
+
 (defun node-runtime-status (node-runtime &key (counter-reader #'read-cni-policy-counters))
   "Build the node's NODE-STATUS heartbeat: observation timestamp, pending podCertificate
 claims, registered CSI drivers (rescanned here, on this thread, so a slow driver can't
@@ -2391,6 +2423,7 @@ while the server still assigns that UID at that version."
   (let ((pods (list-pods (node-runtime-store node-runtime)))
         (receiver-report (multiple-value-list
                           (node-runtime-service-receiver-report node-runtime)))
+        (handlers-report (node-runtime-handlers-report node-runtime))
         ;; A scan that failed reports nothing, rather than no volumes in use.
         (volumes-report (if (containerd-runtime-p (node-runtime-runtime node-runtime))
                             (handler-case (list (gr8s.kubelet::csi-volumes-in-use) t)
@@ -2423,6 +2456,9 @@ while the server still assigns that UID at that version."
        (handler-case (scan-csi-plugin-registry)
          (error (condition) (format *error-output* "gr8s CSI registry scan failed: ~A~%" condition)))
        (csi-driver-registrations))
+     :runtime-handlers (first handlers-report)
+     :runtime-handlers-present (second handlers-report)
+     :supplemental-groups-policy (third handlers-report)
      :volumes-in-use (first volumes-report)
      :volumes-in-use-present (second volumes-report)
      :volume-expansions

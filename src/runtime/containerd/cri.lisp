@@ -199,6 +199,27 @@
             (gr8s.cri.v1::runtime-api-version response)))
       (ag-grpc:channel-close channel))))
 
+(defun cri-runtime-handlers (socket-path &key (timeout 10))
+  "Return the runtime handlers containerd's CRI Status reports, as (name recursive-read-only-mounts
+user-namespaces) lists, the default handler named \"\", and whether it implements
+supplementalGroupsPolicy, as the kubelet reads them for its Node's status."
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+    (unwind-protect
+         (multiple-value-bind (response status)
+             (gr8s.cri.v1::runtime-service-status
+              (gr8s.cri.v1::make-runtime-service-stub channel)
+              (make-instance 'gr8s.cri.v1::status-request)
+              :timeout timeout)
+           (ensure-cri-status "Status" status)
+           (values (loop for handler in (gr8s.cri.v1::runtime-handlers response)
+                         for features = (gr8s.cri.v1::features handler)
+                         collect (list (or (gr8s.cri.v1::name handler) "")
+                                       (and features (gr8s.cri.v1::recursive-read-only-mounts features) t)
+                                       (and features (gr8s.cri.v1::user-namespaces features) t)))
+                   (let ((features (gr8s.cri.v1::features response)))
+                     (and features (gr8s.cri.v1::supplemental-groups-policy features) t))))
+      (ag-grpc:channel-close channel))))
+
 (defun make-cri-pod-sandbox-config
     (name uid namespace attempt log-directory host-network
      &key resource-version spec-fingerprint dns-servers dns-searches dns-options privileged hostname security
