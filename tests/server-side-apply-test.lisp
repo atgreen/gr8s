@@ -254,7 +254,30 @@ spec:
       (is (equal "Foo" (gethash "kind" (gethash "responseKind" resource))))
       (is (aggregated-item document "apps")))
     ;; A client that did not ask keeps the legacy document.
-    (is (equal "APIGroupList" (gethash "kind" (crd-api-request 200 "/apis"))))))
+    (is (equal "APIGroupList" (gethash "kind" (crd-api-request 200 "/apis"))))
+    ;; KEP-3352: the document has an ETag, and a client holding it gets 304.
+    (let* ((accept "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json")
+           (etag (cdr (assoc :etag (nth-value 2 (drakma:http-request (crd-api-url "/apis") :accept accept))))))
+      (is (stringp etag))
+      (is (= 304 (nth-value 1 (drakma:http-request (crd-api-url "/apis") :accept accept
+                                                   :additional-headers (list (cons "If-None-Match" etag)))))))))
+
+;; KEP-3352: an aggregated version whose server is unavailable is served Stale from its last document.
+(test aggregated-discovery-marks-unavailable-servers-stale
+  (flet ((entry (available)
+           (with-replaced-functions ((gr8s.apiserver::aggregated-version-document
+                                      (lambda (store group version) (declare (ignore store group version))
+                                        (gr8s.resources::core-object "resources" #())))
+                                     (gr8s.apiserver::aggregated-apiservice
+                                      (lambda (store group version) (declare (ignore store group version))
+                                        (gr8s.resources::core-object
+                                         "status" (gr8s.resources::core-object
+                                                   "conditions" (vector (gr8s.resources::core-object
+                                                                         "type" "Available"
+                                                                         "status" (if available "True" "False"))))))))
+             (gethash "freshness" (gr8s.apiserver::aggregated-external-version-entry nil "metrics.k8s.io" "v1beta1")))))
+    (is (equal "Current" (entry t)))
+    (is (equal "Stale" (entry nil)))))
 
 (test table-only-clients-are-told-what-is-acceptable
   (with-crd-api (store path)

@@ -78,7 +78,11 @@
   "Describe an external version from its server's last good document, or NIL before it has passed."
   (let ((document (aggregated-version-document store group version)))
     (when document
-      (core-object "version" version "freshness" "Current"
+      ;; As upstream (KEP-3352): while the server is unavailable its last good document is served,
+      ;; marked Stale.
+      (core-object "version" version
+                   "freshness" (let ((apiservice (aggregated-apiservice store group version)))
+                                 (if (and apiservice (apiservice-available-p apiservice)) "Current" "Stale"))
                    "resources" (aggregated-version-resources (gethash "resources" document #()) group version)))))
 
 (defun aggregated-discovery-response (store runtime reconciler root)
@@ -109,6 +113,12 @@
          (body (com.inuoe.jzon:stringify
                 (core-object "apiVersion" "apidiscovery.k8s.io/v2" "kind" "APIGroupDiscoveryList"
                              "metadata" (core-object) "items" (coerce items 'vector)))))
-    (setf (hunchentoot:return-code*) 200
-          (hunchentoot:content-type*) +aggregated-discovery-media-type+)
-    body))
+    ;; As upstream: an ETag of the document, so a client holding it gets 304 instead of the body.
+    (let ((etag (format nil "\"~:@(~A~)\""
+                        (ironclad:byte-array-to-hex-string
+                         (ironclad:digest-sequence :sha512 (trivial-utf-8:string-to-utf-8-bytes body))))))
+      (setf (hunchentoot:content-type*) +aggregated-discovery-media-type+
+            (hunchentoot:header-out :etag) etag)
+      (if (equal etag (hunchentoot:header-in* :if-none-match))
+          (progn (setf (hunchentoot:return-code*) 304) "")
+          (progn (setf (hunchentoot:return-code*) 200) body)))))
