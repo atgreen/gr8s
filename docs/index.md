@@ -15,7 +15,8 @@ Feature references cover [gr8, the sandbox for agents and other commands](https:
 [networking](networking.md), [container runtimes](runtime.md),
 [storage](persistent-storage.md), [custom resources](custom-resources.md),
 [Secrets](configmap-secret-api.md), [resource management](resource-management.md),
-and [KubeVirt](kubevirt.md).
+[KubeVirt](kubevirt.md), and
+[cloud workers with Cluster API](cluster-api.md).
 
 Operating references cover [backup and restore](backup-restore.md),
 [API client certificates](api-client-certificates.md),
@@ -40,6 +41,6 @@ standalone CNI and Gateway, validated by the
 [ListenerSets](design-listenersets.md),
 [selector-scoped kernel tracing](design-gr8s-trace.md),
 [browser nodes](design-browser-nodes.md), and
-[cloud node provisioning](design-cloud-node-provisioning.md) (proposed).
+[cloud node provisioning](design-cloud-node-provisioning.md).
 The [Service identity envelope](service-wire-protocol.md) is an archived
 experiment, kept for the record.

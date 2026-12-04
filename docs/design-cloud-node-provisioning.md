@@ -1,6 +1,8 @@
 # Dynamic node provisioning in public clouds
 
-> **Status:** proposed (2026-12-03). Nothing here is implemented yet.
+> **Status:** prerequisites and the bootstrap provider implemented (C1 to C11b,
+> 2026-12-03); not yet run against real Cluster API or a cloud. How to use it:
+> [cloud workers with Cluster API](cluster-api.md).
 
 ## Goal
 
