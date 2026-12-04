@@ -337,6 +337,21 @@ egress proxy relays it to the in-cluster API, injecting the run's token.")
 (defparameter +gr8-run-api-server-name+ "kubernetes.default.svc"
   "The name the API server's certificate is verified as, behind +GR8-RUN-API-HOST+.")
 
+(defparameter +domain-names-per-peer+ 25
+  "The most names one ClusterNetworkPolicy domainNames peer may list; a rule may list
+as many peers again.")
+
+(defun domain-name-peers (hosts)
+  "HOSTS as domainNames peers for one rule's to, +DOMAIN-NAMES-PER-PEER+ to a peer
+(podster-7if2): a run that reaches more hosts than one peer holds still gets its
+policy."
+  (let ((hosts (coerce hosts 'list)))
+    (coerce (loop while hosts
+                  collect (core-object "domainNames"
+                                       (coerce (loop repeat +domain-names-per-peer+ while hosts collect (pop hosts))
+                                               'vector)))
+            'vector)))
+
 (defparameter +gr8-run-registry-host+ "registry.gr8s.internal"
   "The name a gr8 run's fenced Pod reaches the cluster's image registry by
 (podster-zouh): the ClusterIP of the Service the administrator labels

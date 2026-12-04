@@ -23,6 +23,9 @@
 
 (defparameter +gr8run-credential-kinds+ '("clientCertificate" "sshKey" "signingKey"))
 
+(defparameter +gr8run-max-hosts+ 600
+  "The most hosts a Gr8Run's policy may list (podster-7if2).")
+
 (defparameter +gr8run-logins+
   '(("claude" :inject-hosts ("api.anthropic.com" "mcp-proxy.anthropic.com")
               :refresh-hosts ("platform.claude.com") :refresh-path "/v1/oauth/token"
@@ -192,7 +195,10 @@ where its token goes and how it refreshes are the login's (multigr8-1uy.15)."
       (dolist (field '("hosts" "refuse"))
         (multiple-value-bind (hosts present) (gethash field policy)
           (when (and present (not (%gr8run-strings-p hosts #'%gr8run-host-p)))
-            (%gr8run-invalid "spec.policy.~A must list hostnames, *.example.com for subdomains" field))))
+            (%gr8run-invalid "spec.policy.~A must list hostnames, *.example.com for subdomains" field))
+          ;; Its policy holds 25 peers of 25 names, with room for its logins' and the API's.
+          (when (and present (> (length hosts) +gr8run-max-hosts+))
+            (%gr8run-invalid "spec.policy.~A may list at most ~D hosts" field +gr8run-max-hosts+))))
       (multiple-value-bind (hide present) (gethash "hide" policy)
         (when (and present (not (%gr8run-strings-p hide #'%sbp-home-path-p)))
           (%gr8run-invalid "spec.policy.hide must list paths in the working directory, without ..")))

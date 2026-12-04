@@ -71,8 +71,7 @@ API's name and that namespace's Pods, as a gr8 run reaches its own (multigr8-kdw
                            "egress" (concatenate
                                      'vector
                                      (vector (core-object "name" "gr8-allow" "action" "Accept"
-                                                          "to" (vector (core-object "domainNames"
-                                                                                    (gr8s.resources::copy-core-object hosts)))))
+                                                          "to" (gr8s.network::domain-name-peers hosts)))
                                      (when cluster-namespace
                                        (vector (core-object "name" "gr8-run-namespace" "action" "Accept"
                                                             "to" (vector (core-object "namespaces"
