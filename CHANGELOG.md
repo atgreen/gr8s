@@ -7,6 +7,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A container's status reports `user.linux` (the uid, gid and supplemental groups its
+  process really has, as the runtime reports them), and nodes that run Pods publish
+  `status.features.supplementalGroupsPolicy: true`, as upstream (KEP-3619). Neither
+  was reported, so nobody could check `supplementalGroupsPolicy` took effect.
+
 ## [v1.37.2-gr8s.25] — 2026-12-03
 
 ### Added
@@ -175,10 +182,6 @@ meaning to.
 
 ### Fixed
 
-- A container's status reports `user.linux` (the uid, gid and supplemental groups its
-  process really has, as the runtime reports them), and nodes that run Pods publish
-  `status.features.supplementalGroupsPolicy: true`, as upstream (KEP-3619). Neither
-  was reported, so nobody could check `supplementalGroupsPolicy` took effect.
 - Aggregated discovery carries an ETag and answers a matching `If-None-Match` with 304,
   and an aggregated API version whose server is unavailable is served from its last
   document marked `freshness: Stale`, as upstream (KEP-3352). Every version was
