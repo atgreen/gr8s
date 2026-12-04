@@ -300,13 +300,18 @@ first connection can come sooner."
 
 (defun node-runtime-fixed-name (node-runtime name)
   "(values address fixed-p) for NAME, when it is a name this node answers itself rather
-than a resolver: the in-cluster API (podster-1prn), and the cluster's registry, at its
-Service's ClusterIP as the store has it now (podster-zouh), or no address when there
-is none."
+than a resolver: the in-cluster API (podster-1prn), and the cluster's registry
+(podster-zouh) and S3 service (podster-0z5p), each at its Service's ClusterIP as the
+store has it now, or no address when there is none."
   (cond ((equal name gr8s.network::+gr8-run-api-host+)
          (values gr8s.network::+gr8-run-api-address+ t))
         ((equal name gr8s.network::+gr8-run-registry-host+)
          (values (gr8s.network::cluster-registry-address (node-runtime-registry-service node-runtime)) t))
+        ((equal name gr8s.network::+gr8-run-s3-host+)
+         (values (gr8s.network::cluster-registry-address
+                  (gr8s.network::cluster-s3-service
+                   (ignore-errors (list-core-resources (node-runtime-store node-runtime) "services"))))
+                 t))
         (t (values nil nil))))
 
 (defun node-runtime-cluster-ca-certificates (node-runtime)
@@ -344,7 +349,11 @@ and the cluster CA from the run's credential Secret. For +GR8-RUN-REGISTRY-HOST+
        ;; without certificates and the proxy refuses the connection.
        (let ((service (node-runtime-registry-service node-runtime)))
          (values (if service (gr8s.network::cluster-registry-server-name service) host)
-                 (and service (node-runtime-cluster-ca-certificates node-runtime))))))))
+                 (and service (node-runtime-cluster-ca-certificates node-runtime)))))
+      ;; The S3 service is plain HTTP (podster-0z5p): over TLS, no certificates, so the
+      ;; proxy refuses it rather than trust the system's roots for a name of its own.
+      ((equal host gr8s.network::+gr8-run-s3-host+)
+       (values host nil)))))
 
 (defun node-runtime-binary-verdict (node-runtime peer peer-port host)
   "Whether the program in the Pod at PEER that opened the connection from PEER-PORT may

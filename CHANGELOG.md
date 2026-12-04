@@ -20,6 +20,12 @@ the Kubernetes API version with a gr8s release suffix (see
   file under `/var/log`, and `?query=/messages` a file, with `sinceTime`, `untilTime`,
   `tailLines`, `pattern` and `boot`, validated as upstream. Previously the query was
   ignored and the `/var/log` listing served.
+- A gr8 run reaches the cluster's S3 service as `s3.gr8s.internal` (podster-0z5p), at
+  the ClusterIP and ports of the Service an administrator labels `gr8s.io/s3: "true"`,
+  when its policy lists that host, as `registry.gr8s.internal` reaches the registry:
+  pinned by the node, with no answer when no Service or more than one is labelled.
+  Plain HTTP only; the proxy refuses TLS to the name. multigr8 gives each project a
+  bucket there.
 
 ### Fixed
 
