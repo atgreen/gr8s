@@ -9,6 +9,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- CSI volumes get a Pod's `fsGroup` as the CSIDriver's `fsGroupPolicy` says (KEP-2317):
+  `File` always, `None` never, and the default `ReadWriteOnceWithFSType` for a volume with
+  an fsType and a ReadWriteOnce mode. A driver with the `VOLUME_MOUNT_GROUP` capability
+  gets the group in `volume_mount_group`; otherwise the published files are given the
+  group, honouring `fsGroupChangePolicy`. CSI volumes never got the fsGroup, so non-root
+  Pods could be unable to write to them.
 - DRA device taints take effect as upstream (KEP-5055): a DeviceTaintRule taints the
   devices its `deviceSelector` names, so the scheduler avoids them unless a request
   tolerates the taint, and a NoExecute taint on an allocated device evicts the Pods using

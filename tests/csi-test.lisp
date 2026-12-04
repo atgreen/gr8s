@@ -957,3 +957,44 @@
   (let ((bytes (ag-proto:serialize-to-bytes
                 (make-instance 'gr8s.pluginregistration.v1::registration-status :plugin-registered t))))
     (is (equalp #(#x08 1) (coerce bytes 'vector)))))
+
+;; KEP-2317: a Pod's fsGroup reaches CSI volumes as the CSIDriver's fsGroupPolicy says.
+(test csi-volumes-get-the-pods-fs-group-per-policy
+  ;; The policy decides when fsGroup applies.
+  (is-true (gr8s.kubelet::csi-fs-group-applies-p "File" nil #("ReadWriteMany")))
+  (is-false (gr8s.kubelet::csi-fs-group-applies-p "None" "ext4" #("ReadWriteOnce")))
+  (is-true (gr8s.kubelet::csi-fs-group-applies-p nil "ext4" #("ReadWriteOnce")))
+  (is-false (gr8s.kubelet::csi-fs-group-applies-p "ReadWriteOnceWithFSType" "" #("ReadWriteOnce")))
+  (is-false (gr8s.kubelet::csi-fs-group-applies-p "ReadWriteOnceWithFSType" "ext4" #("ReadWriteMany")))
+  ;; A driver with VOLUME_MOUNT_GROUP gets the group in volume_mount_group.
+  (with-temporary-store (store directory)
+    (with-fake-csi-driver (calls directory)
+      (bt:with-lock-held (gr8s.kubelet::*csi-plugins-lock*)
+        (setf (gethash "csi.example.test" gr8s.kubelet::*csi-plugins*)
+              (gr8s.kubelet::make-csi-plugin :name "csi.example.test" :endpoint "/run/csi.sock"
+                                             :stage-unstage-p nil :mount-group-p t)))
+      (gr8s.resources::create-core-resource
+       store "csidrivers"
+       (gr8s.resources::core-object "apiVersion" "storage.k8s.io/v1" "kind" "CSIDriver"
+                                    "metadata" (gr8s.resources::core-object "name" "csi.example.test")
+                                    "spec" (gr8s.resources::core-object "attachRequired" nil "fsGroupPolicy" "File"))
+       nil)
+      (let ((pod (parse-pod "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"grouped\",\"namespace\":\"default\",\"uid\":\"uid-g\"},\"spec\":{\"nodeName\":\"worker-a\",\"securityContext\":{\"fsGroup\":2000},\"containers\":[{\"name\":\"c\",\"image\":\"busybox\"}]}}")))
+        (gr8s.kubelet::materialize-persistent-csi-volume store pod "data" (bound-csi-volume))
+        (let ((publish (third (first calls))))
+          (is (equal "2000" (gr8s.csi.v1::volume-mount-group
+                             (gr8s.csi.v1::mount (gr8s.csi.v1::volume-capability publish))))))))
+    (values directory))
+  ;; Otherwise the published tree is given the group, group-writable and setgid on directories.
+  (let ((root (uiop:ensure-directory-pathname (format nil "/tmp/gr8s-fsgroup-~D/" (random 1000000000))))
+        (group (sb-posix:getgid)))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist (merge-pathnames "sub/" root))
+           (with-open-file (out (merge-pathnames "sub/file" root) :direction :output) (write-string "x" out))
+           (sb-posix:chmod (namestring (merge-pathnames "sub/file" root)) #o600)
+           (gr8s.kubelet::set-csi-volume-ownership root group)
+           (is (= group (sb-posix:stat-gid (sb-posix:stat (namestring (merge-pathnames "sub/file" root))))))
+           (is (= #o060 (logand #o060 (sb-posix:stat-mode (sb-posix:stat (namestring (merge-pathnames "sub/file" root)))))))
+           (is (= #o2000 (logand #o2000 (sb-posix:stat-mode (sb-posix:stat (namestring (merge-pathnames "sub/" root))))))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
