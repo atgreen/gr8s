@@ -116,6 +116,22 @@ receives no new Pods, as kubelet reports \"container runtime is down\"."
             (note-node-state-change store node)))
         node))))
 
+(defun note-node-runtime-handlers (store name handlers supplemental-groups-policy)
+  "Record the runtime handlers NAME's agent reported, (name recursive-read-only-mounts
+user-namespaces) lists, and whether its runtime implements supplementalGroupsPolicy, as the
+kubelet's setters fill status.runtimeHandlers and status.features. Only a change republishes."
+  (let ((handlers (sort (copy-list handlers) #'string< :key #'first))
+        (supplemental (and supplemental-groups-policy t)))
+    (with-store-lock (store)
+      (let ((node (get-node-unlocked store name)))
+        (when (and node (not (and (equal handlers (node-record-runtime-handlers node))
+                                  (eq supplemental (node-record-supplemental-groups-policy node)))))
+          (let ((old (node-api-object node)))
+            (setf (node-record-runtime-handlers node) handlers
+                  (node-record-supplemental-groups-policy node) supplemental)
+            (publish-node-change-unlocked store old node)))
+        node))))
+
 (defun note-node-pressure (store name memory-pressure disk-pressure pid-pressure)
   "Record the node-pressure signals NAME's agent reported on its last heartbeat.
 These surface as the kubelet MemoryPressure/DiskPressure/PIDPressure Node

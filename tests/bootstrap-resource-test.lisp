@@ -522,3 +522,26 @@ through the served API, and clears when the next heartbeat reports none."
                   "/apis/authentication.k8s.io/v1/selfsubjectreviews/x"))
     (is (not (gr8s.apiserver::authenticated-self-review-request-p path :post)) "~A" path))
   (is (not (gr8s.apiserver::authenticated-self-review-request-p "/apis/authentication.k8s.io/v1/selfsubjectreviews" :get))))
+
+;; KEP-127 and KEP-3857: a Node shows what each of its runtime's handlers implements, and
+;; whether the runtime implements supplementalGroupsPolicy, as its agent reports them.
+(test nodes-report-their-runtime-handlers-features
+  (with-temporary-store (store path)
+    (values path)
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "n1-id" :name "n1" :pod-cidr "10.88.1.0/24"))
+    (flet ((status () (gethash "status" (gr8s.resources::node-api-object (gr8s.controllers::get-node store "n1")))))
+      ;; Before any report: no handlers, and the bundled containerd's supplementalGroupsPolicy.
+      (is (null (gethash "runtimeHandlers" (status))))
+      (is (eq t (gethash "supplementalGroupsPolicy" (gethash "features" (status)))))
+      (gr8s.controllers::note-node-runtime-handlers store "n1" '(("runc" t t) ("" t nil)) nil)
+      (let ((handlers (gethash "runtimeHandlers" (status))))
+        (is (equal '("" "runc") (map 'list (lambda (handler) (gethash "name" handler)) handlers)))
+        (is (eq t (gethash "recursiveReadOnlyMounts" (gethash "features" (aref handlers 0)))))
+        (is (null (gethash "userNamespaces" (gethash "features" (aref handlers 0)))))
+        (is (eq t (gethash "userNamespaces" (gethash "features" (aref handlers 1))))))
+      (is (null (gethash "supplementalGroupsPolicy" (gethash "features" (status)))))
+      (is (search "\"userNamespaces\":false" (com.inuoe.jzon:stringify (status))))
+      ;; An unchanged report publishes nothing new.
+      (let ((version (gr8s.model::node-record-resource-version (gr8s.controllers::get-node store "n1"))))
+        (gr8s.controllers::note-node-runtime-handlers store "n1" '(("" t nil) ("runc" t t)) nil)
+        (is (equal version (gr8s.model::node-record-resource-version (gr8s.controllers::get-node store "n1"))))))))

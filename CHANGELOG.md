@@ -23,6 +23,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Nodes report `status.runtimeHandlers`: each of the container runtime's handlers and
+  whether it supports recursive read-only mounts and user namespaces, from the
+  runtime's CRI `Status`, as the kubelet does (KEP-127, KEP-3857).
+  `status.features.supplementalGroupsPolicy` now says what the runtime reports rather
+  than always `true`. Previously nodes showed no runtime handlers.
 - User-namespaced Pods (`hostUsers: false`) get their host IDs from the subordinate
   range `getsubids` reports for the host user `kubelet`, as the kubelet does (KEP-127).
   A range that isn't whole blocks or can't serve 110 Pods stops the node starting.

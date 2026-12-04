@@ -135,6 +135,11 @@
   ;; the standard kubelet Node conditions. Transient like RUNTIME-DOWN-MESSAGE:
   ;; the next heartbeat reports them again, so they are not persisted.
   (memory-pressure nil)
+  ;; The runtime's handlers, as (name recursive-read-only-mounts user-namespaces) lists, and
+  ;; whether it implements supplementalGroupsPolicy (:unknown until the agent reports), from
+  ;; the agent's last report. Transient: the next report gives them again.
+  (runtime-handlers nil)
+  (supplemental-groups-policy :unknown)
   (disk-pressure nil)
   (pid-pressure nil)
   last-heartbeat

@@ -274,6 +274,18 @@ message NodeStatus {
   // volumes_in_use_present is set. Short Pod status updates leave both unset.
   repeated string volumes_in_use = 16;
   bool volumes_in_use_present = 17;
+  // The container runtime's handlers and the features each implements, from CRI
+  // Status, in full when runtime_handlers_present is set (status.runtimeHandlers),
+  // and whether the runtime implements supplementalGroupsPolicy (status.features).
+  repeated RuntimeHandlerReport runtime_handlers = 18;
+  bool runtime_handlers_present = 19;
+  bool supplemental_groups_policy = 20;
+}
+
+message RuntimeHandlerReport {
+  string name = 1;              // empty for the default handler
+  bool recursive_read_only_mounts = 2;
+  bool user_namespaces = 3;
 }
 
 message VolumeExpansion {
