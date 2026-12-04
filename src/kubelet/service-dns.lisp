@@ -18,12 +18,16 @@
       (invalid-pod "unsupported public Service discovery kind"))
     (dolist (key '("name" "namespace" "uid" "resourceVersion"))
       (when (gethash key source) (setf (gethash key metadata) (gethash key source))))
-    ;; The one annotation a node acts on: the Gateway it runs sends a Service that
-    ;; asks for it a PROXY protocol header (podster-0gz).
+    ;; The annotations a node acts on: the Gateway it runs sends a Service that asks
+    ;; for it a PROXY protocol header (podster-0gz); the cluster registry's certificate
+    ;; is verified as the name its Service gives (podster-zouh).
     (when (equal kind "Service")
-      (let ((value (gethash "gr8s.io/proxy-protocol" (gethash "annotations" source (core-object)))))
-        (when (stringp value)
-          (setf (gethash "annotations" metadata) (core-object "gr8s.io/proxy-protocol" value)))))
+      (let ((source-annotations (gethash "annotations" source (core-object))) (kept (core-object)))
+        (dolist (key '("gr8s.io/proxy-protocol" "gr8s.io/registry-server-name"))
+          (let ((value (and (hash-table-p source-annotations) (gethash key source-annotations))))
+            (when (stringp value) (setf (gethash key kept) value))))
+        (when (plusp (hash-table-count kept))
+          (setf (gethash "annotations" metadata) kept))))
     (when (equal kind "EndpointSlice")
       (setf (gethash "labels" metadata)
             (core-object "kubernetes.io/service-name"
@@ -59,9 +63,11 @@
            (when (gethash key (gethash "spec" object))
              (setf (gethash key spec) (copy-core-object (gethash key (gethash "spec" object))))))
          (setf (gethash "spec" result) spec)
-         ;; kube-proxy ignores a Service either label is on, and serves load balancer addresses.
+         ;; kube-proxy ignores a Service either label is on, and serves load balancer
+         ;; addresses; gr8s.io/registry marks the cluster's registry (podster-zouh).
          (let ((labels (gethash "labels" source)) (kept (core-object)))
-           (dolist (key '("service.kubernetes.io/service-proxy-name" "service.kubernetes.io/headless"))
+           (dolist (key '("service.kubernetes.io/service-proxy-name" "service.kubernetes.io/headless"
+                          "gr8s.io/registry"))
              (multiple-value-bind (value present) (and (hash-table-p labels) (gethash key labels))
                (when present (setf (gethash key kept) value))))
            (when (plusp (hash-table-count kept)) (setf (gethash "labels" metadata) kept)))

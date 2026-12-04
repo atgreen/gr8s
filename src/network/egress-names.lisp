@@ -57,14 +57,17 @@ addresses ttl rcode); CLOCK gives the time in seconds."
   (by-name (make-hash-table :test 'equal))
   (by-address (make-hash-table :test 'equal))
   (next 1) capacity resolve clock
-  ;; Names the node itself maps (name -> address), not looked up: the in-cluster
-  ;; API a gr8 run reaches by name (podster-1prn), private by design.
+  ;; Names the node itself maps, not looked up: the in-cluster API a gr8 run reaches
+  ;; by name (podster-1prn) and the cluster's registry (podster-zouh), private by
+  ;; design. A hash table of name -> address, or a function of a name returning
+  ;; (values address fixed-p), read again each time the name's mapping expires.
   (fixed (make-hash-table :test 'equal)))
 
 (defun make-egress-name-table (&key resolve (clock #'get-universal-time) (capacity (- (expt 2 17) 2))
                                     (fixed (make-hash-table :test 'equal)))
   "A table handing out up to CAPACITY addresses of the synthetic range, skipping its
-first. FIXED maps names the node answers itself to their address."
+first. FIXED maps names the node answers itself to their address: a hash table, or a
+function of a name returning (values address fixed-p)."
   (%make-egress-name-table :resolve resolve :clock clock :capacity capacity :fixed fixed))
 
 (defun %egress-synthetic-address (offset)
@@ -96,17 +99,35 @@ full of addresses a client may still hold. Called with TABLE's lock held."
                 (setf (gethash address (egress-name-table-by-address table))
                       (make-egress-name name address)))))))
 
+(defun %egress-fixed-address (table name)
+  "(values address fixed-p) for NAME from TABLE's fixed names. FIXED-P is true for a
+name the node answers itself, even when it has no address now."
+  (let ((fixed (egress-name-table-fixed table)))
+    (if (hash-table-p fixed)
+        (gethash name fixed)
+        (multiple-value-bind (address fixed-p) (ignore-errors (funcall fixed name))
+          ;; A lookup that signals counts as fixed with no address: the name gets no
+          ;; answer, never the resolver's.
+          (values (and (stringp address) address) (or fixed-p (and (stringp address) t)))))))
+
 (defun %egress-refresh (table entry now)
   "Look ENTRY's name up again and pin what passes. Returns (values ttl rcode): TTL
 when it now has addresses, else NIL and the response code to give. Called with
 ENTRY's lock held. A fixed name is pinned to its address, private or not: the node
-chose it, no resolver did."
-  (let ((fixed (gethash (egress-name-name entry) (egress-name-table-fixed table))))
-    (when fixed
-      (setf (egress-name-addresses entry) (list fixed)
-            (egress-name-expires entry) (+ now +egress-synthetic-ttl+)
-            (egress-name-failed-at entry) nil)
-      (return-from %egress-refresh (values +egress-synthetic-ttl+ 0))))
+chose it, no resolver did. A fixed name without an address now is NXDOMAIN, and never
+looked up."
+  (multiple-value-bind (fixed fixed-p) (%egress-fixed-address table (egress-name-name entry))
+    (when fixed-p
+      (cond (fixed
+             (setf (egress-name-addresses entry) (list fixed)
+                   (egress-name-expires entry) (+ now +egress-synthetic-ttl+)
+                   (egress-name-failed-at entry) nil)
+             (return-from %egress-refresh (values +egress-synthetic-ttl+ 0)))
+            (t
+             (setf (egress-name-addresses entry) '()
+                   (egress-name-expires entry) 0
+                   (egress-name-failed-at entry) now)
+             (return-from %egress-refresh (values nil 3))))))
   (multiple-value-bind (addresses ttl rcode)
       (ignore-errors (funcall (egress-name-table-resolve table) (egress-name-name entry)))
     (let ((pinned (remove-if-not #'egress-pinnable-address-p addresses))

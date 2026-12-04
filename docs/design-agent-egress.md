@@ -365,6 +365,19 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
   real answers and SNI/Host admission. Only A answers are synthesized; AAAA and other
   types get no data. UDP other than DNS and QUIC's 443 is still left to address policy.
   A node whose own address is in `198.18.0.0/15` is not detected.
+- **Names the node pins inside the cluster.** The rebinding guard refuses any name
+  whose answers are all the cluster's own addresses, with two exceptions that the node
+  answers itself. `kubernetes.gr8s.internal` is the in-cluster API (podster-1prn).
+  `registry.gr8s.internal` is the cluster's image registry (podster-zouh): the
+  ClusterIP of the one Service labelled `gr8s.io/registry: "true"` (none, if
+  several are: a second label can break the name, never take it over), read again whenever the name's mapping
+  expires. With no such Service it is NXDOMAIN, never looked up upstream. The
+  administrator chooses the address by labelling a Service; no resolver does. Its
+  upstream TLS is verified against the cluster CA alone, as the Service's
+  `gr8s.io/registry-server-name` annotation or `NAME.NAMESPACE.svc`. A missing CA
+  refuses the connection. A Pod reaches it only when its policy names the host, so a
+  builder's Gr8Run lists `registry.gr8s.internal` and holds a credential for it, which
+  the proxy swaps into its requests.
 - **A gr8 sandbox is always confined** (podster-1mzb). A Pod labelled
   `gr8s.io/gr8-command` is captured and synthetic whether or not a policy names hosts,
   and its egress ends with a built-in Deny of `0.0.0.0/0` and `::/0` (`gr8-sandbox`)

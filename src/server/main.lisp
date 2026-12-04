@@ -3009,6 +3009,8 @@ agent masquerades Pod->apiserver traffic toward.")
                :reserved-cpus (getf options :reserved-cpus)
                :topology-manager-policy (getf options :topology-manager-policy "none")))
         (setf (node-runtime-node-name node-runtime) node-name)
+        ;; The cluster CA, which verifies registry.gr8s.internal's upstream (podster-zouh).
+        (setf (gr8s.agent::node-runtime-cluster-ca-path node-runtime) ca-certificate)
         (setf (gr8s.agent::node-runtime-node-id node-runtime)
               (gethash "nodeId" (load-agent-identity identity node-name) ""))
         (unwind-protect

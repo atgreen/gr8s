@@ -7,6 +7,17 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A gr8 run reaches the cluster's image registry as `registry.gr8s.internal`
+  (podster-zouh), at the ClusterIP and ports of the Service an administrator labels
+  `gr8s.io/registry: "true"`, when its policy lists that host. The node pins the name
+  itself, as it does `kubernetes.gr8s.internal`, and follows the Service as it
+  changes. With no labelled Service, or more than one, the name has no answer. Other names whose answers
+  are all cluster addresses are still refused. When the proxy terminates the
+  registry's TLS, it verifies the certificate against the cluster CA as the Service's
+  `gr8s.io/registry-server-name` annotation, or `NAME.NAMESPACE.svc`.
+
 ### Changed
 
 These close places where gr8s behaved differently from upstream Kubernetes without
