@@ -998,3 +998,94 @@
            (is (= #o060 (logand #o060 (sb-posix:stat-mode (sb-posix:stat (namestring (merge-pathnames "sub/file" root)))))))
            (is (= #o2000 (logand #o2000 (sb-posix:stat-mode (sb-posix:stat (namestring (merge-pathnames "sub/" root))))))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+;; KEP-284 and KEP-3107: the node grows a resized claim's filesystem with NodeExpandVolume,
+;; using the PV's nodeExpandSecretRef, and the control plane records the claim's new capacity.
+(test resized-csi-claims-are-expanded-on-their-node
+  (with-temporary-store (store directory)
+    (with-fake-csi-driver (calls directory)
+      (ready-node store "worker-a" "a" "10.64.0.0/20")
+      (gr8s.resources::create-core-resource store "csidrivers" (csi-test-driver-object "csi.example.test" :attach-required nil) nil)
+      (gr8s.resources::create-core-resource
+       store "secrets"
+       (gr8s.resources::core-object "apiVersion" "v1" "kind" "Secret"
+                                    "metadata" (gr8s.resources::core-object "name" "expand")
+                                    "data" (gr8s.resources::core-object "key" "dmFsdWU="))
+       "default")
+      (let ((volume (csi-test-volume "pv")))
+        (setf (gethash "nodeExpandSecretRef" (gethash "csi" (gethash "spec" volume)))
+              (gr8s.resources::core-object "name" "expand" "namespace" "default"))
+        (gr8s.resources::create-core-resource store "persistentvolumes" volume nil))
+      (gr8s.resources::create-core-resource store "persistentvolumeclaims" (storage-test-claim "claim") "default")
+      (gr8s.resources::reconcile-storage-bindings store)
+      (let* ((pod (create-pod store (storage-test-pod "consumer" "claim")))
+             (claim-uid (gethash "uid" (gethash "metadata" (claim-object store "claim"))))
+             (expand-error nil)
+             (gr8s.kubelet::*csi-volume-expansions* (make-hash-table :test #'equal))
+             (fake gr8s.kubelet::*csi-call*)
+             (gr8s.kubelet::*csi-call*
+               (lambda (socket operation request)
+                 (if (eq operation :expand)
+                     (progn (push (list operation socket request) calls)
+                            (when expand-error
+                              (error 'gr8s.kubelet::csi-rpc-error :status expand-error :message "no room")))
+                     (funcall fake socket operation request)))))
+        (gr8s.controllers::schedule-pod store pod)
+        (bt:with-lock-held (gr8s.kubelet::*csi-plugins-lock*)
+          (setf (gethash "csi.example.test" gr8s.kubelet::*csi-plugins*)
+                (gr8s.kubelet::make-csi-plugin :name "csi.example.test" :endpoint "/run/csi.sock"
+                                               :stage-unstage-p t :expand-p t)))
+        (gr8s.kubelet::materialize-persistent-csi-volume
+         store (gr8s.store::get-pod store "default" "consumer") "data"
+         (gr8s.resources::get-core-resource store "persistentvolumes" nil "pv"))
+        (setf calls nil)
+        ;; Nothing to do until the volume grows.
+        (is (null (gr8s.kubelet::expand-csi-volumes store)))
+        ;; The external resizer grows the PV and leaves the rest to the node.
+        (gr8s.resources::update-core-resource store "persistentvolumes" nil "pv"
+                                              (lambda (old)
+                                                (let ((copy (gr8s.resources::copy-core-object old)))
+                                                  (setf (gethash "storage" (gethash "capacity" (gethash "spec" copy))) "5Gi")
+                                                  copy)))
+        (let ((gr8s.resources::*storage-status-write* t))
+          (gr8s.resources::update-core-resource
+           store "persistentvolumeclaims" "default" "claim"
+           (lambda (old)
+             (let ((copy (gr8s.resources::copy-core-object old)))
+               (setf (gethash "allocatedResourceStatuses" (gethash "status" copy))
+                     (gr8s.resources::core-object "storage" "NodeResizePending")
+                     (gethash "conditions" (gethash "status" copy))
+                     (vector (gr8s.resources::core-object "type" "FileSystemResizePending" "status" "True")))
+               copy))))
+        ;; A failure is reported as NodeResizeFailed and retried.
+        (setf expand-error 13)
+        (let ((reports (gr8s.kubelet::expand-csi-volumes store)))
+          (is (= 1 (length calls)))
+          (is (equal "pv" (first (first reports))))
+          (is (search "no room" (fourth (first reports))))
+          (gr8s.resources::apply-node-volume-expansions store "worker-a" reports))
+        (let ((status (gethash "status" (claim-object store "claim"))))
+          (is (equal "NodeResizeFailed" (gethash "storage" (gethash "allocatedResourceStatuses" status))))
+          (is (find "NodeResizeError" (gethash "conditions" status) :key (lambda (c) (gethash "type" c)) :test #'equal)))
+        (setf expand-error nil calls nil)
+        (let ((reports (gr8s.kubelet::expand-csi-volumes store)))
+          (is (equal (list (list "pv" "5Gi" claim-uid nil nil)) reports))
+          (let ((request (third (first calls))))
+            (is (equal "disk-1" (gr8s.csi.v1::volume-id request)))
+            (is (= (* 5 1024 1024 1024) (gr8s.csi.v1::required-bytes (gr8s.csi.v1::capacity-range request))))
+            (is (uiop:string-suffix-p (gr8s.csi.v1::volume-path request) "/volumes/kubernetes.io~csi/data/mount"))
+            (is (uiop:string-suffix-p (gr8s.csi.v1::staging-target-path request) "/globalmount"))
+            (is (equal '(("key" . "value")) (gr8s.csi.v1::secrets request))))
+          ;; Reported again until the claim shows it, but not expanded again.
+          (is (equal reports (gr8s.kubelet::expand-csi-volumes store)))
+          (is (= 1 (length calls)))
+          ;; Another node can't speak for this claim.
+          (gr8s.resources::apply-node-volume-expansions store "worker-b" reports)
+          (is (equal "2Gi" (gethash "storage" (gethash "capacity" (gethash "status" (claim-object store "claim"))))))
+          (gr8s.resources::apply-node-volume-expansions store "worker-a" reports))
+        (let ((status (gethash "status" (claim-object store "claim"))))
+          (is (equal "5Gi" (gethash "storage" (gethash "capacity" status))))
+          (is (null (gethash "allocatedResourceStatuses" status)))
+          (is (null (gethash "conditions" status))))
+        ;; Once the claim shows it, nothing is reported.
+        (is (null (gr8s.kubelet::expand-csi-volumes store)))))))

@@ -32,7 +32,7 @@ each release's last patch.
 | [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
-| [v1.29](#v129) | 10 | 10 | 4 | 4 | 2 | 0 |
+| [v1.29](#v129) | 10 | 10 | 5 | 4 | 1 | 0 |
 | [v1.28](#v128) | 15 | 9 | 7 | 1 | 1 | 6 |
 | [v1.27](#v127) | 16 | 10 | 4 | 4 | 2 | 6 |
 | [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
@@ -131,7 +131,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W53 | — | DaemonSet Pods placed by the scheduler (`ScheduleDaemonSetPods`, v1.17) | `src/controllers/daemonset-controller.lisp` | L | open |
 | W54 | — | External IPs reachable from off the node (v1.18) | `src/network/` | M | open |
 | W55 | [1790](https://kep.k8s.io/1790) | Lower a claim's request back to at least its capacity after a failed expansion | `src/resources/storage-api.lisp` | M | done: lowering allowed; allocatedResources not yet written |
-| W56 | [3107](https://kep.k8s.io/3107) | `NodeExpandVolume`, with `nodeExpandSecretRef` (also 284) | `src/kubelet/csi-node.lisp` | M | open |
+| W56 | [3107](https://kep.k8s.io/3107) | `NodeExpandVolume`, with `nodeExpandSecretRef` (also 284) | `src/kubelet/csi-node.lisp` | M | done |
 | W57 | [2433](https://kep.k8s.io/2433) | `service.kubernetes.io/topology-mode: Auto` hints | `src/controllers/endpointslice-controller.lisp` | M | done |
 | W58 | [5004](https://kep.k8s.io/5004) | DRA extended resources | `src/controllers/scheduler.lisp` | L | open |
 | W96 | — | `install-node-enrollment-command` binds `gr8s.controllers::*core-write-active*`, a different symbol from the store's, so the binding has no effect (SBCL warns); decide what it should do | `src/controllers/scheduler.lisp` | S | done: binds the store's symbol, so a replicated enrollment publishes outside any write transaction |
@@ -703,6 +703,7 @@ planned GA in v1.29; its gate lives in the external snapshotter and was still al
 | [2876](https://kep.k8s.io/2876) | CRD validation rules (CEL) | `src/resources/crd-validation-rules.lisp`: all rule fields, estimated cost limits per rule and per CRD, runtime budget, transition rules, ratcheting. **Tests:** `crd-validation-rules-test.lisp` `rules-are-compiled-when-a-definition-is-admitted`, `rules-run-with-their-costs-on-writes`, `transition-rules-compare-with-the-old-object`. |
 | [2879](https://kep.k8s.io/2879) | Job `status.ready` | `src/controllers/job-controller.lisp` counts ready active Pods. No test. |
 | [3668](https://kep.k8s.io/3668) | Reserved NodePort ranges | `src/controllers/services.lisp` `service-range-static-band`; `assign-service-node-ports` allocates above the static band first. **Test:** `upstream-parity-test.lisp` `service-addresses-and-node-ports-come-from-above-the-static-band` (the band only). |
+| [3107](https://kep.k8s.io/3107) | NodeExpandSecret | **Code:** `src/kubelet/csi-node.lisp` `expand-csi-volumes` calls `NodeExpandVolume` with the PV's `nodeExpandSecretRef` for a published volume whose claim waits for the node; `src/resources/storage-controller.lisp` `apply-node-volume-expansions` records the result on the claim. **Test:** `csi-test.lisp` `resized-csi-claims-are-expanded-on-their-node`. |
 
 ### Partial
 
@@ -718,7 +719,6 @@ planned GA in v1.29; its gate lives in the external snapshotter and was still al
 
 | KEP | Title | Notes |
 |---|---|---|
-| [3107](https://kep.k8s.io/3107) | NodeExpandSecret | gr8s never calls `NodeExpandVolume` ([storage](persistent-storage.md)), so `nodeExpandSecretRef` is ignored and a resized claim's filesystem never grows. |
 
 ### Smaller differences noticed
 
@@ -941,7 +941,7 @@ cost) and 2025 (Konnectivity from nodes) were planned GA in v1.24 but weren't.
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [284](https://kep.k8s.io/284) | Volume expansion | Growth only where the class allows it (`storage-api.lisp` `storage-claim-expandable-p`); gr8s's provisioners record the new size (capacity is advisory). **Test:** `storage-provisioner-test.lisp` `claims-grow-only-where-their-class-allows`. | No resize conditions (`Resizing`, `FileSystemResizePending`); CSI depends on the external resizer; no `NodeExpandVolume`. An unbound claim's request can change freely. |
+| [284](https://kep.k8s.io/284) | Volume expansion | Growth only where the class allows it (`storage-api.lisp` `storage-claim-expandable-p`); gr8s's provisioners record the new size (capacity is advisory). **Test:** `storage-provisioner-test.lisp` `claims-grow-only-where-their-class-allows`. | CSI depends on the external resizer, which sets `Resizing` and `FileSystemResizePending`; the agent then grows the filesystem with `NodeExpandVolume` and the control plane records the new capacity (`csi-node.lisp` `expand-csi-volumes`, `storage-controller.lisp` `apply-node-volume-expansions`). gr8s's own provisioners set no resize conditions. An unbound claim's request can change freely. |
 | [688](https://kep.k8s.io/688) | Pod overhead | Copied from the RuntimeClass at admission and checked (`pod-admission-policy.lisp`); counted by the scheduler, quota and resource manager (`pod-spec-resource-totals`). **Tests:** `policy-api-test.lisp` `runtime-class-admission-resolves-handler-overhead-and-scheduling`. | Not enforced at run time: the sandbox gets no Pod-level cgroup limits (`cri.lisp` `linux-pod-sandbox-config`). |
 | [1904](https://kep.k8s.io/1904) | Watch resumption after a restart | Stored resources keep their history across restarts, so old resourceVersions resume (`core-resources.lisp`, `podtemplate-history.lisp`); bookmarks carry the store's revision every 20 seconds. **Tests:** `durable-resource-watches-test.lisp` `durable-list-pages-survive-mixed-resource-mutations-and-restart`; `pod-watch-test.lisp` `watch-list-ends-initial-events-with-a-bookmark-on-every-storage-path`. | Pod and Node watches from before a restart always get 410 (their journal is in memory; `pod-watch-test.lisp` `restart-expires-old-watches-and-never-reuses-a-revision`), so every client relists them. |
 | [3136](https://kep.k8s.io/3136) | Beta APIs off by default | gr8s serves no beta API of upstream's by default but one. | `certificates.k8s.io/v1beta1` (PodCertificateRequest) is served and in discovery by default (`csr-http.lisp`), where upstream has it off; no `--runtime-config`. Not listed as a difference. |

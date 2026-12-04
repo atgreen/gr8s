@@ -265,6 +265,18 @@ message NodeStatus {
   // UID and generation prevent stale configuration from being marked programmed.
   repeated GatewayObservation gateways = 13;
   bool gateway_report_present = 14;
+  // CSI volumes whose filesystem this node has grown with NodeExpandVolume, or
+  // failed to (KEP-284, KEP-3107), until the control plane records the claim's
+  // new capacity. The server checks each one against a Pod on this node.
+  repeated VolumeExpansion volume_expansions = 15;
+}
+
+message VolumeExpansion {
+  string persistent_volume = 1;
+  string claim_uid = 2;
+  string capacity = 3;           // the PersistentVolume's spec.capacity.storage
+  string error = 4;              // empty when the expansion succeeded
+  bool infeasible = 5;           // the driver refused the size outright
 }
 
 message GatewayObservation {

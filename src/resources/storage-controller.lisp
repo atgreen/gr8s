@@ -516,3 +516,73 @@ requested or target class, which Kubernetes' vac-protection controller also chec
         (when (/= (hash-table-count index) (hash-table-count original)) (setf changed t))
         (when changed (commit-core-resources store index revision)))
       changed)))
+
+;;; Volume expansion finished on a node (KEP-284, KEP-3107)
+
+(defun storage-claim-used-on-node-p (store claim node-name)
+  "True when a live Pod bound to NODE-NAME uses CLAIM, so that node may report on it."
+  (with-store-lock (store)
+    (some (lambda (pod) (equal node-name (pod-node-name pod)))
+          (storage-claim-consumers-unlocked store claim))))
+
+(defun storage-claim-node-resized (claim capacity error infeasible)
+  "CLAIM's status after the node's expansion to CAPACITY, as the kubelet records it: on success
+the new capacity, without FileSystemResizePending, NodeResizeError or a storage resize status;
+on failure NodeResizeFailed, or NodeResizeInfeasible, and a NodeResizeError condition."
+  (let* ((status (or (gethash "status" claim) (setf (gethash "status" claim) (core-object))))
+         (statuses (gethash "allocatedResourceStatuses" status))
+         (conditions (remove-if (lambda (condition)
+                                  (member (gethash "type" condition)
+                                          (if error '("NodeResizeError") '("FileSystemResizePending" "NodeResizeError"))
+                                          :test #'equal))
+                                (coerce (gethash "conditions" status #()) 'list))))
+    (cond
+      ((null error)
+       (setf (gethash "storage" (or (gethash "capacity" status) (setf (gethash "capacity" status) (core-object))))
+             capacity)
+       (when statuses
+         (remhash "storage" statuses)
+         (when (zerop (hash-table-count statuses)) (remhash "allocatedResourceStatuses" status))))
+      (t
+       (setf (gethash "storage" (or statuses (setf (gethash "allocatedResourceStatuses" status) (core-object))))
+             (if infeasible "NodeResizeInfeasible" "NodeResizeFailed"))
+       (setf conditions (append conditions
+                                (list (core-object "type" "NodeResizeError" "status" "True"
+                                                   "lastProbeTime" (current-timestamp)
+                                                   "lastTransitionTime" (current-timestamp)
+                                                   "message" (format nil "NodeExpandVolume failed: ~A" error)))))))
+    (if conditions
+        (setf (gethash "conditions" status) (coerce conditions 'vector))
+        (remhash "conditions" status))
+    claim))
+
+(defun apply-node-volume-expansions (store node-name expansions)
+  "Record on each claim the expansions NODE-NAME reports, a list of (volume capacity claim-uid
+error infeasible). A report counts only for a CSI volume whose capacity it names, bound to
+that claim, which a Pod on the node uses; one the claim already shows changes nothing."
+  (loop for (name capacity claim-uid error infeasible) in expansions
+        do (handler-case
+               (let* ((volume (get-core-resource store "persistentvolumes" nil name))
+                      (spec (gethash "spec" volume))
+                      (ref (gethash "claimRef" spec))
+                      (claim (and ref (equal claim-uid (gethash "uid" ref))
+                                  (get-core-resource store "persistentvolumeclaims"
+                                                     (gethash "namespace" ref) (gethash "name" ref))))
+                      (error (and (plusp (length error)) error)))
+                 (when (and claim (gethash "csi" spec)
+                            (equal capacity (gethash "storage" (gethash "capacity" spec (core-object))))
+                            (storage-claim-ref-matches-p volume claim)
+                            (storage-claim-used-on-node-p store claim node-name))
+                   (let* ((status (gethash "status" claim (core-object)))
+                          (shown (gethash "storage" (gethash "capacity" status (core-object))))
+                          (resize (gethash "storage" (gethash "allocatedResourceStatuses" status (core-object)))))
+                     (unless (if error
+                                 (equal resize (if infeasible "NodeResizeInfeasible" "NodeResizeFailed"))
+                                 (and shown (>= (storage-quantity shown "capacity") (storage-quantity capacity "capacity"))))
+                       (let ((*storage-status-write* t))
+                         (update-core-resource store "persistentvolumeclaims" (gethash "namespace" ref) (gethash "name" ref)
+                                               (lambda (current)
+                                                 (unless (equal claim-uid (gethash "uid" (gethash "metadata" current)))
+                                                   (core-resource-error 409 "Conflict" "PersistentVolumeClaim identity has changed"))
+                                                 (storage-claim-node-resized (copy-core-object current) capacity error infeasible))))))))
+             (kubernetes-error () nil))))

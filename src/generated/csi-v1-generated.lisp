@@ -1173,6 +1173,270 @@
     AG-PROTO::OBJ))
 
 
+(DEFCLASS GR8S.CSI.V1::CAPACITY-RANGE (AG-PROTO:PROTO-MESSAGE)
+          ((REQUIRED-BYTES :INITARG :REQUIRED-BYTES :ACCESSOR
+            GR8S.CSI.V1::REQUIRED-BYTES :INITFORM 0 :TYPE (SIGNED-BYTE 64))
+           (LIMIT-BYTES :INITARG :LIMIT-BYTES :ACCESSOR
+            GR8S.CSI.V1::LIMIT-BYTES :INITFORM 0 :TYPE (SIGNED-BYTE 64)))
+          (:DOCUMENTATION "Proto message: CapacityRange"))
+
+
+(DEFMETHOD AG-PROTO:SERIALIZE-TO-BYTES
+           ((AG-PROTO::OBJ GR8S.CSI.V1::CAPACITY-RANGE))
+  (LET ((AG-PROTO::BUFFER
+         (MAKE-ARRAY 64 :ELEMENT-TYPE '(UNSIGNED-BYTE 8) :FILL-POINTER 0
+                     :ADJUSTABLE T)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'REQUIRED-BYTES)))
+      (WHEN (AND AG-PROTO::VALUE (NOT (EQL AG-PROTO::VALUE 0)))
+        (AG-PROTO::WRITE-FIELD-TAG 1 0 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-VARINT AG-PROTO::VALUE AG-PROTO::BUFFER)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'LIMIT-BYTES)))
+      (WHEN (AND AG-PROTO::VALUE (NOT (EQL AG-PROTO::VALUE 0)))
+        (AG-PROTO::WRITE-FIELD-TAG 2 0 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-VARINT AG-PROTO::VALUE AG-PROTO::BUFFER)))
+    AG-PROTO::BUFFER))
+
+
+(DEFMETHOD AG-PROTO:DESERIALIZE-FROM-BYTES
+           ((TYPE (EQL 'GR8S.CSI.V1::CAPACITY-RANGE)) AG-PROTO::DATA)
+  (LET ((AG-PROTO::OBJ (MAKE-INSTANCE 'GR8S.CSI.V1::CAPACITY-RANGE))
+        (AG-PROTO::BUFFER (CONS AG-PROTO::DATA 0)))
+    (LOOP AG-PROTO::WHILE (< (REST AG-PROTO::BUFFER) (LENGTH AG-PROTO::DATA))
+          DO (LET* ((AG-PROTO::TAG (AG-PROTO::READ-VARINT AG-PROTO::BUFFER))
+                    (AG-PROTO::FIELD-NUMBER (ASH AG-PROTO::TAG -3))
+                    (AG-PROTO::WIRE-TYPE (LOGAND AG-PROTO::TAG 7)))
+               (CASE AG-PROTO::FIELD-NUMBER
+                 (1
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'REQUIRED-BYTES)
+                          (LET ((AG-PROTO::N
+                                 (AG-PROTO::READ-VARINT AG-PROTO::BUFFER)))
+                            (IF (>= AG-PROTO::N 9223372036854775808)
+                                (- AG-PROTO::N 18446744073709551616)
+                                AG-PROTO::N))))
+                 (2
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'LIMIT-BYTES)
+                          (LET ((AG-PROTO::N
+                                 (AG-PROTO::READ-VARINT AG-PROTO::BUFFER)))
+                            (IF (>= AG-PROTO::N 9223372036854775808)
+                                (- AG-PROTO::N 18446744073709551616)
+                                AG-PROTO::N))))
+                 (OTHERWISE
+                  (AG-PROTO::SKIP-FIELD AG-PROTO::BUFFER
+                                        AG-PROTO::WIRE-TYPE)))))
+    AG-PROTO::OBJ))
+
+
+(DEFCLASS GR8S.CSI.V1::NODE-EXPAND-VOLUME-REQUEST (AG-PROTO:PROTO-MESSAGE)
+          ((VOLUME-ID :INITARG :VOLUME-ID :ACCESSOR GR8S.CSI.V1::VOLUME-ID
+            :INITFORM "" :TYPE STRING)
+           (VOLUME-PATH :INITARG :VOLUME-PATH :ACCESSOR
+            GR8S.CSI.V1::VOLUME-PATH :INITFORM "" :TYPE STRING)
+           (CAPACITY-RANGE :INITARG :CAPACITY-RANGE :ACCESSOR
+            GR8S.CSI.V1::CAPACITY-RANGE :INITFORM NIL :TYPE T)
+           (STAGING-TARGET-PATH :INITARG :STAGING-TARGET-PATH :ACCESSOR
+            GR8S.CSI.V1::STAGING-TARGET-PATH :INITFORM "" :TYPE STRING)
+           (VOLUME-CAPABILITY :INITARG :VOLUME-CAPABILITY :ACCESSOR
+            GR8S.CSI.V1::VOLUME-CAPABILITY :INITFORM NIL :TYPE T)
+           (SECRETS :INITARG :SECRETS :ACCESSOR GR8S.CSI.V1::SECRETS :INITFORM
+            NIL :TYPE LIST))
+          (:DOCUMENTATION "Proto message: NodeExpandVolumeRequest"))
+
+
+(DEFMETHOD AG-PROTO:SERIALIZE-TO-BYTES
+           ((AG-PROTO::OBJ GR8S.CSI.V1::NODE-EXPAND-VOLUME-REQUEST))
+  (LET ((AG-PROTO::BUFFER
+         (MAKE-ARRAY 64 :ELEMENT-TYPE '(UNSIGNED-BYTE 8) :FILL-POINTER 0
+                     :ADJUSTABLE T)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'VOLUME-ID)))
+      (WHEN (AND AG-PROTO::VALUE (PLUSP (LENGTH AG-PROTO::VALUE)))
+        (AG-PROTO::WRITE-FIELD-TAG 1 2 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO::STRING-TO-UTF8 AG-PROTO::VALUE) AG-PROTO::BUFFER)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'VOLUME-PATH)))
+      (WHEN (AND AG-PROTO::VALUE (PLUSP (LENGTH AG-PROTO::VALUE)))
+        (AG-PROTO::WRITE-FIELD-TAG 2 2 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO::STRING-TO-UTF8 AG-PROTO::VALUE) AG-PROTO::BUFFER)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'CAPACITY-RANGE)))
+      (WHEN AG-PROTO::VALUE
+        (AG-PROTO::WRITE-FIELD-TAG 3 2 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO:SERIALIZE-TO-BYTES AG-PROTO::VALUE) AG-PROTO::BUFFER)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'STAGING-TARGET-PATH)))
+      (WHEN (AND AG-PROTO::VALUE (PLUSP (LENGTH AG-PROTO::VALUE)))
+        (AG-PROTO::WRITE-FIELD-TAG 4 2 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO::STRING-TO-UTF8 AG-PROTO::VALUE) AG-PROTO::BUFFER)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'VOLUME-CAPABILITY)))
+      (WHEN AG-PROTO::VALUE
+        (AG-PROTO::WRITE-FIELD-TAG 5 2 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO:SERIALIZE-TO-BYTES AG-PROTO::VALUE) AG-PROTO::BUFFER)))
+    (DOLIST (AG-PROTO::ENTRY (SLOT-VALUE AG-PROTO::OBJ 'SECRETS))
+      (AG-PROTO::WRITE-FIELD-TAG 6 2 AG-PROTO::BUFFER)
+      (LET ((AG-PROTO::ENTRY-BUFFER
+             (MAKE-ARRAY 16 :ELEMENT-TYPE '(UNSIGNED-BYTE 8) :FILL-POINTER 0
+                         :ADJUSTABLE T)))
+        (AG-PROTO::WRITE-FIELD-TAG 1 2 AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO::STRING-TO-UTF8 (CAR AG-PROTO::ENTRY))
+         AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-FIELD-TAG 2 2 AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO::STRING-TO-UTF8 (CDR AG-PROTO::ENTRY))
+         AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED AG-PROTO::ENTRY-BUFFER
+                                          AG-PROTO::BUFFER)))
+    AG-PROTO::BUFFER))
+
+
+(DEFMETHOD AG-PROTO:DESERIALIZE-FROM-BYTES
+           ((TYPE (EQL 'GR8S.CSI.V1::NODE-EXPAND-VOLUME-REQUEST))
+            AG-PROTO::DATA)
+  (LET ((AG-PROTO::OBJ
+         (MAKE-INSTANCE 'GR8S.CSI.V1::NODE-EXPAND-VOLUME-REQUEST))
+        (AG-PROTO::BUFFER (CONS AG-PROTO::DATA 0)))
+    (LOOP AG-PROTO::WHILE (< (REST AG-PROTO::BUFFER) (LENGTH AG-PROTO::DATA))
+          DO (LET* ((AG-PROTO::TAG (AG-PROTO::READ-VARINT AG-PROTO::BUFFER))
+                    (AG-PROTO::FIELD-NUMBER (ASH AG-PROTO::TAG -3))
+                    (AG-PROTO::WIRE-TYPE (LOGAND AG-PROTO::TAG 7)))
+               (CASE AG-PROTO::FIELD-NUMBER
+                 (1
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'VOLUME-ID)
+                          (AG-PROTO::UTF8-TO-STRING
+                           (AG-PROTO::READ-LENGTH-DELIMITED
+                            AG-PROTO::BUFFER))))
+                 (2
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'VOLUME-PATH)
+                          (AG-PROTO::UTF8-TO-STRING
+                           (AG-PROTO::READ-LENGTH-DELIMITED
+                            AG-PROTO::BUFFER))))
+                 (3
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'CAPACITY-RANGE)
+                          (LET ((AG-PROTO::DATA
+                                 (AG-PROTO::READ-LENGTH-DELIMITED
+                                  AG-PROTO::BUFFER)))
+                            (WHEN
+                                (AND AG-PROTO:*MAX-RECURSION-DEPTH*
+                                     (>= AG-PROTO:*CURRENT-RECURSION-DEPTH*
+                                         AG-PROTO:*MAX-RECURSION-DEPTH*))
+                              (ERROR 'AG-PROTO:WIRE-FORMAT-ERROR :MESSAGE
+                                     (FORMAT NIL
+                                             "Maximum recursion depth ~D exceeded"
+                                             AG-PROTO:*MAX-RECURSION-DEPTH*)))
+                            (LET ((AG-PROTO:*CURRENT-RECURSION-DEPTH*
+                                   (1+ AG-PROTO:*CURRENT-RECURSION-DEPTH*)))
+                              (AG-PROTO:DESERIALIZE-FROM-BYTES 'CAPACITY-RANGE
+                                                               AG-PROTO::DATA)))))
+                 (4
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'STAGING-TARGET-PATH)
+                          (AG-PROTO::UTF8-TO-STRING
+                           (AG-PROTO::READ-LENGTH-DELIMITED
+                            AG-PROTO::BUFFER))))
+                 (5
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'VOLUME-CAPABILITY)
+                          (LET ((AG-PROTO::DATA
+                                 (AG-PROTO::READ-LENGTH-DELIMITED
+                                  AG-PROTO::BUFFER)))
+                            (WHEN
+                                (AND AG-PROTO:*MAX-RECURSION-DEPTH*
+                                     (>= AG-PROTO:*CURRENT-RECURSION-DEPTH*
+                                         AG-PROTO:*MAX-RECURSION-DEPTH*))
+                              (ERROR 'AG-PROTO:WIRE-FORMAT-ERROR :MESSAGE
+                                     (FORMAT NIL
+                                             "Maximum recursion depth ~D exceeded"
+                                             AG-PROTO:*MAX-RECURSION-DEPTH*)))
+                            (LET ((AG-PROTO:*CURRENT-RECURSION-DEPTH*
+                                   (1+ AG-PROTO:*CURRENT-RECURSION-DEPTH*)))
+                              (AG-PROTO:DESERIALIZE-FROM-BYTES
+                               'VOLUME-CAPABILITY AG-PROTO::DATA)))))
+                 (6
+                  (PUSH
+                   (LET* ((AG-PROTO::ENTRY-DATA
+                           (AG-PROTO::READ-LENGTH-DELIMITED AG-PROTO::BUFFER))
+                          (AG-PROTO::ENTRY-BUF (CONS AG-PROTO::ENTRY-DATA 0))
+                          (AG-PROTO::KEY "")
+                          (AG-PROTO::VALUE ""))
+                     (LOOP AG-PROTO::WHILE (< (REST AG-PROTO::ENTRY-BUF)
+                                              (LENGTH AG-PROTO::ENTRY-DATA))
+                           DO (LET* ((AG-PROTO::ENTRY-TAG
+                                      (AG-PROTO::READ-VARINT
+                                       AG-PROTO::ENTRY-BUF))
+                                     (AG-PROTO::ENTRY-FIELD-NUMBER
+                                      (ASH AG-PROTO::ENTRY-TAG -3))
+                                     (AG-PROTO::ENTRY-WIRE-TYPE
+                                      (LOGAND AG-PROTO::ENTRY-TAG 7)))
+                                (DECLARE
+                                 (IGNORABLE AG-PROTO::ENTRY-FIELD-NUMBER
+                                  AG-PROTO::ENTRY-WIRE-TYPE))
+                                (CASE AG-PROTO::ENTRY-FIELD-NUMBER
+                                  (1
+                                   (SETF AG-PROTO::KEY
+                                           (AG-PROTO::UTF8-TO-STRING
+                                            (AG-PROTO::READ-LENGTH-DELIMITED
+                                             AG-PROTO::ENTRY-BUF))))
+                                  (2
+                                   (SETF AG-PROTO::VALUE
+                                           (AG-PROTO::UTF8-TO-STRING
+                                            (AG-PROTO::READ-LENGTH-DELIMITED
+                                             AG-PROTO::ENTRY-BUF))))
+                                  (OTHERWISE
+                                   (AG-PROTO::SKIP-FIELD AG-PROTO::ENTRY-BUF
+                                                         (LOGAND
+                                                          AG-PROTO::ENTRY-TAG
+                                                          7))))))
+                     (CONS AG-PROTO::KEY AG-PROTO::VALUE))
+                   (SLOT-VALUE AG-PROTO::OBJ 'SECRETS)))
+                 (OTHERWISE
+                  (AG-PROTO::SKIP-FIELD AG-PROTO::BUFFER
+                                        AG-PROTO::WIRE-TYPE)))))
+    (SETF (SLOT-VALUE AG-PROTO::OBJ 'SECRETS)
+            (NREVERSE (SLOT-VALUE AG-PROTO::OBJ 'SECRETS)))
+    AG-PROTO::OBJ))
+
+
+(DEFCLASS GR8S.CSI.V1::NODE-EXPAND-VOLUME-RESPONSE (AG-PROTO:PROTO-MESSAGE)
+          ((CAPACITY-BYTES :INITARG :CAPACITY-BYTES :ACCESSOR
+            GR8S.CSI.V1::CAPACITY-BYTES :INITFORM 0 :TYPE (SIGNED-BYTE 64)))
+          (:DOCUMENTATION "Proto message: NodeExpandVolumeResponse"))
+
+
+(DEFMETHOD AG-PROTO:SERIALIZE-TO-BYTES
+           ((AG-PROTO::OBJ GR8S.CSI.V1::NODE-EXPAND-VOLUME-RESPONSE))
+  (LET ((AG-PROTO::BUFFER
+         (MAKE-ARRAY 64 :ELEMENT-TYPE '(UNSIGNED-BYTE 8) :FILL-POINTER 0
+                     :ADJUSTABLE T)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'CAPACITY-BYTES)))
+      (WHEN (AND AG-PROTO::VALUE (NOT (EQL AG-PROTO::VALUE 0)))
+        (AG-PROTO::WRITE-FIELD-TAG 1 0 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-VARINT AG-PROTO::VALUE AG-PROTO::BUFFER)))
+    AG-PROTO::BUFFER))
+
+
+(DEFMETHOD AG-PROTO:DESERIALIZE-FROM-BYTES
+           ((TYPE (EQL 'GR8S.CSI.V1::NODE-EXPAND-VOLUME-RESPONSE))
+            AG-PROTO::DATA)
+  (LET ((AG-PROTO::OBJ
+         (MAKE-INSTANCE 'GR8S.CSI.V1::NODE-EXPAND-VOLUME-RESPONSE))
+        (AG-PROTO::BUFFER (CONS AG-PROTO::DATA 0)))
+    (LOOP AG-PROTO::WHILE (< (REST AG-PROTO::BUFFER) (LENGTH AG-PROTO::DATA))
+          DO (LET* ((AG-PROTO::TAG (AG-PROTO::READ-VARINT AG-PROTO::BUFFER))
+                    (AG-PROTO::FIELD-NUMBER (ASH AG-PROTO::TAG -3))
+                    (AG-PROTO::WIRE-TYPE (LOGAND AG-PROTO::TAG 7)))
+               (CASE AG-PROTO::FIELD-NUMBER
+                 (1
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'CAPACITY-BYTES)
+                          (LET ((AG-PROTO::N
+                                 (AG-PROTO::READ-VARINT AG-PROTO::BUFFER)))
+                            (IF (>= AG-PROTO::N 9223372036854775808)
+                                (- AG-PROTO::N 18446744073709551616)
+                                AG-PROTO::N))))
+                 (OTHERWISE
+                  (AG-PROTO::SKIP-FIELD AG-PROTO::BUFFER
+                                        AG-PROTO::WIRE-TYPE)))))
+    AG-PROTO::OBJ))
+
+
 (DEFCLASS GR8S.CSI.V1::NODE-GET-CAPABILITIES-REQUEST (AG-PROTO:PROTO-MESSAGE)
           NIL (:DOCUMENTATION "Proto message: NodeGetCapabilitiesRequest"))
 
@@ -1804,6 +2068,33 @@ Each keyword arg is a handler function for the corresponding RPC method."
               (FUNCALL AG-PROTO::STATUS-FN AG-PROTO::CALL) AG-PROTO::CALL))))
 
 
+(DEFMETHOD GR8S.CSI.V1::NODE-NODE-EXPAND-VOLUME
+           ((AG-PROTO::STUB GR8S.CSI.V1::NODE-STUB) AG-PROTO::REQUEST
+            &KEY AG-PROTO::METADATA AG-PROTO::TIMEOUT)
+  "Call Node.NodeExpandVolume unary RPC"
+  (LET* ((AG-PROTO::GRPC-PKG (FIND-PACKAGE :AG-GRPC))
+         (AG-PROTO::CALL-FN
+          (AND AG-PROTO::GRPC-PKG
+               (SYMBOL-FUNCTION
+                (FIND-SYMBOL "CALL-UNARY" AG-PROTO::GRPC-PKG))))
+         (AG-PROTO::RESPONSE-FN
+          (AND AG-PROTO::GRPC-PKG
+               (FDEFINITION (FIND-SYMBOL "CALL-RESPONSE" AG-PROTO::GRPC-PKG))))
+         (AG-PROTO::STATUS-FN
+          (AND AG-PROTO::GRPC-PKG
+               (FDEFINITION (FIND-SYMBOL "CALL-STATUS" AG-PROTO::GRPC-PKG)))))
+    (UNLESS AG-PROTO::CALL-FN
+      (ERROR
+       "ag-grpc package not loaded. Load ag-grpc before calling RPC methods."))
+    (LET ((AG-PROTO::CALL
+           (FUNCALL AG-PROTO::CALL-FN (AG-PROTO:STUB-CHANNEL AG-PROTO::STUB)
+                    "/csi.v1.Node/NodeExpandVolume" AG-PROTO::REQUEST
+                    :RESPONSE-TYPE 'GR8S.CSI.V1::NODE-EXPAND-VOLUME-RESPONSE
+                    :METADATA AG-PROTO::METADATA :TIMEOUT AG-PROTO::TIMEOUT)))
+      (VALUES (FUNCALL AG-PROTO::RESPONSE-FN AG-PROTO::CALL)
+              (FUNCALL AG-PROTO::STATUS-FN AG-PROTO::CALL) AG-PROTO::CALL))))
+
+
 (DEFUN GR8S.CSI.V1::REGISTER-NODE-SERVICE
        (AG-PROTO::SERVER
         &KEY GR8S.CSI.V1::NODE-STAGE-VOLUME-HANDLER
@@ -1811,7 +2102,8 @@ Each keyword arg is a handler function for the corresponding RPC method."
         GR8S.CSI.V1::NODE-PUBLISH-VOLUME-HANDLER
         GR8S.CSI.V1::NODE-UNPUBLISH-VOLUME-HANDLER
         GR8S.CSI.V1::NODE-GET-CAPABILITIES-HANDLER
-        GR8S.CSI.V1::NODE-GET-INFO-HANDLER)
+        GR8S.CSI.V1::NODE-GET-INFO-HANDLER
+        GR8S.CSI.V1::NODE-EXPAND-VOLUME-HANDLER)
   "Register all Node service handlers with SERVER.
 Uses compile-time dispatch on method path (no hash-table lookup per request).
 Each keyword arg is a handler function for the corresponding RPC method."
@@ -1892,5 +2184,18 @@ Each keyword arg is a handler function for the corresponding RPC method."
                  :REQUEST-TYPE 'GR8S.CSI.V1::NODE-GET-INFO-REQUEST
                  :RESPONSE-TYPE 'GR8S.CSI.V1::NODE-GET-INFO-RESPONSE
                  :CLIENT-STREAMING NIL :SERVER-STREAMING NIL))))
+  (WHEN GR8S.CSI.V1::NODE-EXPAND-VOLUME-HANDLER
+    (LET* ((AG-PROTO::GRPC-PKG (FIND-PACKAGE :AG-GRPC))
+           (AG-PROTO::REGISTER-FN
+            (AND AG-PROTO::GRPC-PKG
+                 (FDEFINITION
+                  (FIND-SYMBOL "SERVER-REGISTER-HANDLER" AG-PROTO::GRPC-PKG)))))
+      (WHEN AG-PROTO::REGISTER-FN
+        (FUNCALL AG-PROTO::REGISTER-FN AG-PROTO::SERVER
+                 "/csi.v1.Node/NodeExpandVolume"
+                 GR8S.CSI.V1::NODE-EXPAND-VOLUME-HANDLER :REQUEST-TYPE
+                 'GR8S.CSI.V1::NODE-EXPAND-VOLUME-REQUEST :RESPONSE-TYPE
+                 'GR8S.CSI.V1::NODE-EXPAND-VOLUME-RESPONSE :CLIENT-STREAMING
+                 NIL :SERVER-STREAMING NIL))))
   AG-PROTO::SERVER)
 
