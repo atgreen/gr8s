@@ -1375,3 +1375,19 @@
         (is (eql 422 (attempt (lambda (spec) (setf (gethash "command" (aref (gethash "containers" spec) 0)) #("sh"))))))
         (is (eql 422 (attempt (lambda (spec) (setf (gethash "hostname" spec) "other")))))
         (is (eql 422 (attempt (lambda (spec) (setf (gethash "tolerations" spec) #())))))))))
+
+;; KEP-3466: /metrics/slis reports each health check's result and how often it has run.
+(test health-checks-are-reported-as-slis
+  (let ((gr8s.apiserver::*health-check-totals* (make-hash-table :test #'equal)))
+    (gr8s.apiserver::record-health-checks "readyz" (constantly t))
+    (gr8s.apiserver::record-health-checks "readyz" (constantly nil))
+    (let ((leader (gr8s.apiserver::health-sli-metrics-text (constantly t)))
+          (lost (gr8s.apiserver::health-sli-metrics-text (constantly nil))))
+      (is (search "# TYPE kubernetes_healthcheck gauge" leader))
+      (is (search "kubernetes_healthcheck{name=\"etcd\",type=\"readyz\"} 1" leader))
+      (is (search "kubernetes_healthcheck{name=\"ping\",type=\"livez\"} 1" leader))
+      ;; A member that has lost the Raft leader fails readyz's etcd check, but stays live.
+      (is (search "kubernetes_healthcheck{name=\"etcd\",type=\"readyz\"} 0" lost))
+      (is (search "kubernetes_healthcheck{name=\"etcd\",type=\"livez\"} 1" lost))
+      (is (search "kubernetes_healthchecks_total{name=\"etcd\",status=\"success\",type=\"readyz\"} 1" leader))
+      (is (search "kubernetes_healthchecks_total{name=\"etcd\",status=\"error\",type=\"readyz\"} 1" leader)))))
