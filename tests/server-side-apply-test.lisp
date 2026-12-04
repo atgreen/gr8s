@@ -1162,3 +1162,35 @@ Return its port, a function to read the records, and a function to stop it."
       (when client (usocket:socket-close client))
       (usocket:socket-close server)
       (usocket:socket-close listener))))
+
+;; KEP-555: a Scale can be applied; it owns the parent's spec.replicas under subresource scale.
+(test scale-apply-owns-replicas-and-scale-writes-record-a-manager
+  (with-crd-api (store path)
+    (values store path)
+    (let ((item "/apis/apps/v1/namespaces/default/deployments/web")
+          (scale "/apis/apps/v1/namespaces/default/deployments/web/scale")
+          (scale-document (lambda (replicas)
+                            (format nil "apiVersion: autoscaling/v1~%kind: Scale~%metadata:~%  name: web~%spec:~%  replicas: ~D~%" replicas))))
+      (flet ((entry (manager)
+               (find manager (gethash "managedFields" (gethash "metadata" (crd-api-request 200 item)))
+                     :test #'equal :key (lambda (entry) (gethash "manager" entry)))))
+        (apply-request 201 item (format nil "apiVersion: apps/v1~%kind: Deployment~%metadata:~%  name: web~%spec:~%  replicas: 2~%  selector:~%    matchLabels:~%      app: web~%  template:~%    metadata:~%      labels:~%        app: web~%    spec:~%      containers:~%      - name: web~%        image: nginx~%")
+                       :manager "kubectl")
+        ;; kubectl owns spec.replicas, so another manager's Scale apply conflicts until forced.
+        (apply-request 409 scale (funcall scale-document 3) :manager "scaler" :validation nil)
+        (is (= 3 (gethash "replicas" (gethash "spec" (apply-request 200 scale (funcall scale-document 3)
+                                                                    :manager "scaler" :validation nil :force t)))))
+        (is (= 3 (gethash "replicas" (gethash "spec" (crd-api-request 200 item)))))
+        (let ((scaler (entry "scaler")))
+          (is (equal "Apply" (gethash "operation" scaler)))
+          (is (equal "scale" (gethash "subresource" scaler)))
+          (is (hash-table-p (gethash "f:replicas" (gethash "f:spec" (gethash "fieldsV1" scaler))))))
+        ;; An ordinary Scale write records its manager too.
+        (multiple-value-bind (body status)
+            (drakma:http-request (crd-api-url scale) :method :patch :content-type "application/merge-patch+json"
+                                 :content "{\"spec\":{\"replicas\":4}}" :parameters '(("fieldManager" . "hpa")))
+          (declare (ignore body))
+          (is (= 200 status)))
+        (let ((hpa (entry "hpa")))
+          (is (equal "Update" (gethash "operation" hpa)))
+          (is (equal "scale" (gethash "subresource" hpa))))))))

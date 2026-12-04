@@ -352,7 +352,9 @@ Holding a list item's \".\" keeps only the item, and any field inside an item ke
 
 (defun apply-merge (live configuration resource manager force &optional subresource)
   "Return LIVE with CONFIGURATION applied for MANAGER, updating field ownership."
-  (let* ((owned (apply-owned-configuration configuration resource subresource))
+  (let* ((owned (apply-owned-configuration configuration resource
+                                           ;; /scale serves the parent's spec.replicas (KEP-555).
+                                           (if (equal subresource "scale") "spec" subresource)))
          (set (apply-field-set owned))
          (paths (apply-field-paths set))
          (entries (apply-managed-entries live))
