@@ -614,6 +614,9 @@ for a write to an object that serves status at its own endpoint."
       (parse-yaml (hunchentoot:raw-post-data :force-text t))
     (when (and duplicates (equal "Strict" *crd-field-validation*))
       (core-resource-error 400 "BadRequest" "error strict decoding YAML: yaml: unmarshal errors:~%~{  ~A~^~%~}" duplicates))
+    ;; Under Warn, each repeated key is a warning, as upstream (KEP-2885).
+    (when (and duplicates (equal "Warn" *crd-field-validation*))
+      (dolist (duplicate duplicates) (add-warning-header duplicate)))
     (unless (hash-table-p configuration)
       (core-resource-error 400 "BadRequest" "error decoding YAML: the applied configuration must be an object"))
     (unless (and (stringp (gethash "apiVersion" configuration)) (stringp (gethash "kind" configuration)))

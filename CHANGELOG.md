@@ -9,6 +9,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Patches of built-in kinds honour `fieldValidation` as creates and updates do
+  (KEP-2885): unknown fields at any depth and keys repeated in the patch body are refused
+  with 400 under `Strict`, warned about under `Warn`, and dropped silently under `Ignore`.
+  Workloads checked only top-level fields, warned even under `Ignore` and refused with
+  422, and other kinds weren't checked. Under `Warn`, a key repeated in an apply body is
+  now a warning.
 - A workload's `/scale` accepts server-side apply, as upstream (KEP-555): an applied
   Scale owns the parent's `spec.replicas` under subresource `scale`, conflicting with its
   other managers until forced, and an ordinary Scale write records its manager. Apply

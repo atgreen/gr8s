@@ -491,7 +491,8 @@
                                                                    "updateStrategy" (gr8s.resources::core-object "type" "RollingUpdate")))))
         (is (= 1 (gethash "minReadySeconds" (gethash "spec" patched))))
         (is (null (nth-value 1 (gethash "updateStrategy" patched)))))
-      (check-core-status 422 (concatenate 'string daemonsets "/ds") :method :patch
+      ;; Upstream's strict decoder refuses it as a bad request (KEP-2885), not as invalid.
+      (check-core-status 400 (concatenate 'string daemonsets "/ds") :method :patch
                          :parameters '(("fieldValidation" . "Strict"))
                          :content-type "application/strategic-merge-patch+json"
                          :object (gr8s.resources::core-object "updateStrategy" (gr8s.resources::core-object "type" "RollingUpdate"))))))
