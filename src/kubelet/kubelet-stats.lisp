@@ -23,7 +23,11 @@ nanocores, memory in bytes. A slot left NIL was not measured."
   memory-rss
   memory-available
   page-faults
-  major-page-faults)
+  major-page-faults
+  ;; Pressure stall information as Summary API PSIStats objects, or NIL where not measured.
+  cpu-psi
+  memory-psi
+  io-psi)
 
 (defstruct kubelet-container-stats
   "A running container: its Pod-spec NAME, START-TIME in Unix seconds, USAGE and writable layer."
@@ -277,10 +281,40 @@ alists of /proc/meminfo in kB and the root memory.stat in bytes."
           (kubelet-usage-cpu-nano-cores usage) (and used (node-cpu-nano-cores now used)))
     usage))
 
+(defun psi-stats-object (text)
+  "Parse a kernel PSI file's TEXT into a Summary API PSIStats object, or NIL. A line reads
+\"some avg10=0.00 avg60=0.00 avg300=0.00 total=12345\"; total is in microseconds."
+  (let ((object (core-object)))
+    (dolist (line (and text (uiop:split-string text :separator '(#\Newline))))
+      (let ((fields (remove "" (uiop:split-string line :separator '(#\Space)) :test #'equal)))
+        (when (member (first fields) '("some" "full") :test #'equal)
+          (let ((data (core-object)))
+            (dolist (field (rest fields))
+              (let* ((equals (position #\= field))
+                     (key (and equals (subseq field 0 equals)))
+                     (value (and equals (subseq field (1+ equals)))))
+                (cond ((equal key "total")
+                       (let ((total (ignore-errors (parse-integer value)))) (when total (setf (gethash "total" data) total))))
+                      ((member key '("avg10" "avg60" "avg300") :test #'equal)
+                       (let ((number (ignore-errors (let ((*read-default-float-format* 'double-float))
+                                                      (coerce (read-from-string value) 'double-float)))))
+                         (when (realp number) (setf (gethash key data) number)))))))
+            (setf (gethash (first fields) object) data)))))
+    (and (plusp (hash-table-count object)) object)))
+
+(defun measure-node-pressure (usage &key (proc-root "/proc/"))
+  "Set USAGE's PSI from the node's /proc/pressure files, where the kernel provides them (KEP-4205)."
+  (flet ((read-psi (name)
+           (psi-stats-object (ignore-errors (uiop:read-file-string (merge-pathnames (format nil "pressure/~A" name) proc-root))))))
+    (setf (kubelet-usage-cpu-psi usage) (read-psi "cpu")
+          (kubelet-usage-memory-psi usage) (read-psi "memory")
+          (kubelet-usage-io-psi usage) (read-psi "io"))
+    usage))
+
 (defun collect-kubelet-node-stats (runtime node-name)
   "Measure NODE-NAME and every Pod RUNTIME runs on it."
   (make-kubelet-node-stats :name node-name :start-time (node-boot-time)
-                           :usage (measure-node-usage)
+                           :usage (measure-node-pressure (measure-node-usage))
                            :pods (runtime-kubelet-pod-stats runtime)
                            :filesystem (measure-node-filesystem)))
 
@@ -407,6 +441,7 @@ sorted by name; a family without samples is left out, as a Prometheus registry g
       (when (kubelet-usage-cpu-nano-cores usage)
         (setf (gethash "usageNanoCores" object) (kubelet-usage-cpu-nano-cores usage)))
       (setf (gethash "usageCoreNanoSeconds" object) (kubelet-usage-cpu-core-nanoseconds usage))
+      (when (kubelet-usage-cpu-psi usage) (setf (gethash "psi" object) (kubelet-usage-cpu-psi usage)))
       object)))
 
 (defun kubelet-summary-memory (usage)
@@ -421,6 +456,7 @@ sorted by name; a family without samples is left out, as a Prometheus registry g
                                   ("majorPageFaults" kubelet-usage-major-page-faults))
             for value = (funcall reader usage)
             when value do (setf (gethash key object) value))
+      (when (kubelet-usage-memory-psi usage) (setf (gethash "psi" object) (kubelet-usage-memory-psi usage)))
       object)))
 
 (defun add-kubelet-usage-fields (object usage)
@@ -428,6 +464,10 @@ sorted by name; a family without samples is left out, as a Prometheus registry g
   (let ((cpu (kubelet-summary-cpu usage)) (memory (kubelet-summary-memory usage)))
     (when cpu (setf (gethash "cpu" object) cpu))
     (when memory (setf (gethash "memory" object) memory))
+    ;; IOStats carries only pressure, as upstream's Summary API does.
+    (when (and usage (kubelet-usage-io-psi usage))
+      (setf (gethash "io" object) (core-object "time" (unix-nanoseconds-timestamp (kubelet-usage-time usage))
+                                               "psi" (kubelet-usage-io-psi usage))))
     object))
 
 (defun kubelet-summary-filesystem (statistics usage)
@@ -451,6 +491,8 @@ as only_cpu_and_memory=true asks."
                            (core-object "nodeName" (kubelet-node-stats-name stats)
                                         "startTime" (rfc3339-from-unix (or (kubelet-node-stats-start-time stats) 0)))
                            node)))
+              ;; only_cpu_and_memory leaves IO pressure out, as upstream's does.
+              (when cpu-and-memory-only (remhash "io" object))
               (when (and (not cpu-and-memory-only) (kubelet-node-stats-filesystem stats))
                 (setf (gethash "fs" object)
                       (kubelet-summary-filesystem (kubelet-node-stats-filesystem stats) node)))
