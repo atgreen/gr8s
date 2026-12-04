@@ -16,6 +16,15 @@
 (defparameter +service-account-token-minimum-seconds+ 600)
 (defparameter +service-account-token-maximum-seconds+ (expt 2 32))
 
+(defparameter +legacy-service-account-issuer+ "kubernetes/serviceaccount"
+  "The issuer of upstream's Secret-based, non-expiring service account tokens.")
+
+(defparameter +legacy-token-last-used-label+ "kubernetes.io/legacy-token-last-used"
+  "The label upstream keeps on a token Secret: the UTC date its token was last used.")
+
+(defparameter +legacy-token-invalid-since-label+ "kubernetes.io/legacy-token-invalid-since"
+  "The label that marks a token Secret's token invalid, as upstream's cleaner sets it.")
+
 (defun base64url-encode (bytes)
   "Encode BYTES in unpadded URL-safe base64, as JOSE requires."
   (substitute #\_ #\/ (substitute #\- #\+ (string-right-trim "=" (ag-grpc:base64-encode bytes)))))
@@ -370,6 +379,9 @@ Returns the token and its Unix expiry."
   "Authenticate TOKEN against its signature, time window, audience and live bindings.
 Returns the identity and the audiences it is valid for, intersected with REQUIRED-AUDIENCES."
   (let ((claims (ignore-errors (service-account-jwt-claims store token))))
+    (when (and (hash-table-p claims) (equal +legacy-service-account-issuer+ (gethash "iss" claims)))
+      (return-from verify-service-account-jwt
+        (verify-legacy-service-account-jwt store token claims required-audiences)))
     (when (and (hash-table-p claims) (equal +service-account-issuer+ (gethash "iss" claims)))
       (let* ((now (unix-time-now))
              (kubernetes (gethash "kubernetes.io" claims))
@@ -391,6 +403,73 @@ Returns the identity and the audiences it is valid for, intersected with REQUIRE
                                                          :uid (gethash "uid" reference)
                                                          :extra (service-account-claims-extra claims))
                       accepted))))))))
+
+;;; Legacy Secret-based tokens (KEP-2799)
+
+(defun mint-legacy-service-account-token (store account secret-name)
+  "Mint a non-expiring token for ACCOUNT, bound to the Secret SECRET-NAME, with upstream's legacy claims."
+  (let* ((metadata (gethash "metadata" account))
+         (namespace (gethash "namespace" metadata)) (name (gethash "name" metadata)))
+    (sign-service-account-claims
+     store (core-object "iss" +legacy-service-account-issuer+
+                        "sub" (format nil "system:serviceaccount:~A:~A" namespace name)
+                        "kubernetes.io/serviceaccount/namespace" namespace
+                        "kubernetes.io/serviceaccount/secret.name" secret-name
+                        "kubernetes.io/serviceaccount/service-account.name" name
+                        "kubernetes.io/serviceaccount/service-account.uid" (gethash "uid" metadata)))))
+
+(defun utc-date-string (&optional (universal-time (get-universal-time)))
+  "Return UNIVERSAL-TIME's UTC date as YYYY-MM-DD."
+  (multiple-value-bind (second minute hour day month year) (decode-universal-time universal-time 0)
+    (declare (ignore second minute hour))
+    (format nil "~4,'0D-~2,'0D-~2,'0D" year month day)))
+
+(defun note-legacy-token-use (store namespace secret)
+  "Record today as SECRET's token's last use, at most once a day, as upstream's tracking does.
+A failure to record it doesn't refuse the token."
+  (let* ((metadata (gethash "metadata" secret))
+         (today (utc-date-string)))
+    (unless (equal today (gethash +legacy-token-last-used-label+ (gethash "labels" metadata (core-object))))
+      (ignore-errors
+       (update-core-resource store "secrets" namespace (gethash "name" metadata)
+                             (lambda (current)
+                               (let ((current-metadata (gethash "metadata" current)))
+                                 (unless (hash-table-p (gethash "labels" current-metadata))
+                                   (setf (gethash "labels" current-metadata) (core-object)))
+                                 (setf (gethash +legacy-token-last-used-label+ (gethash "labels" current-metadata)) today))
+                               current))))))
+
+(defun verify-legacy-service-account-jwt (store token claims required-audiences)
+  "Authenticate a legacy Secret-based TOKEN with verified CLAIMS, as upstream's legacy validator: its
+Secret must exist, not be deleting or marked invalid, and hold this very token, and its account
+must be the same live one. It authenticates to this API server only, which is its sole audience."
+  (let* ((namespace (gethash "kubernetes.io/serviceaccount/namespace" claims))
+         (secret-name (gethash "kubernetes.io/serviceaccount/secret.name" claims))
+         (name (gethash "kubernetes.io/serviceaccount/service-account.name" claims))
+         (uid (gethash "kubernetes.io/serviceaccount/service-account.uid" claims))
+         (accepted (if required-audiences
+                       (intersection (list +service-account-issuer+) required-audiences :test #'equal)
+                       (list +service-account-issuer+))))
+    (when (and accepted (every (lambda (value) (and (stringp value) (plusp (length value))))
+                               (list namespace secret-name name uid))
+               (equal (gethash "sub" claims) (format nil "system:serviceaccount:~A:~A" namespace name)))
+      (let ((secret (handler-case (get-core-resource store "secrets" namespace secret-name) (kubernetes-error () nil)))
+            (account (handler-case (get-core-resource store "serviceaccounts" namespace name) (kubernetes-error () nil))))
+        (when (and secret account
+                   (equal "kubernetes.io/service-account-token" (gethash "type" secret))
+                   (not (gethash "deletionTimestamp" (gethash "metadata" secret)))
+                   (not (nth-value 1 (gethash +legacy-token-invalid-since-label+
+                                              (gethash "labels" (gethash "metadata" secret) (core-object)))))
+                   (let ((stored (gethash "token" (gethash "data" secret (core-object)))))
+                     (and (stringp stored)
+                          (ironclad:constant-time-equal
+                           (ironclad:digest-sequence :sha256 (core-base64-bytes stored "token"))
+                           (ironclad:digest-sequence :sha256 (trivial-utf-8:string-to-utf-8-bytes token)))))
+                   (equal uid (gethash "uid" (gethash "metadata" account)))
+                   (not (gethash "deletionTimestamp" (gethash "metadata" account))))
+          (note-legacy-token-use store namespace secret)
+          (values (make-api-service-account-identity :namespace namespace :name name :uid uid :extra nil)
+                  accepted))))))
 
 ;;; OIDC discovery
 

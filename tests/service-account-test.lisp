@@ -728,3 +728,60 @@
                (gr8s.store::resume-store-access store)
                (is (= 200 (service-account-tls-status pki "/version" token)))))
         (when server (stop-server server))))))
+
+;; KEP-2799: a hand-made token Secret is filled with a legacy token, which authenticates only while
+;; its Secret and account stand, and records its last use.
+(test legacy-token-secrets-are-filled-checked-and-revoked
+  (with-temporary-store (store directory)
+    (values directory)
+    (service-account-test-store store "builder" "alpha")
+    (labels ((token-secret (name account)
+               (gr8s.resources::create-core-resource
+                store "secrets"
+                (gr8s.resources::core-object
+                 "metadata" (gr8s.resources::core-object
+                             "name" name
+                             "annotations" (gr8s.resources::core-object "kubernetes.io/service-account.name" account))
+                 "type" "kubernetes.io/service-account-token")
+                "alpha"))
+             (secret (name) (ignore-errors (gr8s.resources::get-core-resource store "secrets" "alpha" name)))
+             (authenticated (token &optional audiences)
+               (gr8s.resources::authenticate-service-account-token store token audiences))
+             (account-uid () (gethash "uid" (gethash "metadata" (gr8s.resources::get-core-resource store "serviceaccounts" "alpha" "builder")))))
+      (token-secret "builder-token" "builder")
+      (gr8s.resources::reconcile-legacy-token-secrets store)
+      (let* ((filled (secret "builder-token"))
+             (token (service-account-test-token filled)))
+        (is (equal (account-uid) (gethash "kubernetes.io/service-account.uid" (gethash "annotations" (gethash "metadata" filled)))))
+        (is (equal "test-ca" (trivial-utf-8:utf-8-bytes-to-string
+                              (gr8s.resources::core-base64-bytes (gethash "ca.crt" (gethash "data" filled)) "ca.crt"))))
+        (is (equal "system:serviceaccount:alpha:builder" (gr8s.resources::api-identity-username (authenticated token))))
+        ;; It authenticates to this API server only.
+        (is (null (authenticated token '("https://vault.example.com"))))
+        (is (equal (gr8s.resources::utc-date-string)
+                   (gethash "kubernetes.io/legacy-token-last-used" (gethash "labels" (gethash "metadata" (secret "builder-token"))))))
+        ;; A Secret marked invalid stops its token.
+        (gr8s.resources::update-core-resource store "secrets" "alpha" "builder-token"
+          (lambda (object)
+            (setf (gethash "kubernetes.io/legacy-token-invalid-since" (gethash "labels" (gethash "metadata" object))) "2026-01-01")
+            object))
+        (is (null (authenticated token)))
+        ;; Deleting the Secret revokes its token.
+        (gr8s.resources::delete-core-resource store "secrets" "alpha" "builder-token")
+        (is (null (authenticated token))))
+      ;; A replaced account refuses the old token, and its Secret is removed.
+      (token-secret "second-token" "builder")
+      (gr8s.resources::reconcile-legacy-token-secrets store)
+      (let ((token (service-account-test-token (secret "second-token"))))
+        (is-true (authenticated token))
+        (gr8s.resources::delete-core-resource store "serviceaccounts" "alpha" "builder")
+        (gr8s.resources::create-core-resource store "serviceaccounts"
+                                              (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "builder"))
+                                              "alpha")
+        (is (null (authenticated token)))
+        (gr8s.resources::reconcile-legacy-token-secrets store)
+        (is (null (secret "second-token"))))
+      ;; A Secret for an account that doesn't exist is removed.
+      (token-secret "orphan-token" "nobody")
+      (gr8s.resources::reconcile-legacy-token-secrets store)
+      (is (null (secret "orphan-token"))))))
