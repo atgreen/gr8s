@@ -202,9 +202,11 @@
 (defun make-cri-pod-sandbox-config
     (name uid namespace attempt log-directory host-network
      &key resource-version spec-fingerprint dns-servers dns-searches dns-options privileged hostname security
-          annotations sysctls (pid-mode gr8s.cri.v1::+namespacemode-container+) host-ipc userns)
+          annotations sysctls (pid-mode gr8s.cri.v1::+namespacemode-container+) host-ipc userns
+          sandbox-resources sandbox-overhead)
   "Build sandbox identity, ownership labels and annotations, hostname, and
-   native network/security configuration."
+   native network/security configuration. SANDBOX-RESOURCES and SANDBOX-OVERHEAD are the
+   Pod's LinuxContainerResources and its overhead's, as the kubelet sends them."
   (let ((metadata
           (make-instance 'gr8s.cri.v1::pod-sandbox-metadata
                          :name name
@@ -238,6 +240,8 @@
      (make-instance
       'gr8s.cri.v1::linux-pod-sandbox-config
       :sysctls sysctls
+      :resources sandbox-resources
+      :overhead sandbox-overhead
       :security-context
       (apply
        #'make-instance
@@ -259,7 +263,7 @@
                    log-directory host-network resource-version spec-fingerprint
                    dns-servers dns-searches dns-options privileged hostname security runtime-handler
                    annotations sysctls (pid-mode gr8s.cri.v1::+namespacemode-container+)
-                   host-ipc userns (timeout 120))
+                   host-ipc userns sandbox-resources sandbox-overhead (timeout 120))
   "Create and start a CRI pod sandbox under RUNTIME-HANDLER, returning its runtime ID."
   (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
     (unwind-protect
@@ -272,7 +276,8 @@
                    :dns-searches dns-searches
                    :dns-options dns-options :privileged privileged :hostname hostname
                    :security security :annotations annotations :sysctls sysctls
-                   :pid-mode pid-mode :host-ipc host-ipc :userns userns)))
+                   :pid-mode pid-mode :host-ipc host-ipc :userns userns
+                   :sandbox-resources sandbox-resources :sandbox-overhead sandbox-overhead)))
            (multiple-value-bind (response status)
                (gr8s.cri.v1::runtime-service-run-pod-sandbox
                 stub

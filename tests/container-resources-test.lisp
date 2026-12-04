@@ -147,3 +147,34 @@ gigabytes. No quantity means more than 2^63-1 in Kubernetes, so a total stops th
       (is (= most (total "1e2147483647")))
       (is (= 1000 (total "1e3")))
       (is (= 1/1000 (total "1m"))))))
+
+;; KEP-688: the sandbox gets the Pod's resources and overhead over CRI, as the kubelet's
+;; applySandboxResources sends them for runtimes that size a sandbox.
+(test sandboxes-carry-the-pods-resources-and-overhead
+  (let* ((pod (parse-pod "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"sized\"},\"spec\":{\"overhead\":{\"cpu\":\"100m\",\"memory\":\"32Mi\"},\"containers\":[{\"name\":\"a\",\"image\":\"busybox\",\"resources\":{\"requests\":{\"cpu\":\"250m\"},\"limits\":{\"cpu\":\"500m\",\"memory\":\"128Mi\"}}},{\"name\":\"b\",\"image\":\"busybox\",\"resources\":{\"requests\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"},\"limits\":{\"memory\":\"64Mi\"}}}]}}"))
+         (spec (gethash "spec" (pod-to-object pod))))
+    (multiple-value-bind (resources overhead) (gr8s.kubelet::pod-sandbox-linux-resources spec)
+      ;; The Pod's own amounts, without the overhead.
+      (is (= 512 (gr8s.cri.v1::cpu-shares resources)))
+      (is (= 100000 (gr8s.cri.v1::cpu-period resources)))
+      (is (= 50000 (gr8s.cri.v1::cpu-quota resources)))
+      (is (= (* 192 1024 1024) (gr8s.cri.v1::memory-limit-in-bytes resources)))
+      ;; The overhead as requests equal to limits.
+      (is (= 102 (gr8s.cri.v1::cpu-shares overhead)))
+      (is (= 10000 (gr8s.cri.v1::cpu-quota overhead)))
+      (is (= (* 32 1024 1024) (gr8s.cri.v1::memory-limit-in-bytes overhead)))
+      (let ((linux (gr8s.cri.v1::linux
+                    (gr8s.runtime.containerd::make-cri-pod-sandbox-config
+                     "sized" "uid" "default" 0 "/tmp/logs" nil
+                     :sandbox-resources resources :sandbox-overhead overhead))))
+        (is (eq resources (gr8s.cri.v1::resources linux)))
+        (is (eq overhead (gr8s.cri.v1::overhead linux))))))
+  ;; Without limits or overhead: the minimum share, no quota and an empty overhead.
+  (multiple-value-bind (resources overhead)
+      (gr8s.kubelet::pod-sandbox-linux-resources (gethash "spec" (pod-to-object (resource-test-pod "{}"))))
+    (is (= 2 (gr8s.cri.v1::cpu-shares resources)))
+    (is (= 0 (gr8s.cri.v1::cpu-quota resources)))
+    (is (= 0 (gr8s.cri.v1::memory-limit-in-bytes resources)))
+    (is (= 0 (gr8s.cri.v1::cpu-shares overhead))))
+  ;; A CPU limit without a request takes its shares from the limit.
+  (is (= 1024 (gr8s.cri.v1::cpu-shares (gr8s.kubelet::cri-sandbox-linux-resources nil 1 nil)))))

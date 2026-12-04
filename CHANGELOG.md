@@ -18,6 +18,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Pod sandboxes now carry the Pod's resources and its RuntimeClass overhead in the
+  CRI `LinuxPodSandboxConfig` (`resources` and `overhead`), computed as the kubelet's
+  `applySandboxResources` does (KEP-688), so runtimes that size a sandbox, such as
+  VM-based ones, see them. Overhead is still not enforced by a Pod-level cgroup.
 - A resized CSI claim's filesystem now grows on its node (KEP-284, KEP-3107). Once
   `external-resizer` grows the PV and leaves the claim `NodeResizePending`, the agent
   calls `NodeExpandVolume` with the PV's `nodeExpandSecretRef`, and the control plane
