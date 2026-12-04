@@ -23,6 +23,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- API Priority and Fairness lends and borrows seats (KEP-1040). A priority level may
+  lend `lendablePercent` of its seats while it isn't using them, and borrow up to
+  `borrowingLimitPercent` more (no limit when that is unset). A level with
+  `nominalConcurrencyShares: 0` has no seats of its own and runs only on borrowed ones.
+  Exempt levels' shares now count when seats are shared out, and those fields are
+  validated as upstream validates them. Previously seats were never lent, and a
+  zero-share level got one seat.
 - CSI volumes are no longer detached while still mounted (KEP-3756). Nodes report the
   volumes they have mounted as `status.volumesInUse`, and a VolumeAttachment no Pod
   needs is kept until the node has unmounted the volume, the Node is tainted

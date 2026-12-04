@@ -123,6 +123,18 @@
   (let ((match (gethash "matchResources" spec)))
     (when (hash-table-p match) (default-admission-match-constraints (core-object "matchConstraints" match)))))
 
+(defun validate-flow-seat-percents (object path)
+  "Check a priority level's seat shares and lending, as upstream's validation does."
+  (let ((shares (gethash "nominalConcurrencyShares" object))
+        (lendable (gethash "lendablePercent" object))
+        (borrowing (gethash "borrowingLimitPercent" object)))
+    (unless (and (integerp shares) (>= shares 0))
+      (core-resource-error 422 "Invalid" "~A.nominalConcurrencyShares: Invalid value: ~A: must be a non-negative integer" path shares))
+    (unless (and (integerp lendable) (<= 0 lendable 100))
+      (core-resource-error 422 "Invalid" "~A.lendablePercent: Invalid value: ~A: must be between 0 and 100, inclusive" path lendable))
+    (unless (or (member borrowing '(nil null)) (and (integerp borrowing) (>= borrowing 0)))
+      (core-resource-error 422 "Invalid" "~A.borrowingLimitPercent: Invalid value: ~A: if specified, must be a non-negative integer" path borrowing))))
+
 (defun default-flow-priority-level (spec)
   "Validate a priority level's mode and apply the upstream Limited defaults."
   (let ((type (gethash "type" spec)))
@@ -131,7 +143,11 @@
     (cond
       ((equal type "Exempt")
        (when (hash-table-p (gethash "limited" spec))
-         (core-resource-error 422 "Invalid" "spec.limited must be empty when spec.type is Exempt")))
+         (core-resource-error 422 "Invalid" "spec.limited must be empty when spec.type is Exempt"))
+       (let ((exempt (typed-api-object-field spec "exempt")))
+         (typed-api-default exempt "nominalConcurrencyShares" 0)
+         (typed-api-default exempt "lendablePercent" 0)
+         (validate-flow-seat-percents exempt "spec.exempt")))
       ((not (hash-table-p (gethash "limited" spec)))
        (core-resource-error 422 "Invalid" "spec.limited must not be empty when spec.type is Limited"))
       (t
@@ -139,6 +155,7 @@
               (response (typed-api-object-field limited "limitResponse")))
          (typed-api-default limited "nominalConcurrencyShares" 30)
          (typed-api-default limited "lendablePercent" 0)
+         (validate-flow-seat-percents limited "spec.limited")
          (unless (member (gethash "type" response) '("Queue" "Reject") :test #'equal)
            (core-resource-error 422 "Invalid" "limitResponse.type must be Queue or Reject"))
          (when (equal "Queue" (gethash "type" response))
