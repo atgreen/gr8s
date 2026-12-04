@@ -216,6 +216,49 @@
       (com.inuoe.jzon:parse "{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"agents\"}}") nil)
      ,@body))
 
+;;; A run that reaches more hosts than one domainNames peer holds (podster-7if2): a
+;;; multigr8 session with 31 approved hosts couldn't be built, and retried forever.
+(test gr8run-reaches-more-hosts-than-one-peer-holds
+  (with-gr8run-namespace (store)
+    (let ((hosts (loop for i from 1 to 31 collect (format nil "h~D.example" i))))
+      (gr8s.resources::create-core-resource
+       store "gr8runs" (gr8run-object (format nil "{\"hosts\":[~{~S~^,~}]}" hosts)) "agents")
+      (gr8s.server::reconcile-gr8runs store)
+      (let* ((policy (gr8run-store-get store "clusternetworkpolicies" "gr8run.agents.s-x"))
+             (peers (and policy (gethash "to" (aref (gethash "egress" (gethash "spec" policy)) 0)))))
+        (is (not (null policy)) "the policy is built")
+        (is (equal '(25 6) (map 'list (lambda (peer) (length (gethash "domainNames" peer))) peers)))
+        (is (equal hosts (loop for peer across peers append (coerce (gethash "domainNames" peer) 'list))))))))
+
+(test gr8run-lists-at-most-600-hosts
+  (flet ((hosts (n) (format nil "{\"hosts\":[~{\"h~D.example\"~^,~}]}" (loop for i from 1 to n collect i))))
+    (is (normalize-gr8run (hosts 600)))
+    (signals gr8s.model:kubernetes-error (normalize-gr8run (hosts 601)))))
+
+;;; readPaths: where a token goes only to read (multigr8: gh auth status reads GET
+;;; /user, but the token mustn't change the account).
+(test gr8run-read-paths-are-a-second-match-for-get-and-head
+  (with-gr8run-namespace (store)
+    (gr8run-secret store "github" '("token" "ghp_real"))
+    (gr8s.resources::create-core-resource
+     store "gr8runs"
+     (gr8run-object "{\"credentials\":[
+        {\"secretRef\":{\"name\":\"github\"},\"hosts\":[\"api.github.com\"],\"env\":\"GH_TOKEN\",
+         \"paths\":[\"/repos/a/b/\"],\"readPaths\":[\"=/user\"]}]}")
+     "agents")
+    (gr8s.server::reconcile-gr8runs store)
+    (let* ((profile (gr8s.resources::get-core-resource store "securityprofiles" "agents" "gr8run-s-x"))
+           (matches (gethash "match" (aref (gethash "rules" (gethash "spec" profile)) 0))))
+      (is (= 2 (length matches)))
+      (is (null (gethash "methods" (aref matches 0))) "its paths, any method")
+      (is (equal (com.inuoe.jzon:stringify
+                  (com.inuoe.jzon:parse
+                   "{\"domains\":[\"api.github.com\"],\"schemes\":[\"https\"],\"methods\":[\"GET\",\"HEAD\"],
+                     \"paths\":[{\"type\":\"Exact\",\"value\":\"/user\"}]}"))
+                 (com.inuoe.jzon:stringify (aref matches 1))))))
+  (signals gr8s.model:kubernetes-error
+    (normalize-gr8run "{\"credentials\":[{\"secretRef\":{\"name\":\"s\"},\"hosts\":[\"x.example\"],\"readPaths\":[\"\"]}]}")))
+
 (test gr8run-credentials-become-stand-ins
   (with-gr8run-namespace (store)
     (gr8run-secret store "anthropic" '("token" "sk-real-value"))

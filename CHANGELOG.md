@@ -7,6 +7,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- A Gr8Run token credential takes `readPaths`: paths its token reaches for `GET` and
+  `HEAD` only, beside its `paths` for any method. It is a second match of the same
+  SecurityProfile rule, so the one stand-in carries it. multigr8 uses it to let `gh
+  auth status` read `GET /user` without letting a session change the account.
+
 ### Fixed
 
 - The kubelet Summary API (`/stats/summary`) reports the node's pressure stall
@@ -14,6 +21,11 @@ the Kubernetes API version with a gr8s release suffix (see
   section, from `/proc/pressure`; `only_cpu_and_memory` leaves `io` out.
 - `metrics.k8s.io/v1` is served beside `v1beta1`, and preferred, as KEP-5207 defines
   the API; a client asking only for `v1` got 404.
+- A Gr8Run whose policy reaches more than 25 hosts gets its ClusterNetworkPolicy
+  (podster-7if2). gr8s put every host in one `domainNames` peer, which holds at most
+  25, so such a run could not be built: it kept its old policy, retried without end,
+  and published no stand-ins for a new run. Hosts now go 25 to a peer, and a Gr8Run
+  may list at most 600.
 - ResourceClaim `status.devices` entries are validated as upstream (KEP-4817): each must
   name a device the claim has allocated, once, with at most 8 conditions, `data` within
   10 KiB, and `networkData` within its limits (an interface name of up to 256 bytes, up

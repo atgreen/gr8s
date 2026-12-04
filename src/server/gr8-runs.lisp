@@ -182,7 +182,7 @@ each other and what the run may, and nothing else; the run's sandbox may reach t
                                              "to" (vector (core-object "namespaces" in-namespace))))
                         (when hosts
                           (vector (core-object "name" "gr8-run-allow" "action" "Accept"
-                                               "to" (vector (core-object "domainNames" (coerce hosts 'vector))))))
+                                               "to" (gr8s.network::domain-name-peers hosts))))
                         (vector (core-object "name" "gr8-run-deny" "action" "Deny"
                                              "to" (vector (core-object "networks" (vector "0.0.0.0/0" "::/0"))))))))
      (core-object

@@ -19,9 +19,12 @@
 
 (defparameter +gr8run-credential-fields+
   '("secretRef" "keySecretRef" "knownHostsSecretRef" "hosts" "header" "template" "env"
-    "prefix" "ttl" "kind" "user" "ports" "namespaces" "paths" "methods" "login"))
+    "prefix" "ttl" "kind" "user" "ports" "namespaces" "paths" "methods" "readPaths" "login"))
 
 (defparameter +gr8run-credential-kinds+ '("clientCertificate" "sshKey" "signingKey"))
+
+(defparameter +gr8run-max-hosts+ 600
+  "The most hosts a Gr8Run's policy may list (podster-7if2).")
 
 (defparameter +gr8run-logins+
   '(("claude" :inject-hosts ("api.anthropic.com" "mcp-proxy.anthropic.com")
@@ -72,7 +75,7 @@ its other hosts."
                    (or (not present) (and (stringp key) (plusp (length key))))))
       (%gr8run-invalid "~A.~A must name a Secret in the namespace: {name, key}" where field))))
 
-(defparameter +gr8run-token-fields+ '("env" "prefix" "ttl" "header" "template" "paths" "methods")
+(defparameter +gr8run-token-fields+ '("env" "prefix" "ttl" "header" "template" "paths" "methods" "readPaths")
   "What only a token takes: the stand-in the sandbox holds, and where it goes.")
 
 (defparameter +gr8run-handshake-fields+ '("keySecretRef" "knownHostsSecretRef" "user" "ports")
@@ -157,7 +160,9 @@ where its token goes and how it refreshes are the login's (multigr8-1uy.15)."
     (check "paths" (lambda (v) (%gr8run-strings-p v (lambda (p) (plusp (length p)))))
            "must list path prefixes, or =PATH for one path")
     (check "methods" (lambda (v) (%gr8run-strings-p v (lambda (m) (cl-ppcre:scan "^[A-Z]{1,16}$" m))))
-           "must list HTTP methods in capitals")))
+           "must list HTTP methods in capitals")
+    (check "readPaths" (lambda (v) (%gr8run-strings-p v (lambda (p) (plusp (length p)))))
+           "must list path prefixes, or =PATH for one path")))
 
 (defun validate-gr8run (object)
   "Validate Gr8Run OBJECT's spec; signal a 422 naming the first problem."
@@ -192,7 +197,10 @@ where its token goes and how it refreshes are the login's (multigr8-1uy.15)."
       (dolist (field '("hosts" "refuse"))
         (multiple-value-bind (hosts present) (gethash field policy)
           (when (and present (not (%gr8run-strings-p hosts #'%gr8run-host-p)))
-            (%gr8run-invalid "spec.policy.~A must list hostnames, *.example.com for subdomains" field))))
+            (%gr8run-invalid "spec.policy.~A must list hostnames, *.example.com for subdomains" field))
+          ;; Its policy holds 25 peers of 25 names, with room for its logins' and the API's.
+          (when (and present (> (length hosts) +gr8run-max-hosts+))
+            (%gr8run-invalid "spec.policy.~A may list at most ~D hosts" field +gr8run-max-hosts+))))
       (multiple-value-bind (hide present) (gethash "hide" policy)
         (when (and present (not (%gr8run-strings-p hide #'%sbp-home-path-p)))
           (%gr8run-invalid "spec.policy.hide must list paths in the working directory, without ..")))
