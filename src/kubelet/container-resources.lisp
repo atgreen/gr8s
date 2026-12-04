@@ -316,6 +316,33 @@ A container without a CPU request gets the minimum share, as a kubelet gives it.
                                     :limit (container-quantity-integer (parse-container-quantity value))))))))
 
 
+(defun cri-sandbox-linux-resources (cpu-request cpu-limit memory-limit)
+  "The kubelet's calculateLinuxResources for a sandbox, with CPU-REQUEST and CPU-LIMIT in cores
+and MEMORY-LIMIT in bytes, each exact or NIL: shares from the request, or the limit without one,
+the CFS period always set and a quota only under a limit."
+  (let ((period 100000)
+        (limit-milli (if cpu-limit (ceiling (* cpu-limit 1000)) 0)))
+    (make-instance
+     'gr8s.cri.v1::linux-container-resources
+     :cpu-period period
+     :cpu-quota (if (plusp limit-milli) (max 1000 (floor (* limit-milli period) 1000)) 0)
+     ;; 1024 shares is one CPU; the kernel's range is 2 to 262144.
+     :cpu-shares (min 262144 (max 2 (floor (* (if cpu-request (ceiling (* cpu-request 1000)) limit-milli) 1024) 1000)))
+     :memory-limit-in-bytes (if memory-limit (ceiling memory-limit) 0))))
+
+(defun pod-sandbox-linux-resources (spec)
+  "Return (values resources overhead) for a Pod's CRI LinuxPodSandboxConfig, as the kubelet's
+applySandboxResources gives them: the Pod's requests and limits without its overhead, and the
+overhead as requests equal to limits (KEP-688). Runtimes that size a sandbox, such as VM-based
+ones, read them."
+  (multiple-value-bind (requests limits) (pod-spec-resource-totals spec :overhead nil)
+    (values (cri-sandbox-linux-resources (gethash "cpu" requests) (gethash "cpu" limits) (gethash "memory" limits))
+            (let* ((overhead (gethash "overhead" spec))
+                   (amounts (add-resource-list (make-hash-table :test #'equal) overhead)))
+              (if overhead
+                  (cri-sandbox-linux-resources (gethash "cpu" amounts 0) (gethash "cpu" amounts 0) (gethash "memory" amounts))
+                  (make-instance 'gr8s.cri.v1::linux-container-resources))))))
+
 (defun node-memory-capacity-bytes (&optional (meminfo "/proc/meminfo"))
   "Total machine memory in bytes from MEMINFO, or NIL when unavailable."
   (ignore-errors
