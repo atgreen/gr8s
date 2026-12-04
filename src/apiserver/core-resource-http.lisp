@@ -440,7 +440,7 @@
      (admitted-update-core-resource
       store resource namespace name
       (lambda (old)
-        (workload-drop-unknown-patched-fields resource
+        (patch-field-validation resource
          (if (string= content-type "application/json-patch+json")
             (apply-core-json-patch old patch)
             (if (and (or (csr-resource-p resource) (storage-resource-p resource) (endpointslice-resource-p resource)
@@ -465,6 +465,17 @@
                       (template-strategic-merge old (require-object patch "patch") schema)
                       (merge-json-object old (require-object patch "patch"))))))))
       :dry-run dry-run))))
+
+(defun patch-field-validation (resource object)
+  "Apply fieldValidation to OBJECT, a built-in RESOURCE patched by this request, as upstream does
+for patches (KEP-2885): fields its typed definition doesn't declare, at any depth, and duplicate
+keys in the patch body, refused under Strict with 400, warned about under Warn, and dropped
+silently under Ignore. A custom resource's patch is checked by its own schema elsewhere."
+  (if (or (equal resource "customresourcedefinitions") (custom-resource-key-p resource)
+          (not (hash-table-p object)))
+      object
+      (apply-typed-field-validation object (hunchentoot:raw-post-data :force-text t)
+                                    (core-resource-kind resource))))
 
 (defun builtin-strategic-merge-schema (resource)
   "Return the pinned definition of built-in RESOURCE, by which a strategic merge patch merges

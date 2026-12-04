@@ -1194,3 +1194,40 @@ Return its port, a function to read the records, and a function to stop it."
         (let ((hpa (entry "hpa")))
           (is (equal "Update" (gethash "operation" hpa)))
           (is (equal "scale" (gethash "subresource" hpa))))))))
+
+;; KEP-2885: merge and strategic-merge patches of built-in kinds honour fieldValidation as creates do.
+(test patches-of-built-in-kinds-honour-field-validation
+  (with-crd-api (store path)
+    (values store path)
+    (let ((item "/apis/apps/v1/namespaces/default/deployments/web"))
+      (apply-request 201 item (format nil "apiVersion: apps/v1~%kind: Deployment~%metadata:~%  name: web~%spec:~%  replicas: 1~%  selector:~%    matchLabels:~%      app: web~%  template:~%    metadata:~%      labels:~%        app: web~%    spec:~%      containers:~%      - name: web~%        image: nginx~%")
+                     :manager "kubectl")
+      (flet ((patch (validation body &optional (type "application/merge-patch+json"))
+               (multiple-value-bind (response status headers)
+                   (drakma:http-request (crd-api-url item) :method :patch :content-type type :content body
+                                        :parameters (list (cons "fieldValidation" validation)))
+                 (values status (cdr (assoc :warning headers))
+                         (if (stringp response) response (babel:octets-to-string response))))))
+        ;; An unknown nested field: refused under Strict, warned about under Warn, dropped under Ignore.
+        (multiple-value-bind (status warning text) (patch "Strict" "{\"spec\":{\"bogus\":1}}")
+          (declare (ignore warning))
+          (is (= 400 status))
+          (is (search "unknown field \\\"spec.bogus\\\"" text)))
+        (multiple-value-bind (status warning) (patch "Warn" "{\"spec\":{\"bogus\":1}}")
+          (is (= 200 status))
+          (is (search "unknown field" (or warning ""))))
+        (multiple-value-bind (status warning) (patch "Ignore" "{\"spec\":{\"bogus\":1}}" "application/strategic-merge-patch+json")
+          (is (= 200 status))
+          (is (null warning)))
+        (is (null (nth-value 1 (gethash "bogus" (gethash "spec" (crd-api-request 200 item))))))
+        ;; A key repeated in the patch body.
+        (is (= 400 (patch "Strict" "{\"spec\":{\"paused\":false,\"paused\":true}}")))))
+    ;; Under Warn, a key repeated in an apply body is a warning.
+    (multiple-value-bind (body status headers)
+        (drakma:http-request (crd-api-url "/api/v1/namespaces/default/configmaps/twice") :method :patch
+                             :content-type "application/apply-patch+yaml"
+                             :content (format nil "apiVersion: v1~%kind: ConfigMap~%metadata:~%  name: twice~%data:~%  a: \"1\"~%  a: \"2\"~%")
+                             :parameters '(("fieldManager" . "mgr") ("fieldValidation" . "Warn")))
+      (declare (ignore body))
+      (is (member status '(200 201)))
+      (is (search "already set" (or (cdr (assoc :warning headers)) ""))))))

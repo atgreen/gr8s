@@ -39,22 +39,6 @@
         (core-object "matchLabels" selector)
         selector)))
 
-(defun workload-drop-unknown-patched-fields (resource object)
-  "Drop unknown top-level fields from a patched object unless the client asked for strict validation.
-
-Kubernetes merges a patch into a map and then ignores what the typed object does
-not declare, warning the client. fieldValidation=Strict keeps them for admission
-to reject."
-  (when (and (or (workload-resource-p resource) (equal resource "controllerrevisions"))
-             (hash-table-p object) (not (equal "Strict" (hunchentoot:parameter "fieldValidation"))))
-    (let ((known (gethash "properties" (template-schema (workload-schema-name resource "")))))
-      (dolist (key (loop for key being the hash-keys of object collect key))
-        (unless (nth-value 1 (gethash key known))
-          (remhash key object)
-          (setf (hunchentoot:header-out :warning)
-                (format nil "299 - \"unknown field \\\"~A\\\"\"" key))))))
-  object)
-
 (defun normalize-replication-controller-defaults (object)
   "Apply v1 defaulting: the selector and object labels follow the template's labels."
   (let* ((spec (gethash "spec" object)) (template (gethash "template" spec))
