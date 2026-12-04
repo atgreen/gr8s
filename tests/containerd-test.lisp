@@ -72,3 +72,18 @@
             (runtime-delete runtime (pod-uid pod)))
           (is (null (runtime-observe runtime (pod-uid pod))))))
       (skip "Set GR8S_RUN_CONTAINERD_LIFECYCLE_TESTS=1 to run the containerd runtime test")))
+
+;; KEP-3619: a container's status reports the identity its process really runs with.
+(test container-status-reports-the-process-identity
+  (let ((info (gr8s.runtime.containerd::make-cri-container-info
+               :id "id" :name "app" :state gr8s.cri.v1::+containerstate-container_running+
+               :started-at 1793729722000000000 :user (list 1000 3000 '(3000 4000)))))
+    (let ((linux (gethash "linux" (gethash "user" (gr8s.runtime.containerd::containerd-container-status-object info)))))
+      (is (= 1000 (gethash "uid" linux)))
+      (is (= 3000 (gethash "gid" linux)))
+      (is (equalp #(3000 4000) (gethash "supplementalGroups" linux)))))
+  ;; A runtime that reports no identity leaves the field out.
+  (is (null (nth-value 1 (gethash "user" (gr8s.runtime.containerd::containerd-container-status-object
+                                          (gr8s.runtime.containerd::make-cri-container-info
+                                           :id "id" :name "app" :state gr8s.cri.v1::+containerstate-container_running+
+                                           :started-at 1793729722000000000)))))))

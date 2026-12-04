@@ -763,6 +763,11 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                                   (vector (core-object "type" "InternalIP" "address" address)))
                                  (t #()))
                "daemonEndpoints" (core-object "kubeletEndpoint" (core-object "Port" (node-record-kubelet-port node)))
+               ;; The bundled containerd enforces supplementalGroupsPolicy Strict, which the
+               ;; kubelet advertises so the scheduler and users know (KEP-3619).
+               "features" (if (node-record-api-only node)
+                              (core-object)
+                              (core-object "supplementalGroupsPolicy" t))
                "capacity" (node-resource-list node)
                "allocatable" (node-resource-list node :allocatable t)
                ;; What the node's agent reported. An agent too old to report its version

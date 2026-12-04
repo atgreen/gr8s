@@ -44,7 +44,9 @@
   labels
   log-path
   ;; The signal the runtime stops the container with, a CRI Signal (0: the image's).
-  (stop-signal 0))
+  (stop-signal 0)
+  ;; The identity the runtime reports the container's process has: (uid gid groups), or NIL.
+  user)
 
 (defstruct cri-pod-sandbox-info
   id
@@ -600,7 +602,12 @@ container's lifecycle.stopSignal, or NIL for the image's."
               :message (gr8s.cri.v1::message container-status)
               :labels (gr8s.cri.v1::labels container-status)
               :log-path (gr8s.cri.v1::log-path container-status)
-              :stop-signal (or (gr8s.cri.v1::stop-signal container-status) 0))))
+              :stop-signal (or (gr8s.cri.v1::stop-signal container-status) 0)
+              :user (let* ((user (gr8s.cri.v1::user container-status))
+                           (linux (and user (gr8s.cri.v1::linux user))))
+                      (when linux
+                        (list (gr8s.cri.v1::uid linux) (gr8s.cri.v1::gid linux)
+                              (gr8s.cri.v1::supplemental-groups linux)))))))
       (ag-grpc:channel-close channel))))
 
 (defun cri-stop-container (socket-path container-id &key (grace-period 0) (timeout (+ grace-period 30)))
