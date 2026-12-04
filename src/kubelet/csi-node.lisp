@@ -16,7 +16,13 @@
 (defstruct csi-plugin
   name endpoint socket socket-inode node-id max-volumes topology stage-unstage-p
   ;; The driver applies a Pod's fsGroup itself, given volume_mount_group (VOLUME_MOUNT_GROUP).
-  mount-group-p)
+  mount-group-p
+  ;; The driver grows a volume's filesystem itself with NodeExpandVolume (EXPAND_VOLUME).
+  expand-p)
+
+(define-condition csi-rpc-error (runtime-error)
+  ((status :initarg :status :initform nil :reader csi-rpc-error-status))
+  (:documentation "A CSI RPC that the driver answered with a gRPC status other than OK."))
 
 (defvar *csi-plugins* (make-hash-table :test #'equal)
   "Registered drivers on this agent, by name.")
@@ -51,9 +57,10 @@
                    (:stage (node #'gr8s.csi.v1::node-node-stage-volume))
                    (:unstage (node #'gr8s.csi.v1::node-node-unstage-volume))
                    (:publish (node #'gr8s.csi.v1::node-node-publish-volume))
-                   (:unpublish (node #'gr8s.csi.v1::node-node-unpublish-volume)))))
+                   (:unpublish (node #'gr8s.csi.v1::node-node-unpublish-volume))
+                   (:expand (node #'gr8s.csi.v1::node-node-expand-volume)))))
            (unless (= status ag-grpc:+grpc-status-ok+)
-             (error 'runtime-error
+             (error 'csi-rpc-error :status status
                     :message (format nil "CSI ~(~A~) failed with gRPC status ~D (~A)"
                                      operation status (ag-grpc:grpc-status-name status))))
            response)
@@ -126,6 +133,11 @@ this node speaks. A plugin offering none is refused at registration."
                             (some (lambda (capability)
                                     (let ((rpc (gr8s.csi.v1::rpc capability)))
                                       (and rpc (eql 6 (gr8s.csi.v1::proto-rpc-type rpc)))))
+                                  (gr8s.csi.v1::capabilities capabilities))
+                            :expand-p
+                            (some (lambda (capability)
+                                    (let ((rpc (gr8s.csi.v1::rpc capability)))
+                                      (and rpc (eql 3 (gr8s.csi.v1::proto-rpc-type rpc)))))
                                   (gr8s.csi.v1::capabilities capabilities)))))
               (bt:with-lock-held (*csi-plugins-lock*)
                 (setf (gethash name *csi-plugins*) plugin))
@@ -332,10 +344,12 @@ root that already has the group and those bits is left alone. Symbolic links are
            (dolist (file (uiop:directory-files directory)) (own file nil))))))))
 
 (defun publish-csi-volume (pod name &key driver handle fs-type mount-flags access-mode attributes
-                                      publish-context stage-secrets publish-secrets readonly fs-group)
+                                      publish-context stage-secrets publish-secrets readonly fs-group
+                                      persistent-volume)
   "Stage and publish one volume for POD, returning the path to bind into its containers. FS-GROUP, when
 the CSIDriver's fsGroupPolicy applies it, goes to a driver that takes volume_mount_group, and is
-otherwise applied by changing the published tree's ownership."
+otherwise applied by changing the published tree's ownership. PERSISTENT-VOLUME, the PV's name, is
+recorded so the volume can later be expanded."
   (let* ((plugin (csi-plugin-for driver))
          (directory (csi-volume-directory (pod-uid pod) name))
          (target (concatenate 'string directory "mount"))
@@ -345,7 +359,9 @@ otherwise applied by changing the published tree's ownership."
       (setf (gr8s.csi.v1::volume-mount-group (gr8s.csi.v1::mount capability)) (princ-to-string fs-group)))
     (unless (nfs-target-mounted-p target)
       (write-csi-volume-record directory (core-object "driver" driver "volumeHandle" handle
-                                                      "targetPath" target "stagingPath" (or staging "")))
+                                                      "targetPath" target "stagingPath" (or staging "")
+                                                      "persistentVolume" (or persistent-volume "")
+                                                      "readOnly" (not (null readonly))))
       (when staging
         (ensure-directories-exist (uiop:ensure-directory-pathname staging))
         (funcall *csi-call* (csi-plugin-endpoint plugin) :stage
@@ -394,6 +410,7 @@ otherwise applied by changing the published tree's ownership."
           :stage-secrets (csi-secret-data store (gethash "nodeStageSecretRef" source) nil)
           :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) nil) extra-secrets)
           :readonly readonly
+          :persistent-volume (gethash "name" (gethash "metadata" volume))
           :fs-group (and (csi-fs-group-applies-p
                           (and driver-object (gethash "fsGroupPolicy" (gethash "spec" driver-object)))
                           (gethash "fsType" source) (gethash "accessModes" spec))
@@ -466,3 +483,99 @@ A failure leaves the record behind, so the Pod's deletion retries it."
                (ignore-errors (sb-posix:rmdir directory))))
     (dolist (relative '("volumes/kubernetes.io~csi/" "volumes/" ""))
       (ignore-errors (sb-posix:rmdir (concatenate 'string prefix relative))))))
+
+;;; Volume expansion on the node (KEP-284, KEP-3107)
+
+(defvar *csi-volume-expansions* (make-hash-table :test #'equal)
+  "By PersistentVolume name, (capacity claim-uid error infeasible) for each expansion this node
+has made or tried, kept until the claim's status shows the new capacity.")
+
+(defvar *csi-volume-expansions-lock* (bt:make-lock "gr8s CSI volume expansions"))
+
+(defparameter +csi-node-resizable-statuses+ '("" "NodeResizePending" "NodeResizeInProgress" "NodeResizeFailed")
+  "The claim allocatedResourceStatuses under which the kubelet grows a volume on the node.")
+
+(defun csi-storage-bytes (quantity)
+  "QUANTITY, a storage quantity, in bytes, or NIL when it isn't one."
+  (and quantity (ignore-errors (gr8s.resources::storage-quantity quantity "storage"))))
+
+(defun csi-claim-node-expansion-capacity (claim volume)
+  "VOLUME's capacity when CLAIM, bound to it, waits for the node to grow its filesystem, as
+the kubelet's node expander decides: the PV is larger than the claim's status capacity and
+the claim's resize status leaves the node to finish it. NIL otherwise."
+  (let* ((status (gethash "status" claim (core-object)))
+         (pv-capacity (gethash "storage" (gethash "capacity" (gethash "spec" volume) (core-object))))
+         (pv-bytes (csi-storage-bytes pv-capacity))
+         (claim-bytes (csi-storage-bytes (gethash "storage" (gethash "capacity" status (core-object)))))
+         (resize-status (gethash "storage" (gethash "allocatedResourceStatuses" status (core-object)) "")))
+    (and pv-bytes claim-bytes (> pv-bytes claim-bytes)
+         (member resize-status +csi-node-resizable-statuses+ :test #'equal)
+         pv-capacity)))
+
+(defun csi-infeasible-status-p (status)
+  "True for the gRPC statuses after which the kubelet stops retrying an expansion:
+InvalidArgument, NotFound and OutOfRange."
+  (member status '(3 5 11)))
+
+(defun expand-csi-volume (store volume record capacity)
+  "Grow VOLUME's filesystem to CAPACITY with NodeExpandVolume on the path RECORD published it
+at, as the kubelet's CSI plugin does, with the PV's nodeExpandSecretRef. A driver without
+EXPAND_VOLUME needs nothing done. Returns (values error infeasible) on failure."
+  (let* ((spec (gethash "spec" volume)) (source (gethash "csi" spec))
+         (plugin (ignore-errors (csi-plugin-for (gethash "driver" source)))))
+    (cond
+      ((null plugin) (values (format nil "CSI driver ~A is not registered on this node" (gethash "driver" source)) nil))
+      ((not (csi-plugin-expand-p plugin)) nil)
+      (t
+       (handler-case
+           (progn
+             (funcall *csi-call* (csi-plugin-endpoint plugin) :expand
+                      (make-instance 'gr8s.csi.v1::node-expand-volume-request
+                                     :volume-id (gethash "volumeHandle" source)
+                                     :volume-path (gethash "targetPath" record)
+                                     :staging-target-path (gethash "stagingPath" record "")
+                                     :capacity-range (make-instance 'gr8s.csi.v1::capacity-range
+                                                                    :required-bytes (csi-storage-bytes capacity))
+                                     :volume-capability (csi-volume-capability
+                                                         (gethash "fsType" source) (gethash "mountOptions" spec)
+                                                         (csi-access-mode (gethash "accessModes" spec)))
+                                     :secrets (csi-secret-data store (gethash "nodeExpandSecretRef" source) nil)))
+             nil)
+         (csi-rpc-error (condition)
+           (values (princ-to-string condition) (and (csi-infeasible-status-p (csi-rpc-error-status condition)) t)))
+         (error (condition) (values (princ-to-string condition) nil)))))))
+
+(defun expand-csi-volumes (store)
+  "Grow each persistent CSI volume this node has published whose claim waits for the node,
+once per volume and capacity, and return what to report: a (volume claim-uid capacity error
+infeasible) list for every expansion whose claim doesn't show it yet."
+  (let ((seen '()) (reports '()))
+    (loop for (nil . record) in (csi-volume-records)
+          for name = (gethash "persistentVolume" record "")
+          when (and (plusp (length name)) (not (eq t (gethash "readOnly" record)))
+                    (not (member name seen :test #'string=)))
+            do (push name seen)
+               (let* ((volume (ignore-errors (get-core-resource store "persistentvolumes" nil name)))
+                      (ref (and volume (gethash "claimRef" (gethash "spec" volume))))
+                      (claim (and ref (ignore-errors (get-core-resource store "persistentvolumeclaims"
+                                                                        (gethash "namespace" ref) (gethash "name" ref)))))
+                      (claim-uid (and claim (gethash "uid" (gethash "metadata" claim))))
+                      (capacity (and claim (equal claim-uid (gethash "uid" ref))
+                                     (csi-claim-node-expansion-capacity claim volume))))
+                 (when capacity
+                   (let ((done (bt:with-lock-held (*csi-volume-expansions-lock*)
+                                 (gethash name *csi-volume-expansions*))))
+                     ;; A success is reported until the claim shows it; a failure is retried, unless infeasible.
+                     (unless (and done (equal capacity (first done)) (equal claim-uid (second done))
+                                  (or (null (third done)) (fourth done)))
+                       (multiple-value-bind (error infeasible) (expand-csi-volume store volume record capacity)
+                         (setf done (list capacity claim-uid error infeasible))
+                         (bt:with-lock-held (*csi-volume-expansions-lock*)
+                           (setf (gethash name *csi-volume-expansions*) done))))
+                     (push (cons name done) reports)))))
+    ;; Forget expansions the claims now show, or whose volumes are gone from this node.
+    (bt:with-lock-held (*csi-volume-expansions-lock*)
+      (loop for name in (loop for name being the hash-keys of *csi-volume-expansions* collect name)
+            unless (assoc name reports :test #'string=)
+              do (remhash name *csi-volume-expansions*)))
+    (nreverse reports)))

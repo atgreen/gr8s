@@ -1618,6 +1618,17 @@ otherwise. Returns the updated Secret."
                                           (slot-value status 'gr8s.node.v1::csi-drivers))
          (kubernetes-error (condition)
            (format *error-output* "gr8s CSINode ~A update failed: ~A~%" node-name condition)))
+       (let ((expansions (slot-value status 'gr8s.node.v1::volume-expansions)))
+         (when expansions
+           (gr8s.resources::apply-node-volume-expansions
+            (node-grpc-server-store server) node-name
+            (mapcar (lambda (expansion)
+                      (list (slot-value expansion 'gr8s.node.v1::persistent-volume)
+                            (slot-value expansion 'gr8s.node.v1::capacity)
+                            (slot-value expansion 'gr8s.node.v1::claim-uid)
+                            (slot-value expansion 'gr8s.node.v1::error)
+                            (slot-value expansion 'gr8s.node.v1::infeasible)))
+                    expansions))))
        (let ((entries (slot-value status 'gr8s.node.v1::device-plugin-resources)))
          (when entries
            (let ((resources (core-object)))

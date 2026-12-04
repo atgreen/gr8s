@@ -20,6 +20,7 @@ service Node {
   rpc NodeUnpublishVolume(NodeUnpublishVolumeRequest) returns (NodeUnpublishVolumeResponse);
   rpc NodeGetCapabilities(NodeGetCapabilitiesRequest) returns (NodeGetCapabilitiesResponse);
   rpc NodeGetInfo(NodeGetInfoRequest) returns (NodeGetInfoResponse);
+  rpc NodeExpandVolume(NodeExpandVolumeRequest) returns (NodeExpandVolumeResponse);
 }
 
 message GetPluginInfoRequest {}
@@ -101,6 +102,24 @@ message NodeUnpublishVolumeRequest {
 }
 
 message NodeUnpublishVolumeResponse {}
+
+message CapacityRange {
+  int64 required_bytes = 1;
+  int64 limit_bytes = 2;
+}
+
+message NodeExpandVolumeRequest {
+  string volume_id = 1;
+  string volume_path = 2;
+  CapacityRange capacity_range = 3;
+  string staging_target_path = 4;
+  VolumeCapability volume_capability = 5;
+  map<string, string> secrets = 6;
+}
+
+message NodeExpandVolumeResponse {
+  int64 capacity_bytes = 1;
+}
 
 message NodeGetCapabilitiesRequest {}
 

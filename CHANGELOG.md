@@ -18,6 +18,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A resized CSI claim's filesystem now grows on its node (KEP-284, KEP-3107). Once
+  `external-resizer` grows the PV and leaves the claim `NodeResizePending`, the agent
+  calls `NodeExpandVolume` with the PV's `nodeExpandSecretRef`, and the control plane
+  sets the claim's `status.capacity` and clears `FileSystemResizePending`, as the
+  kubelet does. A failure sets `NodeResizeFailed` (retried) or `NodeResizeInfeasible`
+  and a `NodeResizeError` condition. Previously the claim stayed pending and the
+  filesystem kept its old size.
 - CSI volumes get a Pod's `fsGroup` as the CSIDriver's `fsGroupPolicy` says (KEP-2317):
   `File` always, `None` never, and the default `ReadWriteOnceWithFSType` for a volume with
   an fsType and a ReadWriteOnce mode. A driver with the `VOLUME_MOUNT_GROUP` capability

@@ -259,13 +259,19 @@ kubelet's part and the Kubernetes controllers' part:
   kubelet's own paths, then unpublishes when the Pod ends. It unstages when the last
   Pod on the node stops using the volume.
 - **Inline volumes:** a Pod `csi` volume needs a CSIDriver listing `Ephemeral`.
+- **Expanding:** once `external-resizer` grows a PV and leaves the claim
+  `NodeResizePending` (or `FileSystemResizePending`), the agent calls
+  `NodeExpandVolume` on the published volume with the PV's `nodeExpandSecretRef`, as
+  the kubelet does, and the control plane records the claim's new capacity. A
+  failure leaves the claim `NodeResizeFailed` (retried) or `NodeResizeInfeasible`, with
+  a `NodeResizeError` condition.
 
 `mountPropagation` is supported on volume mounts, and `Bidirectional` needs a
 privileged container, as upstream requires. `/var/lib/kubelet` must be on a shared
 mount, which is the systemd default. Leases are served for sidecar leader election.
 
-Not implemented yet: `NodeExpandVolume`, `NodeGetVolumeStats`, raw block volumes, `fsGroup`
-delegation and service account tokens for drivers. Snapshot
+Not implemented yet: `NodeGetVolumeStats`, raw block volumes and service account
+tokens for drivers. Snapshot
 and clone data sources are passed through to `external-provisioner`, but gr8s
 doesn't serve the snapshot APIs, which come from a driver's own CRDs.
 

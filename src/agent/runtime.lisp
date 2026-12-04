@@ -2416,6 +2416,15 @@ while the server still assigns that UID at that version."
        (handler-case (scan-csi-plugin-registry)
          (error (condition) (format *error-output* "gr8s CSI registry scan failed: ~A~%" condition)))
        (csi-driver-registrations))
+     :volume-expansions
+     (when (containerd-runtime-p (node-runtime-runtime node-runtime))
+       (handler-case
+           (loop for (name capacity claim-uid error infeasible)
+                   in (gr8s.kubelet::expand-csi-volumes (node-runtime-store node-runtime))
+                 collect (make-instance 'gr8s.node.v1::volume-expansion
+                                        :persistent-volume name :claim-uid claim-uid :capacity capacity
+                                        :error (or error "") :infeasible (not (null infeasible))))
+         (error (condition) (format *error-output* "gr8s CSI volume expansion failed: ~A~%" condition) nil)))
      :wireguard-peer-observations
      (handler-case
          (wireguard-peer-observation-messages
