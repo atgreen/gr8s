@@ -240,7 +240,12 @@ grandfathering behavior, but cannot introduce a different invalid set."
 (defun admit-pod-security (store attributes pod)
   "Apply namespace enforce/audit/warn Pod Security labels to POD."
   (when (or (not (member (admission-operation attributes) '("CREATE" "UPDATE") :test #'equal))
-            (psa-exempt-p attributes pod))
+            (psa-exempt-p attributes pod)
+            ;; As upstream, an update that leaves the Pod's spec alone, such as relabelling it,
+            ;; isn't evaluated: a Pod that predates an enforce label can still be changed so.
+            (let ((old (admission-old-object attributes)))
+              (and (equal "UPDATE" (admission-operation attributes)) (hash-table-p old)
+                   (core-json-equal-p (psa-field old "spec") (psa-field pod "spec")))))
     (return-from admit-pod-security t))
   (let* ((namespace (handler-case
                         (get-core-resource store "namespaces" nil (admission-namespace attributes))
@@ -265,3 +270,68 @@ grandfathering behavior, but cannot introduce a different invalid set."
                  :message (format nil "pods ~S is forbidden: violates PodSecurity ~A: ~{~A~^, ~}"
                                   (admission-name attributes) level found))))))
   t)
+
+
+;;; Workload templates and namespace label changes (KEP-2579)
+
+(defun psa-namespace-setting (labels mode suffix default)
+  "Return the namespace LABELS' Pod Security MODE setting (SUFFIX \"\" or \"-version\"), else DEFAULT."
+  (or (psa-field labels (format nil "pod-security.kubernetes.io/~A~A" mode suffix)) default))
+
+(defun pod-template-of (resource object)
+  "Return the Pod template a workload RESOURCE's OBJECT carries, as a Pod-like object, or NIL."
+  (let ((template (cond ((member resource '("deployments" "replicasets" "statefulsets" "daemonsets"
+                                           "replicationcontrollers" "jobs")
+                                         :test #'equal)
+                         (psa-field (psa-field object "spec") "template"))
+                        ((equal resource "cronjobs")
+                         (psa-field (psa-field (psa-field (psa-field object "spec") "jobTemplate") "spec") "template"))
+                        ((equal resource "podtemplates") (psa-field object "template")))))
+    (when (hash-table-p template)
+      (core-object "metadata" (or (psa-field template "metadata") (core-object))
+                   "spec" (or (psa-field template "spec") (core-object))))))
+
+(defun warn-pod-security-template (store resource namespace object &optional old)
+  "Warn, and audit, when the Pod template of workload OBJECT would violate its namespace's warn
+or audit level, as upstream's Pod Security admission does for workload resources; enforce
+applies only to Pods. An update that leaves the template alone isn't evaluated."
+  (let ((pod (pod-template-of resource object)))
+    (when (and pod namespace
+               (not (member namespace *pod-security-exempt-namespaces* :test #'equal))
+               (not (member (psa-field (psa-field pod "spec") "runtimeClassName")
+                            *pod-security-exempt-runtime-classes* :test #'equal))
+               (not (and old (core-json-equal-p (pod-template-of resource old) pod))))
+      (let* ((namespace-object (handler-case (get-core-resource store "namespaces" nil namespace)
+                                 (kubernetes-error () nil)))
+             (labels (psa-field (psa-field namespace-object "metadata") "labels")))
+        (dolist (mode '("warn" "audit"))
+          (let* ((level (psa-namespace-setting labels mode "" "privileged"))
+                 (found (ignore-errors
+                         (pod-security-violations level (psa-namespace-setting labels mode "-version" "latest") pod))))
+            (when found
+              (if (equal mode "warn")
+                  (add-warning-header (format nil "would violate PodSecurity ~A: ~{~A~^, ~}" level found))
+                  (format *error-output* "~&Audit annotation pod-security.kubernetes.io/audit-violations: ~A: ~{~A~^, ~}~%"
+                          level found)))))))))
+
+(defun warn-pod-security-namespace-change (store namespace old)
+  "When a namespace's enforce level or version changes, warn about its existing Pods that would
+violate the new setting, as upstream's Pod Security admission does."
+  (let* ((labels (psa-field (psa-field namespace "metadata") "labels"))
+         (old-labels (psa-field (psa-field old "metadata") "labels"))
+         (name (psa-field (psa-field namespace "metadata") "name"))
+         (level (psa-namespace-setting labels "enforce" "" "privileged"))
+         (version (psa-namespace-setting labels "enforce" "-version" "latest")))
+    (unless (or (and (equal level (psa-namespace-setting old-labels "enforce" "" "privileged"))
+                     (equal version (psa-namespace-setting old-labels "enforce" "-version" "latest")))
+                (equal level "privileged")
+                (pod-security-label-errors namespace)
+                (member name *pod-security-exempt-namespaces* :test #'equal))
+      (let ((offending (loop for pod in (list-pods store name)
+                             for object = (pod-to-object pod)
+                             for found = (ignore-errors (pod-security-violations level version object))
+                             when found collect (format nil "~A: ~{~A~^, ~}" (pod-name pod) found))))
+        (when offending
+          (add-warning-header (format nil "existing pods in namespace ~S violate the new PodSecurity enforce level \"~A:~A\""
+                                      name level version))
+          (dolist (line offending) (add-warning-header line)))))))

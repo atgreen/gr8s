@@ -159,6 +159,7 @@ without a name yet and custom objects, which stay in the requested version."
                                                :dry-run dry-run)))
     (when (equal resource "namespaces")
       (admit-pod-security-namespace "CREATE" input))
+    (warn-pod-security-template store resource namespace input)
     (if (not (admission-active-p store attributes))
         (create-core-resource store resource input namespace :dry-run dry-run)
         (progn
@@ -197,13 +198,14 @@ A client's own stale resourceVersion still fails, in the preview of the next att
       (return-from admitted-update-core-resource
         (update-core-resource
          store resource namespace name
-         (if (equal resource "namespaces")
-             (lambda (old)
-               (let* ((before (copy-core-object old))
-                      (new (funcall transform old)))
-                 (admit-pod-security-namespace "UPDATE" new before)
-                 new))
-             transform)
+         (lambda (old)
+           (let* ((before (copy-core-object old))
+                  (new (funcall transform old)))
+             (if (equal resource "namespaces")
+                 (progn (admit-pod-security-namespace "UPDATE" new before)
+                        (warn-pod-security-namespace-change store new before))
+                 (warn-pod-security-template store resource namespace new before))
+             new))
          :dry-run dry-run)))
     (loop repeat +admission-update-attempts+
           do (let* ((existing (get-core-resource store resource namespace name))
@@ -217,8 +219,10 @@ A client's own stale resourceVersion still fails, in the preview of the next att
                                                      (lambda (current) (declare (ignore current)) (copy-core-object mutated))
                                                      :dry-run t))
                       (final (copy-core-object mutated)))
-                 (when (equal resource "namespaces")
-                   (admit-pod-security-namespace "UPDATE" mutated old))
+                 (if (equal resource "namespaces")
+                     (progn (admit-pod-security-namespace "UPDATE" mutated old)
+                            (warn-pod-security-namespace-change store mutated old))
+                     (warn-pod-security-template store resource namespace mutated old))
                  (setf (admission-object attributes) (admission-stamp-object attributes preview)
                        (gethash "resourceVersion" (gethash "metadata" final))
                        (gethash "resourceVersion" (gethash "metadata" existing)))
@@ -331,7 +335,10 @@ Returns the attributes as a second value for the validating step."
                                                         (if (equal operation "CREATE") "CreateOptions" "UpdateOptions"))
                                               :dry-run (and (not *admission-controller*) (core-resource-dry-run-p)))))
     (if (not (admission-active-p store attributes))
-        (values raw attributes)
+        (progn
+          ;; Pod Security admission compares an update with the Pod it replaces, webhooks or not.
+          (setf (admission-old-object attributes) (and old (copy-core-object (pod-to-object old))))
+          (values raw attributes))
         (let ((view (handler-case
                         (let ((copy (copy-core-object raw)))
                           (copy-core-object (pod-to-object (request-pod-in-namespace copy namespace :allow-generate-name t))))

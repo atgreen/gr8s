@@ -245,3 +245,52 @@
              (pod (psa-pod "privileged" t)))
         (setf (gethash "runtimeClassName" (gethash "spec" pod)) "trusted")
         (is-true (gr8s.apiserver::admit-pod-security store attributes pod))))))
+
+;; KEP-2579: workload templates get warnings, a namespace label change warns about existing Pods,
+;; and an update that leaves a Pod's spec alone isn't evaluated.
+(test pod-security-warns-about-templates-and-existing-pods
+  (with-core-api (store path)
+    (values store path)
+    (flet ((request (method url object &optional (type "application/json"))
+             (multiple-value-bind (body status headers)
+                 (drakma:http-request (core-api-url url) :method method :content-type type
+                                      :content (com.inuoe.jzon:stringify object))
+               (declare (ignore body))
+               (values status (cdr (assoc :warning headers))))))
+      (check-core-status 201 "/api/v1/namespaces" :method :post
+                         :object (gr8s.resources::core-object
+                                  "apiVersion" "v1" "kind" "Namespace"
+                                  "metadata" (gr8s.resources::core-object
+                                              "name" "team" "labels" (gr8s.resources::core-object
+                                                                      "pod-security.kubernetes.io/warn" "baseline"))))
+      ;; A Deployment whose template is privileged is admitted with a warning.
+      (multiple-value-bind (status warning)
+          (request :post "/apis/apps/v1/namespaces/team/deployments"
+                   (gr8s.resources::core-object
+                    "apiVersion" "apps/v1" "kind" "Deployment"
+                    "metadata" (gr8s.resources::core-object "name" "web")
+                    "spec" (gr8s.resources::core-object
+                            "selector" (gr8s.resources::core-object "matchLabels" (gr8s.resources::core-object "app" "web"))
+                            "template" (gr8s.resources::core-object
+                                        "metadata" (gr8s.resources::core-object "labels" (gr8s.resources::core-object "app" "web"))
+                                        "spec" (gethash "spec" (psa-pod "privileged" t))))))
+        (is (= 201 status))
+        (is (search "would violate PodSecurity baseline" (or warning ""))))
+      ;; A privileged Pod, then an enforce label: the change warns about it.
+      (check-core-status 201 "/api/v1/namespaces/team/pods" :method :post :object (psa-pod "privileged" t))
+      (multiple-value-bind (status warning)
+          (request :patch "/api/v1/namespaces/team"
+                   (gr8s.resources::core-object "metadata" (gr8s.resources::core-object
+                                                            "labels" (gr8s.resources::core-object
+                                                                      "pod-security.kubernetes.io/enforce" "baseline")))
+                   "application/merge-patch+json")
+        (is (= 200 status))
+        (is (search "existing pods in namespace" (or warning ""))))
+      ;; The Pod predates the label: relabelling it is allowed, changing its spec is not.
+      (is (= 200 (request :patch "/api/v1/namespaces/team/pods/p"
+                          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object
+                                                                   "labels" (gr8s.resources::core-object "tier" "front")))
+                          "application/merge-patch+json")))
+      (is (= 403 (request :patch "/api/v1/namespaces/team/pods/p"
+                          (gr8s.resources::core-object "spec" (gr8s.resources::core-object "activeDeadlineSeconds" 60))
+                          "application/merge-patch+json"))))))

@@ -9,6 +9,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Pod Security admission warns about workload templates and existing Pods, as upstream
+  (KEP-2579): a Deployment, ReplicaSet, StatefulSet, DaemonSet, ReplicationController,
+  Job, CronJob or PodTemplate whose Pod template violates its namespace's `warn` level
+  gets a warning (and `audit` an audit line); changing a namespace's `enforce` level
+  warns about its existing Pods that violate it; and an update that leaves a Pod's spec
+  alone is no longer evaluated, so a Pod that predates an enforce label can be relabelled.
 - Patches of built-in kinds honour `fieldValidation` as creates and updates do
   (KEP-2885): unknown fields at any depth and keys repeated in the patch body are refused
   with 400 under `Strict`, warned about under `Warn`, and dropped silently under `Ignore`.
