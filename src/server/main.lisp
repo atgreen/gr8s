@@ -511,6 +511,12 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (setf (getf options :container-log-max-size) (parse-container-log-max-size value)))
                ((string= option "--container-log-max-files")
                 (setf (getf options :container-log-max-files) (parse-container-log-max-files value)))
+               ((string= option "--image-gc-high-threshold")
+                (setf (getf options :image-gc-high-threshold) (parse-image-gc-percent option value)))
+               ((string= option "--image-gc-low-threshold")
+                (setf (getf options :image-gc-low-threshold) (parse-image-gc-percent option value)))
+               ((string= option "--image-maximum-gc-age")
+                (setf (getf options :image-maximum-gc-age) (parse-go-duration-seconds option value)))
                ((string= option "--allowed-unsafe-sysctls")
                 (setf (getf options :allowed-unsafe-sysctls)
                       (gr8s.kubelet::validate-allowed-unsafe-sysctls
@@ -782,6 +788,12 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (setf (getf options :container-log-max-size) (parse-container-log-max-size value)))
                ((string= option "--container-log-max-files")
                 (setf (getf options :container-log-max-files) (parse-container-log-max-files value)))
+               ((string= option "--image-gc-high-threshold")
+                (setf (getf options :image-gc-high-threshold) (parse-image-gc-percent option value)))
+               ((string= option "--image-gc-low-threshold")
+                (setf (getf options :image-gc-low-threshold) (parse-image-gc-percent option value)))
+               ((string= option "--image-maximum-gc-age")
+                (setf (getf options :image-maximum-gc-age) (parse-go-duration-seconds option value)))
                ((string= option "--allowed-unsafe-sysctls")
                 (setf (getf options :allowed-unsafe-sysctls)
                       (gr8s.kubelet::validate-allowed-unsafe-sysctls
@@ -2709,6 +2721,30 @@ administrator's, or with :user that user's, who may do only what RBAC grants it.
                               :ca-certificates (cluster-pki-trust-certificates pki)
                               :client-certificate certificate :client-key key :private t))))))
 
+(defun parse-image-gc-percent (option value)
+  "Read an image garbage collection threshold: a whole percentage from 0 to 100."
+  (let ((number (ignore-errors (parse-integer value))))
+    (unless (and number (<= 0 number 100))
+      (error "~A must be a percentage from 0 to 100" option))
+    number))
+
+(defun parse-go-duration-seconds (option value)
+  "Read a Go duration such as 1h30m, 90m or 0s as whole seconds."
+  (let ((total 0) (start 0) (length (length value)))
+    (when (zerop length) (error "~A must be a duration such as 1h or 30m" option))
+    (loop while (< start length)
+          do (let ((end (or (position-if-not #'digit-char-p value :start start) length)))
+               (when (or (= end start) (= end length))
+                 (unless (and (= end length) (equal value "0"))
+                   (error "~A must be a duration such as 1h or 30m" option)))
+               (when (= end length) (return))
+               (let ((number (parse-integer value :start start :end end))
+                     (unit (char value end)))
+                 (incf total (* number (case unit (#\h 3600) (#\m 60) (#\s 1)
+                                         (t (error "~A must be a duration such as 1h or 30m" option)))))
+                 (setf start (1+ end)))))
+    total))
+
 (defun parse-container-log-max-size (value)
   "Read --container-log-max-size: a positive quantity of bytes such as 10Mi, as the kubelet's
 containerLogMaxSize."
@@ -2752,6 +2788,14 @@ podPidsLimit."
              (> (getf options :max-parallel-image-pulls) 1))
     (error "--max-parallel-image-pulls greater than 1 requires --serialize-image-pulls=false"))
   (setf gr8s.kubelet::*allowed-unsafe-sysctls* (getf options :allowed-unsafe-sysctls))
+  ;; Image garbage collection, as the kubelet's imageGC thresholds and imageMaximumGCAge (KEP-4210).
+  (let ((high (or (getf options :image-gc-high-threshold) 85))
+        (low (or (getf options :image-gc-low-threshold) 80)))
+    (unless (< low high)
+      (error "--image-gc-low-threshold (~D) must be lower than --image-gc-high-threshold (~D)" low high))
+    (setf gr8s.kubelet::*image-gc-high-threshold* high
+          gr8s.kubelet::*image-gc-low-threshold* low
+          gr8s.kubelet::*image-maximum-gc-age* (or (getf options :image-maximum-gc-age) 0)))
   ;; Unset, they keep the kubelet's defaults of 10Mi and 5 files.
   (when (getf options :container-log-max-size)
     (setf gr8s.runtime::*container-log-max-bytes* (getf options :container-log-max-size)))

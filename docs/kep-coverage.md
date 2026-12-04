@@ -149,7 +149,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W65 | [1693](https://kep.k8s.io/1693) | Warnings for deprecated CRD versions | `src/apiserver/crd-http.lisp` | S | done |
 | W66 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 `?hash=` caching and ETags | `src/apiserver/crd-openapi.lisp` | S | done |
 | W67 | [3673](https://kep.k8s.io/3673) | `maxParallelImagePulls` | `src/kubelet/container-images.lisp` | S | done |
-| W68 | [4210](https://kep.k8s.io/4210) | Image garbage collection, with `imageMaximumGCAge` | `src/kubelet/` | M | open |
+| W68 | [4210](https://kep.k8s.io/4210) | Image garbage collection, with `imageMaximumGCAge` | `src/kubelet/` | M | done |
 | W69 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: fair queuing, borrowing, zero-share levels | `src/apiserver/flowcontrol.lisp` | M | open |
 | W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | done |
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
@@ -378,6 +378,7 @@ Not counted here:
 | [3673](https://kep.k8s.io/3673) | Kubelet parallel image pull limit | **Code:** `src/kubelet/container-images.lisp` `start-image-pull` pulls in background threads, one at a time by default as upstream's `serializeImagePulls`; `--serialize-image-pulls false` and `--max-parallel-image-pulls N` set the limit (`image-pull-limit`). **Tests:** `pod-runtime-gaps-test.lisp` `image-pulls-run-in-the-background-and-report-failures`, `image-pulls-respect-the-parallel-limit`. |
 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `--cpu-manager-policy-options strict-cpu-reservation` keeps the reserved CPUs out of the shared pool too, so Burstable and BestEffort containers don't run on them (`src/kubelet/resource-manager.lisp` `resource-shared-cpus`; [resource management](resource-management.md)). **Test:** `resource-manager-test.lisp` `strict-cpu-reservation-keeps-shared-containers-off-reserved-cpus`. |
 | [3619](https://kep.k8s.io/3619) | `supplementalGroupsPolicy` | **Code:** validated in `pod-runtime-model.lisp`; passed to CRI by `pod-volumes.lisp` `cri-supplemental-groups-policy`; the bundled containerd enforces `Strict`. `status.containerStatuses[].user.linux` reports the uid, gid and groups the runtime says the process has (`runtime.lisp` `containerd-container-status-object`), and nodes that run Pods publish `status.features.supplementalGroupsPolicy`. **Tests:** `pod-security-context-test.lisp` `apparmor-profiles-and-supplemental-group-policy-reach-the-runtime`; `containerd-test.lisp` `container-status-reports-the-process-identity`; `bootstrap-resource-test.lisp` `node-list-and-watch-share-a-revision-over-http`. |
+| [4210](https://kep.k8s.io/4210) | Maximum image GC age | `src/kubelet/container-images.lisp` `plan-image-garbage-collection` and `collect-unused-images` remove unused images as the kubelet's image manager does: by disk use between `--image-gc-high-threshold` and `--image-gc-low-threshold` (85% and 80%), least recently used first, and with `--image-maximum-gc-age` by age; in-use, pinned and newly seen images are kept. It runs every five minutes and before any eviction for disk pressure. **Test:** `pod-runtime-gaps-test.lisp` `image-garbage-collection-follows-the-kubelets-rules`. |
 
 ### Partial
 
@@ -388,9 +389,7 @@ Not counted here:
 
 ### Missing
 
-| KEP | Title | Notes |
-|---|---|---|
-| [4210](https://kep.k8s.io/4210) | Maximum image GC age | gr8s has no image garbage collection at all: nothing calls CRI `RemoveImage`, and DiskPressure evicts Pods without freeing images. Not listed as a deliberate difference. |
+None.
 
 ### Not applicable
 

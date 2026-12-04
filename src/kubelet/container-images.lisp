@@ -167,3 +167,77 @@ containers that waited for it, each once."
                    (error 'container-image-pull-error :image image :message (image-pull-job-message job)))))
             (t (start-image-pull runtime manager image credentials requester)))))
       (error 'container-image-pending :message (format nil "Pulling image ~S" image)))))
+
+
+;;; Image garbage collection (KEP-4210)
+
+(defvar *image-gc-high-threshold* 85
+  "Image filesystem use, in percent, at which unused images are removed, as imageGCHighThresholdPercent.")
+
+(defvar *image-gc-low-threshold* 80
+  "Image filesystem use, in percent, that collection frees down to, as imageGCLowThresholdPercent.")
+
+(defvar *image-minimum-gc-age* 120
+  "Seconds an image is kept after it is first seen, however unused, as imageMinimumGCAge.")
+
+(defvar *image-maximum-gc-age* 0
+  "Seconds an image may go unused before it is removed regardless of disk use, as
+imageMaximumGCAge; 0 never removes an image for age alone.")
+
+(defvar *image-gc-records* (make-hash-table :test #'equal)
+  "Image ID -> (first-seen . last-used), in Unix seconds, as the kubelet's image manager tracks them.")
+
+(defvar *image-gc-last-run* 0
+  "When image garbage collection last ran, in Unix seconds.")
+
+(defun plan-image-garbage-collection (images in-use now &key used capacity (records *image-gc-records*))
+  "Return the IDs of IMAGES (id size pinned) to remove at NOW, as the kubelet's image manager decides:
+an image IN-USE by a container, pinned, or first seen less than *IMAGE-MINIMUM-GC-AGE* ago is kept;
+of the rest, those unused for longer than *IMAGE-MAXIMUM-GC-AGE* go, and while USED bytes of
+CAPACITY are at or over the high threshold, the least recently used go until enough is freed to
+reach the low threshold. RECORDS remembers when each image was first seen and last used."
+  (dolist (image images)
+    (let ((record (or (gethash (first image) records) (setf (gethash (first image) records) (cons now now)))))
+      (when (member (first image) in-use :test #'equal) (setf (cdr record) now))))
+  (loop for id being the hash-keys of records
+        unless (find id images :key #'first :test #'equal) collect id into gone
+        finally (dolist (id gone) (remhash id records)))
+  (let* ((candidates (sort (loop for (id size pinned) in images
+                                 for (first-seen . last-used) = (gethash id records)
+                                 unless (or pinned (member id in-use :test #'equal)
+                                            (< (- now first-seen) *image-minimum-gc-age*))
+                                   collect (list id size last-used))
+                           #'< :key #'third))
+         (aged (when (plusp *image-maximum-gc-age*)
+                 (loop for (id nil last-used) in candidates
+                       when (> (- now last-used) *image-maximum-gc-age*) collect id)))
+         (remove aged))
+    (when (and used capacity (plusp capacity) (>= (* 100 used) (* *image-gc-high-threshold* capacity)))
+      (let ((to-free (- used (floor (* *image-gc-low-threshold* capacity) 100)))
+            (freed (loop for (id size) in candidates when (member id aged :test #'equal) sum size)))
+        (loop for (id size) in candidates
+              while (< freed to-free)
+              unless (member id remove :test #'equal)
+                do (push id remove) (incf freed size))))
+    remove))
+
+(defun collect-unused-images (runtime &key (now (- (get-universal-time) 2208988800)) force)
+  "Remove the images PLAN-IMAGE-GARBAGE-COLLECTION picks on RUNTIME's node, at most every five
+minutes unless FORCE, as the kubelet's image manager runs. Returns how many were removed."
+  (when (and (typep runtime 'gr8s.runtime.containerd:containerd-runtime)
+             (or force (>= (- now *image-gc-last-run*) 300)))
+    (setf *image-gc-last-run* now)
+    (let* ((socket (containerd-runtime-socket-path runtime))
+           (images (gr8s.runtime.containerd::cri-list-images socket))
+           (in-use (remove nil (mapcar #'gr8s.runtime.containerd::cri-container-summary-image-ref
+                                       (gr8s.runtime.containerd::cri-list-containers socket)))))
+      (multiple-value-bind (used mountpoint) (ignore-errors (gr8s.runtime.containerd::cri-image-fs-usage socket))
+        (let ((removed 0))
+          (dolist (id (plan-image-garbage-collection
+                       images in-use now :used used
+                       :capacity (and (stringp mountpoint) (plusp (length mountpoint))
+                                      (gr8s.resources::filesystem-capacity-bytes mountpoint))))
+            (handler-case (progn (gr8s.runtime.containerd::cri-remove-image socket id) (incf removed))
+              (error (condition)
+                (format *error-output* "gr8s image garbage collection: removing ~A: ~A~%" id condition))))
+          removed)))))

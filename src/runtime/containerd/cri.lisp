@@ -56,7 +56,9 @@
 (defstruct cri-container-summary
   id
   state
-  labels)
+  labels
+  ;; The ID of the image the container runs, which keeps it from image garbage collection.
+  image-ref)
 
 (defun cri-protobuf-state (message)
   "Translate a decoded CRI enum state into its proto3 numeric representation."
@@ -493,7 +495,8 @@ container's lifecycle.stopSignal, or NIL for the image's."
                  (make-cri-container-summary
                   :id (gr8s.cri.v1::id container)
                   :state (cri-protobuf-state container)
-                  :labels (gr8s.cri.v1::labels container))))
+                  :labels (gr8s.cri.v1::labels container)
+                  :image-ref (gr8s.cri.v1::image-ref container))))
       (ag-grpc:channel-close channel))))
 
 (defun cri-start-container (socket-path container-id &key (timeout 30))
@@ -741,6 +744,53 @@ A task CRI lost track of is killed through containerd so the removal can finish.
               :timeout timeout)
            (ensure-cri-status "ImageStatus" status)
            (gr8s.cri.v1::image response))
+      (ag-grpc:channel-close channel))))
+
+(defun cri-list-images (socket-path &key (timeout 30))
+  "Return every local image as (id size pinned), sizes in bytes."
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+    (unwind-protect
+         (multiple-value-bind (response status)
+             (gr8s.cri.v1::image-service-list-images
+              (gr8s.cri.v1::make-image-service-stub channel)
+              (make-instance 'gr8s.cri.v1::list-images-request)
+              :timeout timeout)
+           (ensure-cri-status "ListImages" status)
+           (loop for image in (gr8s.cri.v1::images response)
+                 collect (list (gr8s.cri.v1::id image) (or (gr8s.cri.v1::size image) 0)
+                               (eq t (gr8s.cri.v1::pinned image)))))
+      (ag-grpc:channel-close channel))))
+
+(defun cri-remove-image (socket-path image-id &key (timeout 60))
+  "Remove the local image IMAGE-ID."
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+    (unwind-protect
+         (multiple-value-bind (response status)
+             (gr8s.cri.v1::image-service-remove-image
+              (gr8s.cri.v1::make-image-service-stub channel)
+              (make-instance 'gr8s.cri.v1::remove-image-request
+                             :image (make-instance 'gr8s.cri.v1::image-spec :image image-id))
+              :timeout timeout)
+           (declare (ignore response))
+           (ensure-cri-status "RemoveImage" status)
+           t)
+      (ag-grpc:channel-close channel))))
+
+(defun cri-image-fs-usage (socket-path &key (timeout 30))
+  "Return the image filesystem's used bytes and mount point, as ImageFsInfo reports its first one."
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+    (unwind-protect
+         (multiple-value-bind (response status)
+             (gr8s.cri.v1::image-service-image-fs-info
+              (gr8s.cri.v1::make-image-service-stub channel)
+              (make-instance 'gr8s.cri.v1::image-fs-info-request)
+              :timeout timeout)
+           (ensure-cri-status "ImageFsInfo" status)
+           (let ((usage (first (gr8s.cri.v1::image-filesystems response))))
+             (when usage
+               (values (let ((used (gr8s.cri.v1::used-bytes usage)))
+                         (if (realp used) used (and used (gr8s.cri.v1::value used))))
+                       (let ((id (gr8s.cri.v1::fs-id usage))) (and id (gr8s.cri.v1::mountpoint id)))))))
       (ag-grpc:channel-close channel))))
 
 (defun cri-image-present-p (socket-path image &key (timeout 30))

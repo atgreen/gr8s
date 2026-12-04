@@ -530,9 +530,15 @@ killer."
              (format nil "The node was low on resource: memory. Threshold ~D bytes, ~D available."
                      threshold available))
             (return-from node-pressure-evict pod)))))
+    ;; Unused images go every five minutes, and at once under disk pressure before any Pod is
+    ;; evicted, as the kubelet's image manager and eviction manager reclaim them (KEP-4210).
+    (ignore-errors (collect-unused-images (reconciler-runtime reconciler)))
     ;; Disk pressure evicts too, as the kubelet's eviction manager does for nodefs.available.
     (let ((available (funcall *node-disk-available-fn*)))
-      (when (and available (< available +disk-eviction-threshold-bytes+))
+      (when (and available (< available +disk-eviction-threshold-bytes+)
+                 (progn (ignore-errors (collect-unused-images (reconciler-runtime reconciler) :force t))
+                        (let ((after (funcall *node-disk-available-fn*)))
+                          (and after (< after +disk-eviction-threshold-bytes+)))))
         (let ((pod (select-disk-eviction-pod
                     (remove-if (lambda (pod)
                                  (or (deletion-requested-p pod)

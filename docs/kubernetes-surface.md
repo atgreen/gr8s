@@ -167,6 +167,13 @@ kubelet's defaults. `--container-log-max-size` (a quantity) and
 `--container-log-max-files` (at least 2), the kubelet's `containerLogMaxSize` and
 `containerLogMaxFiles`, change them.
 
+Unused images are garbage collected as the kubelet's image manager collects them: every five
+minutes, and before any Pod is evicted for disk pressure, the least recently used images go
+once the image filesystem is 85% full, until it is 80% full. An image in use by a container,
+a pinned one, or one first seen less than two minutes ago is kept. `--image-gc-high-threshold`
+and `--image-gc-low-threshold` change the percentages, and `--image-maximum-gc-age`, the
+kubelet's `imageMaximumGCAge` (such as `168h`), also removes images unused that long.
+
 `admissionregistration.k8s.io/v1` webhook configurations call their backends with
 AdmissionReview on API writes and Pod connections, over TLS verified against the
 `caBundle` and within `timeoutSeconds`, with rules, selectors, `failurePolicy`,
