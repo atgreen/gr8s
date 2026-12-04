@@ -444,6 +444,9 @@
            (catch-all (gethash "uid" (gethash "metadata" (gr8s.resources::get-core-resource store "flowschemas" nil "catch-all")))))
       (is (equal exempt (gr8s.apiserver::flowcontrol-classify store admin "/api/v1/pods" :get)))
       (is (equal catch-all (gr8s.apiserver::flowcontrol-classify store other "/healthz" :get)))
+      ;; catch-all distinguishes flows by user.
+      (is (equal (format nil "catch-all~Cfoo" (code-char 0))
+                 (nth-value 2 (gr8s.apiserver::flowcontrol-classify store other "/healthz" :get))))
       (check-core-status 201 "/apis/flowcontrol.apiserver.k8s.io/v1/prioritylevelconfigurations" :method :post
         :object (gr8s.resources::core-object "apiVersion" "flowcontrol.apiserver.k8s.io/v1" "kind" "PriorityLevelConfiguration"
                                    "metadata" (gr8s.resources::core-object "name" "test-level")
@@ -554,26 +557,75 @@
                                                               "queuing" (gr8s.resources::core-object "queues" 2 "queueLengthLimit" 3)))
                          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "exempt" "uid" "exempt")
                                             "spec" (gr8s.resources::core-object "type" "Exempt"))))))
-      (is (equal '(500 . 0) (gethash "big" limits)))
-      (is (equal '(100 . 6) (gethash "small" limits)))
+      (is (equal '(500 0 0 0) (gethash "big" limits)))
+      (is (equal '(100 2 3 2) (gethash "small" limits)))
       (is (null (gethash "exempt" limits)))))
   ;; One seat and no queue: the second request is refused with 429. The waiter below runs
   ;; in its own thread, so the level is a fresh one in the shared table.
   (let ((level (format nil "test-level-~A" (gr8s.store::generate-uid))))
-    (gr8s.apiserver::flowcontrol-acquire-seat level 1 0)
-    (handler-case (progn (gr8s.apiserver::flowcontrol-acquire-seat level 1 0) (is-false t "a second seat was given"))
+    (gr8s.apiserver::flowcontrol-acquire-seat level '(1 0 0 0))
+    (handler-case (progn (gr8s.apiserver::flowcontrol-acquire-seat level '(1 0 0 0)) (is-false t "a second seat was given"))
       (gr8s.model::kubernetes-error (condition) (is (= 429 (gr8s.model::kubernetes-error-status-code condition)))))
-    ;; With room in the queue, a waiter takes the seat when it is given back.
-    (let* ((taken nil)
-           (waiter (bt:make-thread (lambda () (gr8s.apiserver::flowcontrol-acquire-seat level 1 1) (setf taken t)))))
-      (is-true (wait-until (lambda () (= 1 (cdr (gethash level gr8s.apiserver::*flowcontrol-seats*)))) :timeout 5))
-      (is-false taken)
-      (gr8s.apiserver::flowcontrol-release-seat level)
-      (bt:join-thread waiter)
-      (is-true taken)
-      (is (equal '(1 . 0) (gethash level gr8s.apiserver::*flowcontrol-seats*)))
-      (gr8s.apiserver::flowcontrol-release-seat level)
-      (remhash level gr8s.apiserver::*flowcontrol-seats*))))
+    (gr8s.apiserver::flowcontrol-release-seat level '(1 0 0 0))
+    (remhash level gr8s.apiserver::*flowcontrol-seats*))
+  ;; With room in the queue, a waiter takes the seat when it is given back.
+  (let* ((level (format nil "test-level-~A" (gr8s.store::generate-uid)))
+         (entry '(1 1 1 1))
+         (first (gr8s.apiserver::flowcontrol-acquire-seat level entry "a"))
+         (taken nil)
+         (waiter (bt:make-thread (lambda () (setf taken (list (gr8s.apiserver::flowcontrol-acquire-seat level entry "a")))))))
+    (is-true (wait-until (lambda () (gr8s.apiserver::flowcontrol-waiting-p (gethash level gr8s.apiserver::*flowcontrol-seats*)))
+                         :timeout 5))
+    (is-false taken)
+    (gr8s.apiserver::flowcontrol-release-seat level entry first)
+    (bt:join-thread waiter)
+    (is-true taken)
+    (is (= 1 (gr8s.apiserver::flowcontrol-state-executing (gethash level gr8s.apiserver::*flowcontrol-seats*))))
+    (gr8s.apiserver::flowcontrol-release-seat level entry (first taken))
+    (is (= 0 (gr8s.apiserver::flowcontrol-state-executing (gethash level gr8s.apiserver::*flowcontrol-seats*))))
+    (remhash level gr8s.apiserver::*flowcontrol-seats*)))
+
+(test priority-levels-queue-flows-fairly
+  ;; Upstream's shuffle-sharding dealer: distinct queues, as its Deal computes them.
+  (is (equal '(3 1) (gr8s.apiserver::flowcontrol-deal-hand 7 4 2)))
+  (loop repeat 50
+        for hand = (gr8s.apiserver::flowcontrol-deal-hand (random (expt 2 64)) 64 8)
+        do (is (and (= 8 (length (remove-duplicates hand))) (every (lambda (card) (< -1 card 64)) hand))))
+  ;; One seat, four queues of two, hands of one: a busy flow fills only its own queue, and
+  ;; the freed seat goes to the queue with nothing running, though its request came later.
+  (let* ((level (format nil "test-level-~A" (gr8s.store::generate-uid)))
+         (entry '(1 4 2 1))
+         (queue-of (lambda (flow) (first (gr8s.apiserver::flowcontrol-deal-hand
+                                          (gr8s.apiserver::flowcontrol-flow-hash flow) 4 1))))
+         (busy "busy")
+         (other (loop for n from 0 for flow = (format nil "other-~D" n)
+                      unless (= (funcall queue-of flow) (funcall queue-of busy)) return flow))
+         (order '()) (order-lock (bt:make-lock))
+         (running (gr8s.apiserver::flowcontrol-acquire-seat level entry busy)))
+    (flet ((request (flow)
+             (bt:make-thread
+              (lambda ()
+                (let ((index (gr8s.apiserver::flowcontrol-acquire-seat level entry flow)))
+                  (bt:with-lock-held (order-lock) (push flow order))
+                  (gr8s.apiserver::flowcontrol-release-seat level entry index)))))
+           (waiting ()
+             (bt:with-lock-held (gr8s.apiserver::*flowcontrol-seats-lock*)
+               (loop for queue being the hash-values of (gr8s.apiserver::flowcontrol-state-queues
+                                                         (gethash level gr8s.apiserver::*flowcontrol-seats*))
+                     sum (length (gr8s.apiserver::flowcontrol-queue-waiting queue))))))
+      (let ((threads (list (request busy) (request busy))))
+        (is-true (wait-until (lambda () (= 2 (waiting))) :timeout 5))
+        ;; Its queue is full: the busy flow's next request is refused...
+        (handler-case (progn (gr8s.apiserver::flowcontrol-acquire-seat level entry busy) (is-false t "the busy flow's queue overflowed"))
+          (gr8s.model::kubernetes-error (condition) (is (= 429 (gr8s.model::kubernetes-error-status-code condition)))))
+        ;; ...while another flow still gets a place, and goes first.
+        (push (request other) threads)
+        (is-true (wait-until (lambda () (= 3 (waiting))) :timeout 5))
+        (gr8s.apiserver::flowcontrol-release-seat level entry running)
+        (mapc #'bt:join-thread threads)
+        (is (equal other (car (last order))))
+        (is (= 3 (length order)))))
+    (remhash level gr8s.apiserver::*flowcontrol-seats*)))
 
 (test policies-deny-before-storage-reports-a-name-in-use
   ;; Upstream's storage reports AlreadyExists only after validating admission has run.

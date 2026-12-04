@@ -385,6 +385,7 @@ NIL to disable API audit logging. Bound by serve from --audit-log-path.")
     (unwind-protect
          (handler-case
              (let* ((*flowcontrol-request-level* nil)
+                    (*flowcontrol-request-flow* nil)
                     (store (acceptor-store acceptor))
                     ;; Authentication, flow control and RBAC all read the store,
                     ;; before the request is routed and takes its lease. Token
