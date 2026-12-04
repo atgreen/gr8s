@@ -9,6 +9,17 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- A node can be added by pasting one command. Create a `NodeJoin`
+  (`gr8s.io/v1`, create-only) named after the new node, or use **Add node** in the
+  new Nodes tab of `gr8s dashboard`. Its `status.command` is a script to run as root
+  on the new machine. It downloads the release the control plane runs, checks the
+  executable against the control plane's own SHA-256 and the scripts against
+  digests built into gr8s, and runs `install.sh` as an agent. The single-use join
+  token goes into a mode-0600 file. The token lasts an hour unless `spec.ttlSeconds`
+  says otherwise (60 seconds to a day). The Nodes tab lists the nodes and shows the
+  new one join and turn Ready. Previously a worker needed `gr8s join-token` run as
+  root on the server and the install command written by hand.
+
 - `gr8s serve --tracing-config-file` turns on API server tracing (KEP-647), as
   kube-apiserver's flag does. The file is a `TracingConfiguration` with an OTLP/gRPC
   collector `endpoint` and `samplingRatePerMillion`. Each API request gets a

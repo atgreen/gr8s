@@ -58,6 +58,9 @@
                                     (core-object "name" "patchrollouts" "singularName" "patchrollout"
                                                  "namespaced" nil "kind" "PatchRollout"
                                                  "verbs" #("create" "get" "list"))
+                                    (core-object "name" "nodejoins" "singularName" "nodejoin"
+                                                 "namespaced" nil "kind" "NodeJoin"
+                                                 "verbs" #("create"))
                                     (core-object "name" "controlplanemembers"
                                                  "singularName" "controlplanemember"
                                                  "namespaced" nil "kind" "ControlPlaneMember"

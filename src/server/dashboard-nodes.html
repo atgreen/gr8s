@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gr8s nodes</title>
+<style>
+:root { --bg: #ffffff; --panel: #f6f7f9; --line: #d9dde3; --text: #24292f; --muted: #6b7481; --accent: #1f6feb;
+  --bad: #cf222e; --good: #1a7f37; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #15181d; --panel: #1d2026; --line: #343a44; --text: #d6dae0; --muted: #9aa3ae; --accent: #58a6ff;
+    --bad: #ff7b72; --good: #3fb950; }
+}
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
+  background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 13px; font-weight: 600; margin: 0; }
+input, select, button { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; padding: 3px 8px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { cursor: default; opacity: .5; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#status { margin-left: auto; color: var(--muted); }
+.bad { color: var(--bad); }
+.good { color: var(--good); }
+main { padding: 12px; max-width: 110ch; }
+section { border: 1px solid var(--line); border-radius: 6px; padding: 12px; margin-bottom: 12px; }
+section h2 { font-size: 13px; margin: 0 0 8px; }
+form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hint { color: var(--muted); margin: 8px 0 0; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 8px; margin: 8px 0;
+  overflow-x: auto; max-height: 40vh; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; }
+tr.new td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Nodes</h1>
+  <button id="add" class="primary">Add node</button>
+  <span id="status" role="status"></span>
+</header>
+<main>
+  <section id="adding" hidden>
+    <h2>Add a node</h2>
+    <form id="form">
+      <label for="name">Name</label>
+      <input id="name" required autocomplete="off" spellcheck="false" placeholder="worker-3"
+             pattern="[a-z0-9]([a-z0-9.\-]*[a-z0-9])?" maxlength="253"
+             title="Lowercase letters, digits, - and ., starting and ending with a letter or digit">
+      <label for="ttl">Command works for</label>
+      <select id="ttl">
+        <option value="900">15 minutes</option>
+        <option value="3600" selected>1 hour</option>
+        <option value="86400">1 day</option>
+      </select>
+      <button id="create" class="primary">Get the command</button>
+      <button id="cancel" type="button">Cancel</button>
+    </form>
+    <p class="hint">The new machine needs Linux with systemd, curl and sha256sum, and must reach the control plane.
+      The command installs the cluster's own gr8s release there and joins it as this node.</p>
+    <div id="result" hidden>
+      <p id="instructions"></p>
+      <pre id="command"></pre>
+      <div class="row">
+        <button id="copy">Copy</button>
+        <span id="progress" role="status"></span>
+      </div>
+    </div>
+  </section>
+  <section>
+    <table>
+      <thead><tr><th>Name</th><th>Ready</th><th>Version</th><th>Address</th><th>Age</th></tr></thead>
+      <tbody id="nodes"></tbody>
+    </table>
+  </section>
+</main>
+<script>
+"use strict";
+const base = location.pathname.replace(/[^/]*$/, "");
+const $ = (id) => document.getElementById(id);
+// The node an Add is waiting for, and when its command stops working.
+let waiting = null;
+let timer = null;
+
+function status(text, bad) { $("status").textContent = text; $("status").className = bad ? "bad" : ""; }
+function progress(text, tone) { $("progress").textContent = text; $("progress").className = tone || ""; }
+
+function age(created) {
+  const seconds = Math.max(0, (Date.now() - Date.parse(created)) / 1000);
+  if (!isFinite(seconds)) return "";
+  if (seconds < 120) return Math.round(seconds) + "s";
+  if (seconds < 7200) return Math.round(seconds / 60) + "m";
+  if (seconds < 172800) return Math.round(seconds / 3600) + "h";
+  return Math.round(seconds / 86400) + "d";
+}
+
+function cell(row, text, tone) {
+  const td = row.insertCell();
+  td.textContent = text;
+  if (tone) td.className = tone;
+}
+
+function render(nodes) {
+  const body = $("nodes");
+  body.replaceChildren();
+  for (const node of nodes.sort((a, b) => a.name.localeCompare(b.name))) {
+    const row = body.insertRow();
+    if (waiting && node.name === waiting.name) row.className = "new";
+    cell(row, node.name);
+    cell(row, node.ready === "True" ? "Ready" : node.ready === "False" ? "Not ready" : "Unknown",
+         node.ready === "True" ? "good" : "bad");
+    cell(row, node.version);
+    cell(row, node.address);
+    cell(row, age(node.created));
+  }
+  if (!nodes.length) {
+    const row = body.insertRow();
+    cell(row, "No nodes yet.");
+    row.cells[0].colSpan = 5;
+  }
+}
+
+function follow(nodes) {
+  if (!waiting) return;
+  const node = nodes.find((n) => n.name === waiting.name);
+  if (node && node.ready === "True") {
+    progress(waiting.name + " has joined and is Ready.", "good");
+    waiting = null;
+  } else if (node) {
+    progress(waiting.name + " has joined; waiting for it to be Ready…");
+  } else if (Date.now() > waiting.expires) {
+    progress("The command has expired without " + waiting.name + " joining. Get a new one.", "bad");
+    waiting = null;
+  } else {
+    progress("Waiting for " + waiting.name + " to join…");
+  }
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const response = await fetch(base + "nodes");
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || response.statusText);
+    render(body.nodes);
+    follow(body.nodes);
+    status(body.nodes.length + (body.nodes.length === 1 ? " node" : " nodes"));
+  } catch (error) {
+    status("Could not list the nodes: " + error.message, true);
+  }
+  // Quickly while a node is on its way, slowly otherwise.
+  timer = setTimeout(refresh, waiting ? 3000 : 15000);
+}
+
+$("add").onclick = () => {
+  $("adding").hidden = false;
+  $("name").focus();
+};
+
+$("cancel").onclick = () => {
+  $("adding").hidden = true;
+  $("result").hidden = true;
+  waiting = null;
+};
+
+$("form").onsubmit = async (event) => {
+  event.preventDefault();
+  const name = $("name").value.trim();
+  $("create").disabled = true;
+  $("result").hidden = true;
+  status("Asking the cluster for a command to join " + name + "…");
+  try {
+    const response = await fetch(base + "join?name=" + encodeURIComponent(name) +
+                                 "&ttl=" + encodeURIComponent($("ttl").value), { method: "POST" });
+    const join = await response.json();
+    if (!response.ok) throw new Error(join.error || response.statusText);
+    const expires = new Date(join.expiresAt);
+    $("instructions").textContent = "Run this as root on the new machine (" + join.architecture +
+      ", able to reach " + join.servers.join(" or ") + "). It installs gr8s " + join.version +
+      " and joins as " + name + ". It works once, until " + expires.toLocaleString() + ".";
+    $("command").textContent = join.command;
+    $("result").hidden = false;
+    $("copy").textContent = "Copy";
+    waiting = { name, expires: expires.getTime() };
+    status("");
+    refresh();
+  } catch (error) {
+    status("Could not add " + name + ": " + error.message, true);
+  } finally {
+    $("create").disabled = false;
+  }
+};
+
+$("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("command").textContent);
+    $("copy").textContent = "Copied";
+  } catch {
+    // No clipboard here (an insecure context or a refusal): select it to copy by hand.
+    const range = document.createRange();
+    range.selectNodeContents($("command"));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    $("copy").textContent = "Selected: copy it";
+  }
+};
+
+refresh();
+</script>
+</body>
+</html>
