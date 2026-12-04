@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- DRA device taints take effect as upstream (KEP-5055): a DeviceTaintRule taints the
+  devices its `deviceSelector` names, so the scheduler avoids them unless a request
+  tolerates the taint, and a NoExecute taint on an allocated device evicts the Pods using
+  it that don't tolerate it, after any `tolerationSeconds`, with the `DisruptionTarget`
+  reason `DeletionByDeviceTaintManager`. Rules had no effect, and nothing evicted.
 - Nodes garbage collect unused images, as the kubelet's image manager does (KEP-4210):
   every five minutes, and before any Pod is evicted for disk pressure, the least recently
   used go once the image filesystem is 85% full, until 80%; in-use, pinned and newly seen

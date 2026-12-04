@@ -219,6 +219,105 @@ as one zone. A one-node cluster whose agent is gone therefore keeps its Pods."
          (or (= down (length agents))
              (and (> down 2) (<= (length agents) 50) (>= (/ down (length agents)) 55/100))))))
 
+;;; DRA device taints (KEP-5055)
+
+(defun device-taint-rule-taints (store driver pool device &optional (rules (list-core-resources store "devicetaintrules")))
+  "Return the taints DeviceTaintRules put on DRIVER's DEVICE in POOL: those whose deviceSelector's
+driver, pool and device, each when set, all name it. RULES saves reading them again per device."
+  (loop for rule in rules
+        for spec = (gethash "spec" rule (core-object))
+        for selector = (gethash "deviceSelector" spec (core-object))
+        when (and (hash-table-p (gethash "taint" spec))
+                  (loop for (field value) in (list (list "driver" driver) (list "pool" pool) (list "device" device))
+                        always (let ((wanted (gethash field selector)))
+                                 (or (member wanted '(nil null "") :test #'equal) (equal wanted value)))))
+          collect (gethash "taint" spec)))
+
+(defun allocated-device-taints (store driver pool device)
+  "Return DEVICE's taints: those its ResourceSlice publishes and those DeviceTaintRules add."
+  (append (loop for slice in (list-core-resources store "resourceslices")
+                for spec = (gethash "spec" slice (core-object))
+                when (and (equal driver (gethash "driver" spec))
+                          (equal pool (gethash "name" (gethash "pool" spec (core-object)))))
+                  append (let ((entry (find device (gethash "devices" spec #()) :test #'equal
+                                            :key (lambda (entry) (gethash "name" entry)))))
+                           (and entry (coerce (gethash "taints" entry #()) 'list))))
+          (device-taint-rule-taints store driver pool device)))
+
+(defun claim-request-tolerations (claim request)
+  "Return the tolerations of CLAIM's REQUEST, a request name or request/subrequest."
+  (let* ((slash (position #\/ request))
+         (name (if slash (subseq request 0 slash) request))
+         (entry (find name (gethash "requests" (gethash "devices" (gethash "spec" claim (core-object)) (core-object)) #())
+                      :test #'equal :key (lambda (entry) (gethash "name" entry))))
+         (body (cond ((null entry) nil)
+                     (slash (find (subseq request (1+ slash)) (gethash "firstAvailable" entry #()) :test #'equal
+                                  :key (lambda (sub) (gethash "name" sub))))
+                     (t (gethash "exactly" entry)))))
+    (if (hash-table-p body) (gethash "tolerations" body #()) #())))
+
+(defun no-execute-toleration-seconds (tolerations taints)
+  "Return how long TOLERATIONS let a consumer stay despite TAINTS: NIL forever, otherwise seconds,
+0 for at once, as the taint eviction controllers decide."
+  (let ((seconds nil))
+    (dolist (taint taints seconds)
+      (when (equal "NoExecute" (gethash "effect" taint))
+        (let ((matching (remove-if-not (lambda (toleration) (toleration-matches-taint-p toleration taint))
+                                       (coerce tolerations 'list))))
+          (unless matching (return-from no-execute-toleration-seconds 0))
+          (dolist (toleration matching)
+            (let ((limit (gethash "tolerationSeconds" toleration)))
+              (when (integerp limit)
+                (setf seconds (if seconds (min seconds (max 0 limit)) (max 0 limit)))))))))))
+
+(defvar *device-taint-timers* (make-hash-table :test #'equal)
+  "When a NoExecute device taint was first noticed against a claim's device, for taints that carry
+no timeAdded.")
+
+(defun reconcile-device-taint-evictions (reconciler &optional (now (funcall *pod-deletion-clock*)))
+  "Evict the Pods using an allocated device a NoExecute taint they don't tolerate covers, as upstream's
+device taint eviction controller does (KEP-5055): at once, or once a toleration's tolerationSeconds
+have passed since the taint was added."
+  (let ((store (reconciler-store reconciler)) (live nil))
+    (dolist (claim (list-core-resources store "resourceclaims"))
+      (let* ((status (gethash "status" claim (core-object)))
+             (results (gethash "results" (gethash "devices" (gethash "allocation" status (core-object)) (core-object)) #()))
+             (namespace (gethash "namespace" (gethash "metadata" claim))))
+        (loop for result across results
+              for taints = (allocated-device-taints store (gethash "driver" result) (gethash "pool" result)
+                                                    (gethash "device" result))
+              for seconds = (no-execute-toleration-seconds
+                             (claim-request-tolerations claim (gethash "request" result "")) taints)
+              when seconds
+                do (let* ((key (list (gethash "uid" (gethash "metadata" claim)) (gethash "driver" result)
+                                     (gethash "pool" result) (gethash "device" result)))
+                          (added (loop for taint in taints
+                                       for stamp = (and (equal "NoExecute" (gethash "effect" taint))
+                                                        (ignore-errors (pod-deletion-time (gethash "timeAdded" taint))))
+                                       when stamp minimize stamp))
+                          (noticed (or added (gethash key *device-taint-timers*)
+                                       (setf (gethash key *device-taint-timers*) now))))
+                     (push key live)
+                     (when (>= now (+ noticed seconds))
+                       (loop for consumer across (gethash "reservedFor" status #())
+                             when (equal "pods" (gethash "resource" consumer))
+                               do (let ((pod (ignore-errors (get-pod store namespace (gethash "name" consumer)))))
+                                    (when (and pod (equal (pod-uid pod) (gethash "uid" consumer))
+                                               (not (deletion-requested-p pod)))
+                                      (handler-case
+                                          (progn
+                                            (record-pod-disruption-target
+                                             store pod "DeletionByDeviceTaintManager"
+                                             "Device Taint manager: deleting due to NoExecute taint")
+                                            (delete-controller-pod reconciler namespace (pod-name pod)
+                                                                   "device-taint-eviction-controller"
+                                                                   :uid (pod-uid pod)))
+                                        (kubernetes-error (condition)
+                                          (unless (member (kubernetes-error-status-code condition) '(404 409))
+                                            (error condition))))))))))))
+    (loop for key in (loop for key being the hash-keys of *device-taint-timers* collect key)
+          unless (member key live :test #'equal) do (remhash key *device-taint-timers*))))
+
 (defun reconcile-node-taint-evictions (reconciler &optional (now (funcall *pod-deletion-clock*)))
   "Evict Pods that NoExecute taints no longer allow, forgetting timers of Pods they no longer affect."
   (let* ((store (reconciler-store reconciler))

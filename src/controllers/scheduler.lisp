@@ -755,9 +755,10 @@ claim controller removes it when it deallocates the claim.")
                ((equal operator "Exists") t)
                (t nil)))))
 
-(defun dra-device-tolerated-p (device exact)
-  "Return whether EXACT tolerates DEVICE's scheduling taints."
-  (loop for taint across (gethash "taints" device #())
+(defun dra-device-tolerated-p (device exact &optional rule-taints)
+  "Return whether EXACT tolerates DEVICE's scheduling taints and RULE-TAINTS, those DeviceTaintRules
+put on it (KEP-5055)."
+  (loop for taint across (concatenate 'vector (gethash "taints" device #()) rule-taints)
         always (or (not (member (gethash "effect" taint)
                                 '("NoSchedule" "NoExecute") :test #'equal))
                    (loop for toleration across (gethash "tolerations" exact #())
@@ -803,7 +804,8 @@ claim controller removes it when it deallocates the claim.")
                          (concatenate 'vector
                                       (gethash "selectors" (gethash "spec" class) #())
                                       (gethash "selectors" exact #()))))
-         (matching nil))
+         (matching nil)
+         (rules (gr8s.resources::list-core-resources store "devicetaintrules")))
     (unless (and class selectors (member mode '("ExactCount" "All") :test #'equal))
       (return-from dra-map-exact-request-options-unlocked nil))
     (dolist (slice (dra-current-complete-slices-unlocked store node))
@@ -818,7 +820,8 @@ claim controller removes it when it deallocates the claim.")
                                   (dra-device-consumed-capacity
                                    driver device usage exact))
               when (and (dra-device-available-on-node-p slice device node)
-                        (dra-device-tolerated-p device exact)
+                        (dra-device-tolerated-p device exact
+                                                (gr8s.resources::device-taint-rule-taints store driver pool name rules))
                         (dra-device-matches-selectors-p driver device selectors)
                         (or (not multiple) consumed))
                 do (push (list driver pool name usage device consumed) matching))))

@@ -767,6 +767,7 @@ lastUpdateTime is older than the deadline. Without progress or a change the cond
       (reconcile-jobs reconciler)
       (reconcile-disruption-budgets reconciler)
       (reconcile-node-taint-evictions reconciler)
+      (gr8s.resources::reconcile-device-taint-evictions reconciler)
       (reconcile-cronjobs reconciler)
       (loop for (resource . reconcile) in *workload-reconcilers*
             do (dolist (object (list-core-resources store resource))

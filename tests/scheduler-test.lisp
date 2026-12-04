@@ -1672,3 +1672,78 @@
                (gr8s.network::converge-host-port-forwarders forwarders store)
                (is (zerop (hash-table-count forwarders))))
           (gr8s.network::stop-host-port-forwarders forwarders))))))
+
+;; KEP-5055: DeviceTaintRules taint the devices they select; NoExecute ones evict their consumers.
+(test device-taint-rules-steer-scheduling-and-evict
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (let ((node (make-test-node "worker-a" "node-a" "10.64.0.0/20")))
+      (gr8s.controllers::register-node store node)
+      (gr8s.controllers::mark-node-ready store "worker-a" 100))
+    (gr8s.resources::create-core-resource
+     store "deviceclasses"
+     (gr8s.resources::core-object "apiVersion" "resource.k8s.io/v1" "kind" "DeviceClass"
+                                  "metadata" (gr8s.resources::core-object "name" "accelerator")
+                                  "spec" (gr8s.resources::core-object "selectors" #()))
+     nil)
+    (gr8s.resources::create-core-resource
+     store "resourceslices"
+     (gr8s.resources::core-object
+      "apiVersion" "resource.k8s.io/v1" "kind" "ResourceSlice"
+      "metadata" (gr8s.resources::core-object "name" "devices")
+      "spec" (gr8s.resources::core-object
+              "driver" "devices.example.com"
+              "pool" (gr8s.resources::core-object "name" "pool" "generation" 1 "resourceSliceCount" 1)
+              "nodeName" "worker-a"
+              "devices" (vector (gr8s.resources::core-object "name" "gpu-0")
+                                (gr8s.resources::core-object "name" "gpu-1")
+                                (gr8s.resources::core-object "name" "gpu-2"))))
+     nil)
+    (flet ((rule (name device effect)
+             (gr8s.resources::create-core-resource
+              store "devicetaintrules"
+              (gr8s.resources::core-object
+               "apiVersion" "resource.k8s.io/v1" "kind" "DeviceTaintRule"
+               "metadata" (gr8s.resources::core-object "name" name)
+               "spec" (gr8s.resources::core-object
+                       "deviceSelector" (gr8s.resources::core-object "driver" "devices.example.com" "pool" "pool" "device" device)
+                       "taint" (gr8s.resources::core-object "key" "health" "value" "bad" "effect" effect)))
+              nil))
+           (claim (name &optional tolerations)
+             (gr8s.resources::create-core-resource
+              store "resourceclaims"
+              (gr8s.resources::core-object
+               "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+               "metadata" (gr8s.resources::core-object "name" name)
+               "spec" (gr8s.resources::core-object
+                       "devices" (gr8s.resources::core-object
+                                  "requests" (vector (gr8s.resources::core-object
+                                                      "name" "gpu"
+                                                      "exactly" (gr8s.resources::core-object
+                                                                 "deviceClassName" "accelerator"
+                                                                 "allocationMode" "ExactCount" "count" 1
+                                                                 "tolerations" (or tolerations #())))))))
+              "default"))
+           (device (name)
+             (let ((claim (gr8s.resources::get-core-resource store "resourceclaims" "default" name)))
+               (gethash "device" (aref (gethash "results" (gethash "devices" (gethash "allocation" (gethash "status" claim)))) 0))))
+           (deleting-p (name)
+             ;; With no containers to stop, an evicted Pod may already be gone.
+             (let ((pod (ignore-errors (get-pod store "default" name))))
+               (or (null pod) (gr8s.kubelet::deletion-requested-p pod)))))
+      ;; A NoSchedule rule on gpu-0 keeps the scheduler off it.
+      (rule "drain" "gpu-0" "NoSchedule")
+      (claim "first")
+      (claim "patient" (vector (gr8s.resources::core-object "key" "health" "operator" "Exists"
+                                                            "effect" "NoExecute" "tolerationSeconds" 3600)))
+      (is-true (gr8s.controllers::schedule-pod store (create-pod store (dra-test-pod "first" "first"))))
+      (is (equal "gpu-1" (device "first")))
+      (is-true (gr8s.controllers::schedule-pod store (create-pod store (dra-test-pod "patient" "patient"))))
+      (is (equal "gpu-2" (device "patient")))
+      ;; NoExecute rules on gpu-1 and gpu-2: the untolerating consumer goes at once, the other waits.
+      (rule "evict-1" "gpu-1" "NoExecute")
+      (rule "evict-2" "gpu-2" "NoExecute")
+      (let ((reconciler (gr8s.kubelet::make-reconciler store (make-fake-runtime))))
+        (gr8s.resources::reconcile-device-taint-evictions reconciler)
+        (is-true (deleting-p "first"))
+        (is-false (deleting-p "patient"))))))
