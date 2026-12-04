@@ -72,6 +72,7 @@
                                            (:file "csi-v1-generated")
                                            (:file "pluginregistration-v1-generated")
                                            (:file "dra-v1-generated")
+                                           (:file "otlp-trace-v1-generated")
                                            (:file "deviceplugin-v1beta1-generated")
                                            (:file "kms-v2-generated")
                                            (:file "podresources-v1-generated")
@@ -385,6 +386,12 @@
                              (:file "kubelet/local-resource-server")
                              (:file "kubelet/pod-resources")
                              (:file "agent/pod-pool")
+                             (:module "otel"
+                              :serial t
+                              :components ((:file "package")
+                                           (:file "traces")
+                                           (:file "apiserver-tracing")
+                                           (:file "logs")))
                              (:module "apiserver"
                               :serial t
                               :components ((:file "integration")
@@ -435,11 +442,6 @@
                                            (:file "leader-relay")
                                            (:file "kubelet-server")
                                            ))
-                             (:module "otel"
-                              :serial t
-                              :components ((:file "package")
-                                           (:file "traces")
-                                           (:file "logs")))
                              (:module "controllers"
                               :serial t
                               :components ((:file "integration")

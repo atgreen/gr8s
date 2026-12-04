@@ -135,6 +135,7 @@ called only then, gives its Pod's labels."
   "Prometheus text for the OTLP exporters' counters."
   (with-output-to-string (out)
     (loop for (queue metric help) in `((,*span-queue* "gr8s_otel_spans_total" "Spans")
+                                       (,*apiserver-span-queue* "gr8s_otel_apiserver_spans_total" "API server spans")
                                        (,*log-queue* "gr8s_otel_log_records_total" "Flow log records"))
           do (bt:with-lock-held ((otel-queue-lock queue))
                (format out "# HELP ~A ~A the OTLP exporter sent, dropped from a full queue, or lost to a failed export.~%# TYPE ~A counter~%~{~A{result=\"~(~A~)\"} ~D~%~}"

@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8s serve --tracing-config-file` turns on API server tracing (KEP-647), as
+  kube-apiserver's flag does. The file is a `TracingConfiguration` with an OTLP/gRPC
+  collector `endpoint` and `samplingRatePerMillion`. Each API request gets a
+  `KubernetesAPI` span that joins the caller's `traceparent`, and spans are exported
+  in batches. Previously the API server made no spans and ignored `traceparent`.
 - The kubelet answers node log queries (KEP-2258) when `gr8s serve` or `gr8s agent` is
   given `--enable-system-log-query true`, upstream's `enableSystemLogQuery`:
   `/api/v1/nodes/<node>/proxy/logs/?query=kubelet` reads a service's journal, or its log
