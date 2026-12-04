@@ -7,6 +7,17 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A `kubernetes.io/service-account-token` Secret created by hand is filled in, as
+  upstream's tokens controller fills it (KEP-2799): a non-expiring token, `ca.crt` and
+  `namespace`. The token authenticates to the API server only while its Secret exists,
+  holds that token and isn't marked `kubernetes.io/legacy-token-invalid-since`, and while
+  its service account is the same one; each day it is used is recorded in
+  `kubernetes.io/legacy-token-last-used`. Deleting the Secret revokes the token, and a
+  token Secret whose account is deleted or replaced is deleted. The Secret was stored
+  but never filled in.
+
 ## [v1.37.2-gr8s.26] — 2026-12-04
 
 ### Added
@@ -18,14 +29,6 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
-- A `kubernetes.io/service-account-token` Secret created by hand is filled in, as
-  upstream's tokens controller fills it (KEP-2799): a non-expiring token, `ca.crt` and
-  `namespace`. The token authenticates to the API server only while its Secret exists,
-  holds that token and isn't marked `kubernetes.io/legacy-token-invalid-since`, and while
-  its service account is the same one; each day it is used is recorded in
-  `kubernetes.io/legacy-token-last-used`. Deleting the Secret revokes the token, and a
-  token Secret whose account is deleted or replaced is deleted. The Secret was stored
-  but never filled in.
 - The kubelet Summary API (`/stats/summary`) reports the node's pressure stall
   information, as upstream (KEP-4205): `psi` on its `cpu` and `memory`, and an `io`
   section, from `/proc/pressure`; `only_cpu_and_memory` leaves `io` out.
