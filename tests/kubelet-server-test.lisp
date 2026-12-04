@@ -364,3 +364,97 @@ case-insensitive scheme matching."
                    (is (= 404 (kubelet-test-get pki port "/logs/../etc/passwd" :client credentials)))))
             (gr8s.apiserver::stop-kubelet-server server)
             (setf gr8s.apiserver::*kubelet-log-directory* saved)))))))
+
+(test node-log-query-parses-and-validates-as-upstream
+  ;; KEP-2258: newNodeLogQuery and nodeLogQuery.validate.
+  (flet ((parse (&rest pairs) (gr8s.apiserver::parse-node-log-query
+                               (loop for (name value) on pairs by #'cddr collect (cons name value)))))
+    ;; No option it knows is the file server's request.
+    (multiple-value-bind (query errors) (parse "other" "x")
+      (is (null query)) (is (null errors)))
+    (let ((query (parse "query" "kubelet" "query" "/messages" "tailLines" "5" "boot" "-1")))
+      (is (equal '("kubelet") (gr8s.apiserver::node-log-query-services query)))
+      (is (equal '("/messages") (gr8s.apiserver::node-log-query-files query)))
+      (is (= 5 (gr8s.apiserver::node-log-query-tail-lines query)))
+      (is (= -1 (gr8s.apiserver::node-log-query-boot query))))
+    (multiple-value-bind (query errors) (parse "query" "  ")
+      (is (null query))
+      (is (search "query cannot be empty" (first errors))))
+    (multiple-value-bind (query errors) (parse "sinceTime" "yesterday" "tailLines" "x")
+      (is (null query))
+      (is (= 2 (length errors)))
+      (is (search "sinceTime: Invalid value: \"yesterday\": invalid time format" (first errors))))
+    (flet ((invalid (&rest pairs)
+             (gr8s.apiserver::validate-node-log-query (apply #'parse pairs))))
+      (is (null (invalid "query" "kubelet" "tailLines" "3")))
+      (is (search "cannot be empty with options" (first (invalid "tailLines" "3"))))
+      (is (search "cannot specify a file and service" (first (invalid "query" "kubelet" "query" "/messages"))))
+      (is (search "unsafe characters" (first (invalid "query" "kube;let"))))
+      (is (search "cannot be less than 0" (first (invalid "query" "kubelet" "tailLines" "-2"))))
+      (is (search "must be less than 1" (first (invalid "query" "kubelet" "boot" "1"))))
+      (is (search "must be after `sinceTime`"
+                  (first (invalid "query" "kubelet" "sinceTime" "2026-01-02T00:00:00Z" "untilTime" "2026-01-01T00:00:00Z"))))
+      (is (search "invalid regex" (first (invalid "query" "kubelet" "pattern" "(")))))
+    (is (equal '("--utc" "--no-pager" "--output=short-precise" "--since=2026-01-02 03:04:05 UTC"
+                 "--pager-end" "--lines=7" "--unit=kubelet" "--grep=fail" "--boot" "0")
+               (gr8s.apiserver::journalctl-arguments
+                (parse "query" "kubelet" "sinceTime" "2026-01-02T03:04:05Z" "tailLines" "7" "pattern" "fail" "boot" "0")
+                '("kubelet"))))))
+
+(test kubelet-answers-node-log-queries-when-enabled
+  ;; enableSystemLogQuery: off, a query is the file server's; on, it reads the journal or a file.
+  (with-kubelet-test-pki (pki directory)
+    (gr8s.apiserver::issue-kubelet-credentials pki directory "node-a" '("127.0.0.1"))
+    (let ((logs (uiop:ensure-directory-pathname (merge-pathnames "var-log/" directory)))
+          (journalctl (merge-pathnames "journalctl" directory)))
+      (ensure-directories-exist (merge-pathnames "containerd/.keep" logs))
+      (with-open-file (out (merge-pathnames "messages" logs) :direction :output) (write-string "booted" out))
+      (with-open-file (out (merge-pathnames "containerd/containerd.log" logs) :direction :output) (write-string "shim up" out))
+      (with-open-file (out journalctl :direction :output)
+        (format out "#!/bin/sh~%if [ \"$1\" = --field ]; then echo kubelet.service; else echo \"journal $*\"; fi~%"))
+      (sb-posix:chmod (namestring journalctl) #o755)
+      (multiple-value-bind (certificate key) (gr8s.apiserver::kubelet-credential-paths directory)
+        (let* ((saved (list gr8s.apiserver::*kubelet-log-directory* gr8s.apiserver::*kubelet-journalctl*
+                            gr8s.apiserver::*kubelet-enable-system-log-query*))
+               (server (progn
+                         (setf gr8s.apiserver::*kubelet-log-directory* logs
+                               gr8s.apiserver::*kubelet-journalctl* (namestring journalctl))
+                         (gr8s.apiserver::start-kubelet-server
+                          :address "127.0.0.1" :port 0 :certificate certificate :key key :node-name "node-a"
+                          :auth (gr8s.apiserver::make-kubelet-auth :client-ca (gr8s.security::cluster-pki-ca-certificate pki)
+                                                                   :review (kubelet-test-review (list nil)))
+                          :stats-function #'kubelet-test-node-stats)))
+               (port (hunchentoot:acceptor-port server)))
+          (unwind-protect
+               (multiple-value-bind (client client-key) (gr8s.apiserver::ensure-apiserver-kubelet-client-credentials pki)
+                 (flet ((query-get (path) (kubelet-test-get pki port path :client (list client client-key))))
+                   ;; Off by default: the query is ignored and the listing served.
+                   (multiple-value-bind (code text) (query-get "/logs/?query=kubelet")
+                     (is (= 200 code))
+                     (is (search "<a href=\"messages\">" text)))
+                   (setf gr8s.apiserver::*kubelet-enable-system-log-query* t)
+                   (multiple-value-bind (code text type) (query-get "/logs/?query=kubelet&tailLines=3")
+                     (is (= 200 code))
+                     (is (equal "text/plain; charset=utf-8" type))
+                     (is (search "journal --utc --no-pager --output=short-precise --pager-end --lines=3 --unit=kubelet" text)))
+                   ;; A service the journal lacks is read from its log file.
+                   (multiple-value-bind (code text) (query-get "/logs/?query=containerd")
+                     (is (= 200 code))
+                     (is (equal "shim up" text)))
+                   (multiple-value-bind (code text) (query-get "/logs/?query=/messages")
+                     (is (= 200 code))
+                     (is (equal "booted" text)))
+                   (multiple-value-bind (code text) (query-get "/logs/?query=/../../etc/passwd")
+                     (is (= 406 code))
+                     (is (search "no such file or directory" text)))
+                   (is (= 406 (query-get "/logs/?query=/messages&tailLines=2")))
+                   (is (= 406 (query-get "/logs/containerd/?query=kubelet")))
+                   (is (= 400 (query-get "/logs/?tailLines=many")))
+                   ;; Without a query option it stays the file server.
+                   (multiple-value-bind (code text) (query-get "/logs/messages")
+                     (is (= 200 code))
+                     (is (equal "booted" text)))))
+            (gr8s.apiserver::stop-kubelet-server server)
+            (setf gr8s.apiserver::*kubelet-log-directory* (first saved)
+                  gr8s.apiserver::*kubelet-journalctl* (second saved)
+                  gr8s.apiserver::*kubelet-enable-system-log-query* (third saved))))))))

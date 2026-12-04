@@ -473,6 +473,235 @@ segment is empty-named, . or .., which could leave the directory."
                (#\" (write-string "&#34;" out)) (#\' (write-string "&#39;" out))
                (t (write-char character out))))))
 
+;;; Node log query (KEP-2258): /logs/?query=... when enableSystemLogQuery is on.
+
+(defvar *kubelet-enable-system-log-query* nil
+  "True when the kubelet answers /logs/?query=..., as upstream's enableSystemLogQuery, off by default.")
+
+(defparameter *kubelet-journalctl* "journalctl"
+  "The journalctl a node log query runs for services that log to the journal.")
+
+(defparameter *kubelet-log-query-seconds* 30
+  "How long a node log query may run before its output is cut off, as upstream's 30 seconds.")
+
+(defun log-query-field-error (field kind value detail)
+  "FIELD's error as apimachinery's field.Error prints it."
+  (format nil "~A: ~A~@[: ~A~]~@[: ~A~]" field kind
+          (cond ((eq value :none) nil)
+                ((stringp value) (com.inuoe.jzon:stringify value))
+                ((listp value) (com.inuoe.jzon:stringify (coerce value 'vector)))
+                (t (princ-to-string value)))
+          detail))
+
+(defun log-query-errors-text (errors)
+  "ERRORS as an aggregate error prints them: one alone, several in brackets."
+  (if (rest errors) (format nil "[~{~A~^, ~}]" errors) (first errors)))
+
+(defstruct node-log-query
+  files services since until tail-lines pattern boot)
+
+(defun log-query-options-p (query)
+  "True when QUERY sets any option besides the files and services it names."
+  (or (node-log-query-since query) (node-log-query-until query) (node-log-query-tail-lines query)
+      (node-log-query-pattern query) (node-log-query-boot query)))
+
+(defun parse-log-query-integer (text)
+  "TEXT as Go's strconv.Atoi reads it, or NIL."
+  (and (plusp (length text))
+       (let ((start (if (find (char text 0) "+-") 1 0)))
+         (and (< start (length text)) (every #'digit-char-p (subseq text start))))
+       (parse-integer text)))
+
+(defun parse-node-log-query (parameters)
+  "Read the node log query PARAMETERS, an alist of query parameters, name, as upstream's
+newNodeLogQuery does, returning (values query errors). QUERY is NIL when no parameter it
+knows is set, so the request is the log file server's."
+  (let ((query (make-node-log-query)) (errors '()) (any nil))
+    (flet ((value (name) (cdr (assoc name parameters :test #'string=)))
+           (invalid (field value detail) (push (log-query-field-error field "Invalid value" value detail) errors)))
+      (let ((queries (loop for (name . value) in parameters when (string= name "query") collect value)))
+        ;; A / or \ names a file under the log directory; anything else is a service.
+        (dolist (entry queries)
+          (cond ((find-if (lambda (c) (find c "/\\")) entry) (push entry (node-log-query-files query)))
+                ((plusp (length (string-trim '(#\Space #\Tab #\Newline #\Return) entry)))
+                 (push entry (node-log-query-services query)))))
+        (setf (node-log-query-files query) (nreverse (node-log-query-files query))
+              (node-log-query-services query) (nreverse (node-log-query-services query)))
+        (when queries
+          (setf any t)
+          (unless (or (node-log-query-files query) (node-log-query-services query))
+            (invalid "query" queries "query cannot be empty"))))
+      (let ((since (value "sinceTime")))
+        (when (plusp (length since))
+          (setf any t)
+          (let ((nanos (cl-cel::cel-parse-rfc3339 since)))
+            (if nanos (setf (node-log-query-since query) nanos) (invalid "sinceTime" since "invalid time format")))))
+      (let ((until (value "untilTime")))
+        (when (plusp (length until))
+          (setf any t)
+          (let ((nanos (cl-cel::cel-parse-rfc3339 until)))
+            (if nanos (setf (node-log-query-until query) nanos) (invalid "untilTime" until "invalid time format")))))
+      (let ((tail (value "tailLines")))
+        (when (plusp (length tail))
+          (setf any t)
+          (let ((lines (parse-log-query-integer tail)))
+            (if lines (setf (node-log-query-tail-lines query) lines) (invalid "tailLines" tail "must be an integer")))))
+      (let ((pattern (value "pattern")))
+        (when (plusp (length pattern))
+          (setf any t (node-log-query-pattern query) pattern)))
+      (let ((boot (value "boot")))
+        (when (plusp (length boot))
+          (setf any t)
+          (let ((number (parse-log-query-integer boot)))
+            (if number (setf (node-log-query-boot query) number) (invalid "boot" boot "must be an integer"))))))
+    (cond (errors (values nil (nreverse errors)))
+          (any (values query nil))
+          (t (values nil nil)))))
+
+(defun log-query-secure-join (name)
+  "NAME joined under *kubelet-log-directory* as securejoin does: .. stops at the directory, so
+the result never leaves it. Returns a pathname, which may not exist."
+  (let ((names '()))
+    (dolist (segment (uiop:split-string name :separator "/"))
+      (cond ((member segment '("" ".") :test #'string=))
+            ((string= segment "..") (pop names))
+            (t (push segment names))))
+    (setf names (nreverse names))
+    (if names
+        (merge-pathnames (format nil "~{~A/~}~A" (butlast names) (car (last names))) *kubelet-log-directory*)
+        *kubelet-log-directory*)))
+
+(defun log-query-within-directory-p (pathname)
+  "True when PATHNAME, with its links resolved, lies under the log directory."
+  (let ((true (ignore-errors (truename pathname)))
+        (root (ignore-errors (truename *kubelet-log-directory*))))
+    (and true root (uiop:subpathp true root))))
+
+(defun validate-node-log-query (query)
+  "QUERY's errors, as upstream's nodeLogQuery validate reports them."
+  (let ((errors '()) (files (node-log-query-files query)) (services (node-log-query-services query)))
+    (flet ((invalid (field value detail) (push (log-query-field-error field "Invalid value" value detail) errors)))
+      (dolist (service services)
+        (cond ((> (length service) 256) (invalid "query" service "length must be less than 256"))
+              ((cl-ppcre:scan "[^a-zA-Z\\-_.:0-9@]" service) (invalid "query" service "input contains unsafe characters"))))
+      (cond
+        ((and (null files) (null services))
+         (push (log-query-field-error "query" "Required value" :none "cannot be empty with options") errors))
+        ((and files services)
+         (invalid "query" (format nil "[~{~A~^ ~}], [~{~A~^ ~}]" files services) "cannot specify a file and service"))
+        ((rest files) (invalid "query" files "cannot specify more than one file"))
+        ((and files (log-query-options-p query)) (invalid "query" files "cannot specify file with options"))
+        (files
+         (let ((pathname (log-query-secure-join (first files))))
+           (unless (and (or (probe-file pathname) (uiop:directory-exists-p pathname))
+                        (log-query-within-directory-p pathname))
+             (invalid "query" files (format nil "stat ~A: no such file or directory" (namestring pathname)))))))
+      (let ((since (node-log-query-since query)) (until (node-log-query-until query)))
+        (when (and since until (> since until))
+          (invalid "untilTime" (cl-cel::cel-format-timestamp until) "must be after `sinceTime`")))
+      (let ((lines (node-log-query-tail-lines query)))
+        (when (and lines (minusp lines)) (invalid "tailLines" lines "cannot be less than 0")))
+      (let ((boot (node-log-query-boot query)))
+        (when (and boot (plusp boot)) (invalid "boot" boot "must be less than 1")))
+      (let ((pattern (node-log-query-pattern query)))
+        (when (and pattern (not (ignore-errors (cl-ppcre:create-scanner pattern) t)))
+          (invalid "pattern" pattern "invalid regex"))))
+    (nreverse errors)))
+
+(defun journal-time-text (nanos)
+  "NANOS since the epoch as journalctl reads a UTC time."
+  (let ((text (cl-cel::cel-format-timestamp nanos)))
+    (format nil "~A ~A UTC" (subseq text 0 10) (string-right-trim "Z" (subseq text 11)))))
+
+(defun journalctl-arguments (query services)
+  "journalctl's arguments for QUERY's SERVICES, as upstream's getLoggingCmd builds them."
+  (append (list "--utc" "--no-pager" "--output=short-precise")
+          (when (node-log-query-since query)
+            (list (format nil "--since=~A" (journal-time-text (node-log-query-since query)))))
+          (when (node-log-query-until query)
+            (list (format nil "--until=~A" (journal-time-text (node-log-query-until query)))))
+          (when (node-log-query-tail-lines query)
+            (list "--pager-end" (format nil "--lines=~D" (node-log-query-tail-lines query))))
+          (mapcar (lambda (service) (format nil "--unit=~A" service)) services)
+          (when (node-log-query-pattern query)
+            (list (format nil "--grep=~A" (node-log-query-pattern query))))
+          (when (node-log-query-boot query)
+            (list "--boot" (format nil "~D" (node-log-query-boot query))))))
+
+(defun run-log-command (arguments)
+  "Run *kubelet-journalctl* with ARGUMENTS for at most *kubelet-log-query-seconds*,
+returning what it printed, or NIL when it could not run."
+  (let ((process (ignore-errors
+                  (sb-ext:run-program *kubelet-journalctl* arguments :search t :wait nil
+                                                                     :input nil :output :stream :error nil))))
+    (when process
+      (let ((output (make-string-output-stream)))
+        (handler-case
+            (sb-ext:with-timeout *kubelet-log-query-seconds*
+              (let ((stream (sb-ext:process-output process)))
+                (loop for line = (read-line stream nil)
+                      while line do (write-line line output)))
+              (sb-ext:process-wait process))
+          (sb-ext:timeout ()
+            (ignore-errors (sb-ext:process-kill process 9))))
+        (ignore-errors (sb-ext:process-close process))
+        (get-output-stream-string output)))))
+
+(defun journal-units ()
+  "The systemd units the journal holds entries for, or NIL without a journal."
+  (let ((text (run-log-command '("--field" "_SYSTEMD_UNIT"))))
+    (and text (uiop:split-string (string-right-trim '(#\Newline) text) :separator '(#\Newline)))))
+
+(defun log-query-file-text (name)
+  "The text of the log file NAME names under the log directory, as upstream's
+heuristicsCopyFileLog finds it: NAME, NAME.log, then NAME/NAME.log; NIL when none is a file."
+  (let ((leaf (car (last (remove "" (uiop:split-string name :separator "/") :test #'string=)))))
+    (dolist (candidate (list name (concatenate 'string name ".log")
+                             (and leaf (format nil "~A/~A.log" name leaf))))
+      (when candidate
+        (let ((pathname (log-query-secure-join candidate)))
+          (when (and (pathname-name pathname) (probe-file pathname)
+                     (not (uiop:directory-exists-p (uiop:ensure-directory-pathname pathname)))
+                     (log-query-within-directory-p pathname))
+            (return (with-open-file (in pathname :external-format '(:utf-8 :replacement #\?))
+                      (let ((text (make-string (file-length in))))
+                        (subseq text 0 (read-sequence text in)))))))))))
+
+(defun node-log-query-text (query)
+  "QUERY's logs: services in the journal from journalctl, others and files from the log directory."
+  (with-output-to-string (out)
+    (let* ((services (node-log-query-services query))
+           (units (and services (journal-units)))
+           (native (remove-if-not (lambda (service)
+                                    (or (member service units :test #'string=)
+                                        (member (concatenate 'string service ".service") units :test #'string=)))
+                                  services)))
+      (when native
+        (write-string (or (run-log-command (journalctl-arguments query native)) "") out))
+      (dolist (name (append (set-difference services native :test #'string=) (node-log-query-files query)))
+        (let ((text (log-query-file-text name)))
+          (if text
+              (write-string text out)
+              (format out "Error: ~A: no such file or directory~%" name)))))))
+
+(defun kubelet-log-query-response (path)
+  "Answer /logs/ in query mode when *kubelet-enable-system-log-query* is on and the request
+carries a node log query, as upstream's kubelet does; NIL when it is the file server's."
+  (when *kubelet-enable-system-log-query*
+    (multiple-value-bind (query errors) (parse-node-log-query (hunchentoot:get-parameters*))
+      (flet ((fail (code text)
+               (setf (hunchentoot:header-out :x-content-type-options) "nosniff")
+               (kubelet-text-response code (format nil "~A~%" text))))
+        (cond
+          (errors (fail 400 (log-query-errors-text errors)))
+          ((null query) nil)
+          ((not (member path '("/logs" "/logs/") :test #'string=))
+           (fail 406 "path not allowed in query mode"))
+          (t (let ((invalid (validate-node-log-query query)))
+               (if invalid
+                   (fail 406 (log-query-errors-text invalid))
+                   (kubelet-text-response 200 (node-log-query-text query))))))))))
+
 (defun kubelet-logs-response (path)
   "Serve the node's log directory as the kubelet's /logs/ file server does: a directory as a
 sorted HTML listing, a file as itself, and a directory named without its trailing slash, or
@@ -508,7 +737,7 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
   "Serve PATH for a caller already allowed to read it."
   (cond
     ((and (or (equal path "/logs") (uiop:string-prefix-p "/logs/" path)) (member method '(:get :head)))
-     (kubelet-logs-response path))
+     (or (kubelet-log-query-response path) (kubelet-logs-response path)))
     ((and (equal path "/metrics/probes") (member method '(:get :head)))
      (kubelet-text-response 200 (kubelet-probe-metrics-text (funcall (kubelet-acceptor-probes-function acceptor)))
                             "text/plain; version=0.0.4; charset=utf-8"))

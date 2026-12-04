@@ -25,7 +25,7 @@ each release's last patch.
 | Release | GA KEPs | In scope | Implemented | Partial | Missing | Not applicable |
 |---|---|---|---|---|---|---|
 | [v1.37](#v137) | 20 | 14 | 3 | 8 | 3 | 6 |
-| [v1.36](#v136) | 16 | 13 | 2 | 8 | 3 | 3 |
+| [v1.36](#v136) | 16 | 13 | 3 | 8 | 2 | 3 |
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
 | [v1.34](#v134) | 26 | 20 | 6 | 8 | 6 | 6 |
 | [v1.33](#v133) | 15 | 13 | 6 | 4 | 3 | 2 |
@@ -177,7 +177,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W88 | [3352](https://kep.k8s.io/3352) | Discovery `freshness: Stale` and ETags | `src/apiserver/aggregated-discovery.lisp` | S | done |
 | W89 | [2799](https://kep.k8s.io/2799) | Track and invalidate legacy token Secrets, or drop the path | `src/resources/service-account.lisp` | M | done: implemented as upstream (maintainer's decision) |
 | W90 | [3836](https://kep.k8s.io/3836) | Node-wide proxy health endpoint | `src/network/pod-host-ports.lisp` | M | open: agents don't see their Node, so a node can't tell it is being deleted or tainted for removal; needs that reported to it |
-| W91 | [2258](https://kep.k8s.io/2258) | Node log query | `src/apiserver/kubelet-server.lisp` | M | open |
+| W91 | [2258](https://kep.k8s.io/2258) | Node log query | `src/apiserver/kubelet-server.lisp` | M | done |
 | W92 | [5328](https://kep.k8s.io/5328) | Node declared features | `src/apiserver/node-session.lisp` | M | open |
 | W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | open |
 | W94 | [740](https://kep.k8s.io/740) | External service account token signer | `src/resources/service-account-tokens.lisp` | L | open |
@@ -318,6 +318,7 @@ Not counted here:
 | [5018](https://kep.k8s.io/5018) | DRA admin access | **Code:** `src/resources/typed-apis.lisp` `validate-dra-admin-access` refuses `adminAccess` in a claim, template or allocation unless the namespace is labelled `resource.kubernetes.io/admin-access=true`, on every write including status. The scheduler doesn't count admin allocations as using a device. **Tests:** `typed-apis-test.lisp` `dra-admin-access-requires-the-namespace-opt-in-label`; `scheduler-test.lisp` `scheduler-shares-dra-devices-through-admin-access`. |
 | [4265](https://kep.k8s.io/4265) | `procMount: Unmasked` | `Unmasked` is allowed only when `hostUsers` is false (`pod-runtime-model.lisp` `validate-runtime-pod-spec`); Pod Security baseline allows it with user namespaces from v1.35 (`pod-security-admission.lisp`). Every other container gets upstream's masked and read-only `/proc` and `/sys` paths over CRI (`pod-volumes.lisp` `cri-masked-and-readonly-paths`). **Tests:** `pod-security-context-test.lisp` `security-context-policy-fields-are-validated`, `the-runtime-masks-proc-unless-the-container-asks-for-unmasked`. |
 | [4816](https://kep.k8s.io/4816) | DRA prioritized list (`firstAvailable`) | `src/controllers/scheduler.lisp` `dra-map-request-options-unlocked` tries subrequests in order and names results `request/subrequest`; constraints and config accept either name. `normalize-resource-claim-spec` requires exactly one of `exactly` and `firstAvailable`, and validates and defaults each subrequest as upstream (DNS-label names, unique, at most 8, a device class, `allocationMode: ExactCount` and `count: 1` by default). **Tests:** `scheduler-test.lisp` `scheduler-uses-the-first-satisfiable-dra-subrequest`, `scheduler-advances-first-available-after-constraint-rejection`; `typed-apis-test.lisp` `dra-subrequests-are-validated-and-defaulted`. |
+| [2258](https://kep.k8s.io/2258) | Node log query | **Code:** `src/apiserver/kubelet-server.lisp` `kubelet-log-query-response`, behind `--enable-system-log-query` (upstream's `enableSystemLogQuery`, off by default): `parse-node-log-query` and `validate-node-log-query` read and check `query`, `sinceTime`, `untilTime`, `tailLines`, `pattern` and `boot` as upstream, answering 400 or 406; a service in the journal is read with `journalctl` (`journalctl-arguments`), others and files from `/var/log` without leaving it (`log-query-file-text`). **Tests:** `kubelet-server-test.lisp` `node-log-query-parses-and-validates-as-upstream`, `kubelet-answers-node-log-queries-when-enabled`. |
 
 ### Partial
 
@@ -335,7 +336,6 @@ Not counted here:
 | KEP | Title | Notes |
 |---|---|---|
 | [740](https://kep.k8s.io/740) | External signing of service account tokens | gr8s signs tokens with its own keys (`src/resources/service-account-tokens.lisp`, with staged rotation) and has no external signer endpoint. Not listed as a deliberate difference; it should be implemented or recorded in the [gaps](k3s-gap-inventory.md). |
-| [2258](https://kep.k8s.io/2258) | Node log query | `/api/v1/nodes/<node>/proxy/logs/` serves the `/var/log` listing (`kubelet-server.lisp` `kubelet-logs-response`), but `query`, `pattern`, `boot`, `sinceTime`, `untilTime` and `tailLines` are ignored and there is no `enableSystemLogQuery`. Upstream has it off by default, so the default behaviour matches, but it can't be turned on. |
 | [5538](https://kep.k8s.io/5538) | Service account tokens for CSI drivers in the secrets field | CSIDriver `serviceAccountTokenInSecrets` is stored but unused. The feature it extends, `tokenRequests` (GA in v1.22), is missing too: `publish-csi-volume` never passes `csi.storage.k8s.io/serviceAccount.tokens`, so drivers that rely on workload identity get no token. |
 
 ### Not applicable
