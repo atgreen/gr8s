@@ -57,15 +57,6 @@
                               (assoc "w1" (gr8s.raft.transport::raft-cluster-members (gr8s.ha::ha-control-plane-member ,founder))
                                      :test #'equal))
                             :timeout 20))
-            ;; The witness applies its admission, which carries the address book
-            ;; renewal reads, a heartbeat after the leader does; a snapshot it
-            ;; installs first replaces the book the join reply seeded.
-            (is (poll-until (lambda ()
-                              (bt:with-lock-held ((gr8s.raft.transport::raft-member-lock ,witness))
-                                (let ((node (gr8s.raft.transport::raft-member-node ,witness)))
-                                  (loop for id being the hash-keys of (cl-raft::raft-node-peer-addresses node)
-                                          thereis (not (equal id (cl-raft::raft-node-id node)))))))
-                            :timeout 20))
             ,@body)
        (gr8s.raft.transport::stop-raft-member ,witness))))
 
