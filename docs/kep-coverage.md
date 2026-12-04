@@ -155,7 +155,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
 | W73 | [2411](https://kep.k8s.io/2411) | Container log size and count settings | `src/runtime/log-files.lisp` | S | done |
-| W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | S | open |
+| W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | M | open: the vendored device plugin protocol lacks the GetPreferredAllocation messages, and capacity apart from allocatable needs a node protocol field |
 | W75 | [1495](https://kep.k8s.io/1495) | `dataSource` and `dataSourceRef` validated and kept in step (also 177) | `src/resources/storage-api.lisp` | S | done |
 | W76 | [688](https://kep.k8s.io/688) | Pod overhead in a Pod-level cgroup | `src/runtime/containerd/cri.lisp` | M | open |
 
@@ -164,7 +164,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | Id | KEP | Goal | Where | Size | Status |
 |---|---|---|---|---|---|
 | W77 | [3325](https://kep.k8s.io/3325) | SelfSubjectReview returns `extra` for every identity | `src/resources/auth-reviews.lisp` | S | done |
-| W78 | [1748](https://kep.k8s.io/1748) | `/metrics/resources` on the scheduler | `src/controllers/scheduler-metrics.lisp` | S | open |
+| W78 | [1748](https://kep.k8s.io/1748) | `/metrics/resources` on the scheduler | `src/controllers/scheduler-metrics.lisp` | S | done |
 | W79 | [3466](https://kep.k8s.io/3466) | `/metrics/slis` | `src/apiserver/` | S | open |
 | W80 | [4205](https://kep.k8s.io/4205) | PSI in the Summary API | `src/kubelet/kubelet-stats.lisp` | S | open |
 | W81 | [3619](https://kep.k8s.io/3619) | `status.containerStatuses[].user`; node `features.supplementalGroupsPolicy` | `src/kubelet/container-lifecycle.lisp` | S | open |
@@ -795,6 +795,7 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 | [3726](https://kep.k8s.io/3726) | Standard application protocols | The KEP defines `kubernetes.io/h2c`, `ws` and `wss` without new validation; `appProtocol` is checked as a qualified name on Services and EndpointSlices and copied by the controller. No test. |
 | [2926](https://kep.k8s.io/2926) | Mutable scheduling directives of suspended Jobs | `src/resources/batch-resources.lisp` `job-template-immutable-view` lets labels, annotations, `nodeSelector`, `tolerations`, `affinity` and `schedulingGates` change on a suspended Job that never started. **Test:** `batch-resources-test.lisp` `suspended-jobs-accept-the-template-changes-kubernetes-allows`. |
 | [2896](https://kep.k8s.io/2896) | OpenAPI v3 | `/openapi/v3` lists built-in, custom and aggregated group versions (`src/apiserver/crd-openapi.lisp`), each served. Each URL carries a `?hash=` that changes with its document (`openapi-v3-document-hash`), and documents follow upstream's caching contract (`openapi-v3-cache-response`): a current hash may be cached forever (`public, immutable`), a stale one gets 301 to the current URL, an unhashed request `no-cache`, and a matching `If-None-Match` 304. The hash is a digest of what the document depends on, not of its bytes. **Tests:** `openapi-test.lisp` `openapi-v3-documents-publish-the-upstream-schemas-of-their-version`, `openapi-v3-documents-follow-the-caching-contract`. |
+| [1748](https://kep.k8s.io/1748) | Pod resource metrics | `/metrics/resources` serves `kube_pod_resource_request` and `kube_pod_resource_limit` for every unfinished Pod, with upstream's labels and units (`scheduler-metrics.lisp` `scheduler-resource-metrics-text`). **Test:** `scheduler-metrics-test.lisp` `scheduler-resource-metrics-report-pod-requests-and-limits`. |
 
 ### Partial
 
@@ -807,7 +808,6 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 
 | KEP | Title | Notes |
 |---|---|---|
-| [1748](https://kep.k8s.io/1748) | Pod resource metrics | No `/metrics/resources` and no `kube_pod_resource_request` or `kube_pod_resource_limit`. |
 | [2413](https://kep.k8s.io/2413) | Seccomp by default | Done since this review: `--seccomp-default true` gives containers without a profile `RuntimeDefault` (`pod-volumes.lisp` `cri-seccomp-profile`). **Test:** `pod-volumes-test.lisp` `seccomp-default-confines-containers-that-name-no-profile`. |
 
 ### Not applicable
