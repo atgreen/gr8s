@@ -199,3 +199,9 @@ conflicting, and a conflicting PR gets no CI run. Merge with `~/scratch/merge-pr
 One process running many HTTP-heavy test files (admission webhooks, core resource HTTP, ...)
 gets killed for memory (exit 137) partway, which looks like a run with no result line.
 Run three or four such files per process, or each alone, and check the exit status.
+
+## Add CHANGELOG entries under [Unreleased], never by the first "### Fixed"
+After a release, `## [Unreleased]` starts empty, so inserting below the first `### Fixed`
+in the file puts the entry into the version just released (this happened to KEP-3619's
+entry after v1.37.2-gr8s.25). Use `python3 -I ~/scratch/changelog-add.py Fixed ENTRY-FILE`,
+which edits only the Unreleased section and creates the subsection when it's missing.
