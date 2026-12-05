@@ -1590,6 +1590,10 @@ the request for drain diagnostics. Debug tunnels route without a lease."
           ((and store (eq method :get)
                 (cl-ppcre:scan "^/apis/gr8s[.]io/v1/(nodes|controlplanemembers)/[^/]+/slynk$" path))
            (serve-slynk-websocket store runtime reconciler path))
+          ((and store (string= path "/apis/gr8s.io/v1/nodejoins"))
+           (gr8s.server::serve-node-join-request
+            store method (let ((acceptor hunchentoot:*acceptor*))
+                           (and (typep acceptor 'gr8s-acceptor) (acceptor-node-join-fn acceptor)))))
           ((and (eq method :get) (string= path "/apis/gr8s.io/v1/controlplanemembers"))
            (serve-control-plane-members-list))
           ((and (eq method :delete)

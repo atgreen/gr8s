@@ -146,6 +146,43 @@ from when they are not beside `install.sh`. `INSTALL_GR8S_ROOT` prefixes every
 installed path — binary, configuration, and unit directories — which is how
 the rootless install contract suite installs into a scratch tree.
 
+## Add a node by pasting one command
+
+`gr8s dashboard` has a Nodes tab. Its **Add node** asks for the new node's name and
+how long the command should work (an hour by default), and shows a command to run
+as root on the new machine. It then watches the node join and turn Ready. The same
+command comes from the API: create a `NodeJoin`, and its `status.command` is the
+script. Nothing is stored but the join token, so a `NodeJoin` can only be created.
+
+```sh
+kubectl create --raw /apis/gr8s.io/v1/nodejoins -f - <<'EOF' | jq -r .status.command
+{"apiVersion": "gr8s.io/v1", "kind": "NodeJoin",
+ "metadata": {"name": "worker-3"}, "spec": {"ttlSeconds": 3600}}
+EOF
+```
+
+The command downloads the release the control plane runs from GitHub and checks
+every file before running any of them. The executable must match the SHA-256 of the
+control plane's own executable. `install.sh` and the lifecycle scripts must match
+the digests built into it. The command then runs `install.sh` as an agent, with
+`--server`, `--node-name` and `--ca-pin` set. The token goes into a mode-0600 file,
+never onto a command line. It is single-use, bound to the node name, and works until
+`status.expiresAt`. A `NodeJoin` is refused for a name a node already has.
+
+Limits:
+
+- The new machine must have the control plane's architecture. That is the only
+  executable whose digest the cluster knows.
+- The control plane must run a released gr8s, not a development build.
+- `--server` is the endpoint machines are told to reach, the same one Cluster API
+  machines get: `serve --cluster-api-endpoint`, else every HA member's node
+  endpoint, else `--node-address` on the node port.
+
+Creating `nodejoins` in the `gr8s.io` group is the permission to add nodes. Grant it
+only to people who may add machines to the cluster. In HA, any member answers: a
+follower carries the create to the leader, which publishes the token to every
+member.
+
 ## Install a checksum-pinned release
 
 Without `INSTALL_GR8S_BINARY`, a SHA-256 digest is mandatory. Supply either an

@@ -3,10 +3,10 @@
 ;;;;
 ;;;; Purpose:
 ;;;; One `gr8s dashboard' for gr8s's web UIs (podster-d33): a small page of tabs --
-;;;; Headlamp, the Network view, an Agent terminal and a REPL -- each the app gr8s
-;;;; serves, in a same-origin frame. One loopback server and one unguessable session
+;;;; Headlamp, the Network view, Nodes, an Agent terminal and a REPL -- each the app
+;;;; gr8s serves, in a same-origin frame. One loopback server and one unguessable session
 ;;;; token cover them all: the page at /ui/<token>/, Headlamp at /dashboard/<token>/,
-;;;; the Network view at /network/<token>/ and so on. Each frame keeps its state while
+;;;; the Network view at /network/<token>/, Nodes at /nodes/<token>/ and so on. Each frame keeps its state while
 ;;;; another tab is showing, and is loaded only once its tab is first opened, so the
 ;;;; Network view doesn't follow flows for a reader who never looks at them. The
 ;;;; cluster's DashboardTabs add tabs for its own apps, each from an origin of its own.
@@ -122,6 +122,9 @@ Every field is escaped: a DashboardTab's title and paths come from the cluster."
 (defclass gr8s-dashboard-acceptor (dashboard-command-acceptor)
   ((shell-path :initarg :shell-path :reader gr8s-dashboard-shell-path)
    (tabs :initarg :tabs :reader gr8s-dashboard-tabs)
+   ;; The Nodes tab (dashboard-nodes.lisp): the cluster it reaches, served under NODES-BASE.
+   (nodes :initarg :nodes :initform nil :reader gr8s-dashboard-nodes)
+   (nodes-base :initarg :nodes-base :initform nil :reader gr8s-dashboard-nodes-base)
    ;; The REPL tab (dashboard-lisp.lisp), served under LISP-BASE.
    (lisp :initarg :lisp :initform nil :reader gr8s-dashboard-lisp)
    (lisp-base :initarg :lisp-base :initform nil :reader gr8s-dashboard-lisp-base)
@@ -151,6 +154,9 @@ Every field is escaped: a DashboardTab's title and paths come from the cluster."
       ((and (gr8s-dashboard-network-base acceptor)
             (uiop:string-prefix-p (gr8s-dashboard-network-base acceptor) path))
        (dashboard-network-dispatch (gr8s-dashboard-network acceptor) (gr8s-dashboard-network-base acceptor) request))
+      ((and (gr8s-dashboard-nodes-base acceptor)
+            (uiop:string-prefix-p (gr8s-dashboard-nodes-base acceptor) path))
+       (dashboard-nodes-dispatch (gr8s-dashboard-nodes acceptor) (gr8s-dashboard-nodes-base acceptor) request))
       ((and (gr8s-dashboard-lisp-base acceptor)
             (uiop:string-prefix-p (gr8s-dashboard-lisp-base acceptor) path))
        (dashboard-lisp-dispatch (gr8s-dashboard-lisp acceptor) (gr8s-dashboard-lisp-base acceptor) request))

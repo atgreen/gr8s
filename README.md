@@ -330,7 +330,7 @@ design.
 
 ## Dashboard
 
-`gr8s dashboard` opens a Kubernetes web UI in your browser, with four tabs. The
+`gr8s dashboard` opens a Kubernetes web UI in your browser, with five tabs. The
 Headlamp tab serves the [Headlamp](https://headlamp.dev) frontend and
 reverse-proxies the API over mutual TLS to the running cluster, with live
 resource updates. The Network tab draws the cluster's traffic from its
@@ -338,7 +338,10 @@ resource updates. The Network tab draws the cluster's traffic from its
 Services, Gateways and the clients outside, with rates, drops, HTTP errors and
 latency, and the flows behind every edge. For each connection it says which
 NetworkPolicy rule allows it, or why it was dropped and the rule that would
-allow it. [`gr8s doctor`](#doctor)'s findings are drawn on the map. The Agent tab
+allow it. [`gr8s doctor`](#doctor)'s findings are drawn on the map. The Nodes tab
+lists the nodes, and **Add node** gives a command to paste as root on a new
+machine that installs the cluster's own release and joins it
+([details](docs/installing.md#add-a-node-by-pasting-one-command)). The Agent tab
 runs AI coding agents you have installed (Claude Code, Codex or Gemini CLI), or
 a shell, each in a terminal tab of its own: **+** starts one, and closing its
 tab stops it. They run on your machine, with your own login, and with
@@ -350,7 +353,7 @@ MCP config for `gr8s mcp`, `{kubeconfig}` the kubeconfig and `{gr8s}` gr8s.
 They are kept in `$XDG_CONFIG_HOME/gr8s/dashboard-agents.json`. The
 REPL tab shows [ICL](https://github.com/atgreen/icl)'s browser REPL connected
 to a running control-plane member or node agent, as `gr8s debug icl` connects
-it; it needs an ICL with `--embed-origin` on your PATH. All four are embedded
+it; it needs an ICL with `--embed-origin` on your PATH. All five are embedded
 in the binary, with no separate install.
 
 ```sh

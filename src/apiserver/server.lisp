@@ -45,6 +45,8 @@
    ;; (:remove id) -> (values proposed-p reason).
    (control-plane-membership-fn :initarg :control-plane-membership-fn :initform nil
                                 :reader acceptor-control-plane-membership-fn)
+   ;; Mints a NodeJoin's command: (node-name ttl-seconds) -> its status (node-joins.lisp).
+   (node-join-fn :initarg :node-join-fn :initform nil :reader acceptor-node-join-fn)
    ;; HA (podster-c2d.7.3): NIL (single-node) or a function returning
    ;; (values self-leader-p leader-api-url). A follower carries a write to the
    ;; leader, so that writes always land where consensus happens; see
@@ -340,7 +342,7 @@ check's current result, and kubernetes_healthchecks_total, how often each has pa
                           store runtime reconciler leader-status-fn
                           linearizable-read-fn follows-a-leader-fn
                           debug-state-directory debug-member-resolver control-plane-metrics-fn
-                          control-plane-membership-fn)
+                          control-plane-membership-fn node-join-fn)
   "Start the gr8s API server on ADDRESS:PORT and return the running acceptor.
    Signals an error unless ADDRESS is 127.0.0.1 (v1 listens only on loopback).
    STORE, RUNTIME, and RECONCILER default from one another: a RECONCILER supplies
@@ -370,6 +372,7 @@ check's current result, and kubernetes_healthchecks_total, how often each has pa
                     :debug-member-resolver debug-member-resolver
                     :control-plane-metrics-fn control-plane-metrics-fn
                     :control-plane-membership-fn control-plane-membership-fn
+                    :node-join-fn node-join-fn
                     :leader-status-fn leader-status-fn
                     :linearizable-read-fn linearizable-read-fn
                     :follows-a-leader-fn follows-a-leader-fn))))

@@ -2162,7 +2162,7 @@ TARGET, on the running cluster's API, as a text message, until either side ends 
 (defun run-dashboard-command (options)
   "Serve the embedded dashboards and open them in a browser, like `icl -b'. A
 foreground process: it starts a loopback web server with a page of tabs -- the
-Kubernetes dashboard (Headlamp), the Network view, an Agent terminal and a REPL --
+Kubernetes dashboard (Headlamp), the Network view, Nodes, an Agent terminal and a REPL --
 reverse-proxies Headlamp's Kubernetes calls over mTLS to the running cluster
 (authenticating with the kubeconfig, as `gr8s debug slynk' does), draws the Network
 view from the cluster's flow events, opens the browser, and runs until Ctrl-C. Everything lives
@@ -2177,6 +2177,7 @@ each request and each worker error."
          (token (dashboard-session-token))
          (agent-base (format nil "/agent/~A/" token))
          (lisp-base (format nil "/lisp/~A/" token))
+         (nodes-base (format nil "/nodes/~A/" token))
          (network-base (format nil "/network/~A/" token))
          (network (make-dashboard-network config))
          (lisp (make-dashboard-lisp config))
@@ -2191,10 +2192,12 @@ each request and each worker error."
                                   :shell-path (format nil "/ui/~A/" token)
                                   :tabs (append (list (list "headlamp" (format nil "/dashboard/~A/" token) "Headlamp"))
                                                 (list (list "network" network-base "Network"))
+                                                (list (list "nodes" nodes-base "Nodes"))
                                                 (list (list "agent" agent-base "Agent"))
                                                 (list (list "repl" lisp-base "REPL")))
                                   :agent agent :agent-base agent-base
                                   :lisp lisp :lisp-base lisp-base
+                                  :nodes config :nodes-base nodes-base
                                   :network network :network-base network-base
                                   :apps apps
                                   :proxy-fn (lambda (method target request)
@@ -3989,6 +3992,7 @@ between later ones. An ordinary restart recovers within the first.")
                                  :debug-state-directory state-directory
                                  :debug-member-resolver (make-debug-member-resolver ha)
                                  :control-plane-membership-fn (make-control-plane-membership-fn ha)
+                                 :node-join-fn (make-node-join-fn store pki (lambda () (cluster-api-bootstrap-endpoints options ha)))
                                  ;; Pods write here. A follower carries their writes to the
                                  ;; leader, as the external listener does (podster-0qf).
                                  :leader-status-fn (when ha (lambda () (ha-control-plane-leader-status ha)))
@@ -4019,6 +4023,7 @@ between later ones. An ordinary restart recovers within the first.")
                            :debug-state-directory state-directory
                            :debug-member-resolver (make-debug-member-resolver ha)
                            :control-plane-membership-fn (make-control-plane-membership-fn ha)
+                           :node-join-fn (make-node-join-fn store pki (lambda () (cluster-api-bootstrap-endpoints options ha)))
                            :control-plane-metrics-fn
                            (lambda ()
                              (concatenate 'string
@@ -4792,7 +4797,7 @@ picked up within seconds. Pods resolve the same names through the cluster DNS.
 
 ## Dashboard tabs for the cluster's own apps
 
-`gr8s dashboard` shows Headlamp, the Network view, an Agent terminal and a REPL. A
+`gr8s dashboard` shows Headlamp, the Network view, Nodes, an Agent terminal and a REPL. A
 cluster-scoped `DashboardTab` (`dashboard.gr8s.io/v1`) adds a tab for one of the
 cluster's own web apps, such as Grafana, to every reader's dashboard. Its CRD is
 not built in, and release packages don't carry it; install it once per cluster:
@@ -4914,7 +4919,7 @@ No HA API may start from member-local certificate state before this converges."
     ("backup" "Capture and verify encrypted state backups")
     ("restore" "Restore a state backup into a fresh state directory")
     ("skill" "Print guidance for operators and AI agents")
-    ("dashboard" "Open the dashboards (Headlamp, the Network view, an agent terminal and a REPL) in a browser")
+    ("dashboard" "Open the dashboards (Headlamp, the Network view, Nodes, an agent terminal and a REPL) in a browser")
     ("mcp" "Serve read-only cluster tools to an AI agent over MCP (stdio)")
     ("version" "Print version information") ("notices" "Print license notices")))
 
@@ -4982,7 +4987,7 @@ No HA API may start from member-local certificate state before this converges."
              :options '(("--kubeconfig PATH" "Cluster kubeconfig (default $KUBECONFIG or ~/.kube/config)")
                         ("--help, -h" "show help"))))
       ((equal path '("dashboard"))
-       (page "Serve the dashboards, Headlamp, the Network view, an agent terminal and a REPL, and open them in a browser; runs until Ctrl-C"
+       (page "Serve the dashboards, Headlamp, the Network view, Nodes, an agent terminal and a REPL, and open them in a browser; runs until Ctrl-C"
              "[OPTIONS]"
              :options '(("--kubeconfig PATH" "Cluster kubeconfig (default $KUBECONFIG or ~/.kube/config)")
                         ("--port N" "Loopback port to serve on (default 8080)")
