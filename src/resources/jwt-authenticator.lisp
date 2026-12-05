@@ -11,8 +11,9 @@
 ;;;; verifies, its iss is the issuer, its aud holds one of the issuer's audiences, it is
 ;;;; within exp and nbf, and its claims meet the claimValidationRules. Its claims then map
 ;;;; to the username, groups and uid, with their prefixes, and the user is in
-;;;; system:authenticated. CEL expressions in the configuration aren't supported yet and
-;;;; are refused when the file is read, rather than ignored.
+;;;; system:authenticated. CEL expressions may take the place of claims in the mappings
+;;;; and validation rules, map extra fields, and validate the mapped user
+;;;; (userValidationRules), compiled when the file is read.
 
 (in-package #:gr8s.resources)
 
@@ -27,8 +28,12 @@
 
 (defstruct jwt-issuer
   url discovery-url audiences ca-file
-  (rules '())                          ; (claim . required-value) pairs
-  username-claim (username-prefix "") groups-claim (groups-prefix "") uid-claim
+  ;; Claim rules, each (:claim name required-value) or (:expression program message).
+  (rules '())
+  ;; Mappings, each (:claim name prefix), (:expression program) or NIL.
+  username groups uid
+  (extra '())                          ; (key . program) pairs
+  (user-rules '())                     ; (program . message) pairs
   (keys nil) (fetched-at 0) (lock (bt:make-lock "gr8s JWT issuer keys")))
 
 (defvar *jwt-authenticators* nil
@@ -44,22 +49,45 @@
        (not (find #\? text)) (not (find #\# text))
        (not (find #\@ (subseq text 8 (or (position #\/ text :start 8) (length text)))))))
 
-(defun authentication-mapping-claim (mapping path &key required)
-  "The claim a claimMappings entry names, refusing an expression and requiring a prefix with a claim."
-  (cond
-    ((not (hash-table-p mapping))
-     (when required (authentication-config-error "~A: Required value" path))
-     (values nil nil))
-    ((gethash "expression" mapping)
-     (authentication-config-error "~A.expression: CEL claim mappings are not supported yet; use claim and prefix" path))
-    (t
-     (let ((claim (gethash "claim" mapping)) (prefix (gethash "prefix" mapping)))
-       (cond ((and (stringp claim) (plusp (length claim)))
-              (unless (stringp prefix)
-                (authentication-config-error "~A.prefix: Required value: required when claim is set" path))
-              (values claim prefix))
-             (required (authentication-config-error "~A: Required value: claim or expression is required" path))
-             (t (values nil nil)))))))
+(defun compile-authentication-expression (expression path variable)
+  "EXPRESSION compiled with VARIABLE (claims or user) declared, or an error naming PATH."
+  (unless (and (stringp expression) (plusp (length expression)))
+    (authentication-config-error "~A: Required value" path))
+  (handler-case (let ((*cel-declared-variables* (list variable)))
+                  (compile-cel-expression expression))
+    (cel-compile-error (condition)
+      (authentication-config-error "~A: Invalid value: ~S: compilation failed: ~A" path expression condition))))
+
+(defun authentication-mapping (mapping path &key required)
+  "A claimMappings entry as (:claim name prefix) or (:expression program), checked as upstream:
+claim and expression exclusive, a prefix required with a claim and refused with an expression."
+  (if (not (hash-table-p mapping))
+      (when required (authentication-config-error "~A: Required value: claim or expression is required" path))
+      (let ((claim (gethash "claim" mapping)) (expression (gethash "expression" mapping))
+            (prefix (gethash "prefix" mapping)))
+        (cond
+          ((and (stringp claim) (plusp (length claim)) (stringp expression) (plusp (length expression)))
+           (authentication-config-error "~A: Invalid value: claim and expression can't both be set" path))
+          ((and (stringp claim) (plusp (length claim)))
+           (unless (stringp prefix)
+             (authentication-config-error "~A.prefix: Required value: required when claim is set" path))
+           (list :claim claim prefix))
+          ((and (stringp expression) (plusp (length expression)))
+           (when (and (stringp prefix) (plusp (length prefix)))
+             (authentication-config-error "~A.prefix: Invalid value: may not be specified when expression is set" path))
+           (list :expression (compile-authentication-expression expression (format nil "~A.expression" path) "claims")))
+          (required (authentication-config-error "~A: Required value: claim or expression is required" path))))))
+
+(defun extra-key-valid-p (key)
+  "True when KEY is a lowercase domain-prefixed path outside kubernetes.io and k8s.io, as upstream requires."
+  (and (stringp key) (string= key (string-downcase key))
+       (let ((slash (position #\/ key)))
+         (and slash (plusp slash) (< (1+ slash) (length key))
+              (let ((domain (subseq key 0 slash)))
+                (and (find #\. domain)
+                     (notany (lambda (reserved)
+                               (or (string= domain reserved) (uiop:string-suffix-p domain (concatenate 'string "." reserved))))
+                             '("kubernetes.io" "k8s.io"))))))))
 
 (defun write-issuer-ca-file (pem)
   "A file holding the certificateAuthority PEM, for verifying the issuer's TLS."
@@ -71,7 +99,8 @@
 
 (defun parse-authentication-configuration (object)
   "The JWT-ISSUER list in the decoded AuthenticationConfiguration OBJECT, checked as upstream's
-ValidateAuthenticationConfiguration checks it; signals an error naming what is wrong."
+ValidateAuthenticationConfiguration checks it, CEL expressions compiled; signals an error naming
+what is wrong."
   (unless (hash-table-p object) (authentication-config-error "must be an AuthenticationConfiguration object"))
   (unless (member (gethash "apiVersion" object) +authentication-config-api-versions+ :test #'equal)
     (authentication-config-error "apiVersion ~S is not one of ~{~A~^, ~}" (gethash "apiVersion" object)
@@ -80,60 +109,86 @@ ValidateAuthenticationConfiguration checks it; signals an error naming what is w
     (authentication-config-error "kind ~S must be AuthenticationConfiguration" (gethash "kind" object)))
   (when (gethash "anonymous" object)
     (authentication-config-error "anonymous: not supported yet"))
-  (let ((seen '()))
-    (loop for entry across (let ((jwt (gethash "jwt" object))) (if (vectorp jwt) jwt #()))
-          for index from 0
-          for path = (format nil "jwt[~D]" index)
-          collect
-          (let* ((issuer (gethash "issuer" entry))
-                 (url (and (hash-table-p issuer) (gethash "url" issuer)))
-                 (audiences (and (hash-table-p issuer) (gethash "audiences" issuer)))
-                 (mappings (gethash "claimMappings" entry)))
-            (unless (authentication-https-url-p url)
-              (authentication-config-error "~A.issuer.url: Invalid value: ~S: URL scheme must be https, with no query, fragment or user" path url))
-            (when (member url seen :test #'equal)
-              (authentication-config-error "~A.issuer.url: Duplicate value: ~S" path url))
-            (push url seen)
-            (unless (and (vectorp audiences) (plusp (length audiences)) (every #'stringp audiences))
-              (authentication-config-error "~A.issuer.audiences: Required value: at least one issuer.audiences is required" path))
-            (when (and (> (length audiences) 1) (not (equal "MatchAny" (gethash "audienceMatchPolicy" issuer))))
-              (authentication-config-error "~A.issuer.audienceMatchPolicy: Invalid value: ~S: audienceMatchPolicy must be MatchAny for multiple audiences"
-                                           path (gethash "audienceMatchPolicy" issuer)))
-            (let ((discovery (gethash "discoveryURL" issuer)))
-              (when (and discovery (not (authentication-https-url-p discovery)))
-                (authentication-config-error "~A.issuer.discoveryURL: Invalid value: ~S: URL scheme must be https" path discovery)))
-            (when (gethash "userValidationRules" entry)
-              (authentication-config-error "~A.userValidationRules: not supported yet" path))
-            (when (and (hash-table-p mappings) (gethash "extra" mappings))
-              (authentication-config-error "~A.claimMappings.extra: not supported yet" path))
-            (multiple-value-bind (username-claim username-prefix)
-                (authentication-mapping-claim (and (hash-table-p mappings) (gethash "username" mappings))
-                                              (format nil "~A.claimMappings.username" path) :required t)
-              (multiple-value-bind (groups-claim groups-prefix)
-                  (authentication-mapping-claim (and (hash-table-p mappings) (gethash "groups" mappings))
-                                                (format nil "~A.claimMappings.groups" path))
-                (let ((uid (and (hash-table-p mappings) (gethash "uid" mappings))))
-                  (when (and (hash-table-p uid) (gethash "expression" uid))
-                    (authentication-config-error "~A.claimMappings.uid.expression: CEL claim mappings are not supported yet" path))
-                  (make-jwt-issuer
-                   :url url :discovery-url (gethash "discoveryURL" issuer)
-                   :audiences (coerce audiences 'list)
-                   :ca-file (let ((pem (gethash "certificateAuthority" issuer)))
-                              (and (stringp pem) (plusp (length pem)) (write-issuer-ca-file pem)))
-                   :rules (loop for rule across (let ((rules (gethash "claimValidationRules" entry)))
-                                                  (if (vectorp rules) rules #()))
-                                for rule-index from 0
-                                collect (progn
-                                          (when (gethash "expression" rule)
-                                            (authentication-config-error "~A.claimValidationRules[~D].expression: not supported yet"
-                                                                         path rule-index))
-                                          (unless (and (stringp (gethash "claim" rule)) (plusp (length (gethash "claim" rule))))
-                                            (authentication-config-error "~A.claimValidationRules[~D].claim: Required value"
-                                                                         path rule-index))
-                                          (cons (gethash "claim" rule) (gethash "requiredValue" rule ""))))
-                   :username-claim username-claim :username-prefix username-prefix
-                   :groups-claim groups-claim :groups-prefix (or groups-prefix "")
-                   :uid-claim (and (hash-table-p uid) (gethash "claim" uid))))))))))
+  (flet ((array-of (value) (if (vectorp value) value #())))
+    (let ((seen '()))
+      (loop for entry across (array-of (gethash "jwt" object))
+            for index from 0
+            for path = (format nil "jwt[~D]" index)
+            collect
+            (let* ((issuer (gethash "issuer" entry))
+                   (url (and (hash-table-p issuer) (gethash "url" issuer)))
+                   (audiences (and (hash-table-p issuer) (gethash "audiences" issuer)))
+                   (mappings (let ((value (gethash "claimMappings" entry))) (if (hash-table-p value) value (core-object))))
+                   (username (gethash "username" mappings)))
+              (unless (authentication-https-url-p url)
+                (authentication-config-error "~A.issuer.url: Invalid value: ~S: URL scheme must be https, with no query, fragment or user" path url))
+              (when (member url seen :test #'equal)
+                (authentication-config-error "~A.issuer.url: Duplicate value: ~S" path url))
+              (push url seen)
+              (unless (and (vectorp audiences) (plusp (length audiences)) (every #'stringp audiences))
+                (authentication-config-error "~A.issuer.audiences: Required value: at least one issuer.audiences is required" path))
+              (when (and (> (length audiences) 1) (not (equal "MatchAny" (gethash "audienceMatchPolicy" issuer))))
+                (authentication-config-error "~A.issuer.audienceMatchPolicy: Invalid value: ~S: audienceMatchPolicy must be MatchAny for multiple audiences"
+                                             path (gethash "audienceMatchPolicy" issuer)))
+              (let ((discovery (gethash "discoveryURL" issuer)))
+                (when (and discovery (not (authentication-https-url-p discovery)))
+                  (authentication-config-error "~A.issuer.discoveryURL: Invalid value: ~S: URL scheme must be https" path discovery)))
+              ;; As upstream: a username expression reading claims.email must check email_verified
+              ;; somewhere, since the claim-based email check doesn't apply to expressions.
+              (let ((username-expression (and (hash-table-p username) (gethash "expression" username))))
+                (when (and (stringp username-expression) (search "claims.email" username-expression)
+                           (notany (lambda (text) (and (stringp text) (search "claims.email_verified" text)))
+                                   (append (list username-expression)
+                                           (map 'list (lambda (extra) (gethash "valueExpression" extra)) (array-of (gethash "extra" mappings)))
+                                           (map 'list (lambda (rule) (gethash "expression" rule)) (array-of (gethash "claimValidationRules" entry))))))
+                  (authentication-config-error "~A.claimMappings.username.expression: Invalid value: ~S: claims.email_verified must be used in claimMappings.username.expression or claimMappings.extra[*].valueExpression or claimValidationRules[*].expression when claimMappings.username.expression is using claims.email"
+                                               path username-expression)))
+              (let ((uid (gethash "uid" mappings)))
+                (when (and (hash-table-p uid) (gethash "prefix" uid))
+                  (authentication-config-error "~A.claimMappings.uid.prefix: Forbidden" path))
+                (make-jwt-issuer
+                 :url url :discovery-url (gethash "discoveryURL" issuer)
+                 :audiences (coerce audiences 'list)
+                 :ca-file (let ((pem (gethash "certificateAuthority" issuer)))
+                            (and (stringp pem) (plusp (length pem)) (write-issuer-ca-file pem)))
+                 :rules (loop for rule across (array-of (gethash "claimValidationRules" entry))
+                              for rule-path = (format nil "~A.claimValidationRules[~D]" path (position rule (array-of (gethash "claimValidationRules" entry))))
+                              collect (let ((claim (gethash "claim" rule)) (expression (gethash "expression" rule)))
+                                        (cond
+                                          ((and (stringp claim) (plusp (length claim)) expression)
+                                           (authentication-config-error "~A: Invalid value: claim and expression can't both be set" rule-path))
+                                          ((and (stringp claim) (plusp (length claim)))
+                                           (list :claim claim (gethash "requiredValue" rule "")))
+                                          (expression
+                                           (list :expression (compile-authentication-expression expression (format nil "~A.expression" rule-path) "claims")
+                                                 (gethash "message" rule)))
+                                          (t (authentication-config-error "~A: Required value: claim or expression is required" rule-path)))))
+                 :username (authentication-mapping username (format nil "~A.claimMappings.username" path) :required t)
+                 :groups (authentication-mapping (gethash "groups" mappings) (format nil "~A.claimMappings.groups" path))
+                 :uid (authentication-mapping (and (hash-table-p uid)
+                                                   (let ((copy (copy-core-object uid)))
+                                                     ;; A uid claim takes no prefix.
+                                                     (unless (gethash "expression" copy) (setf (gethash "prefix" copy) ""))
+                                                     copy))
+                                              (format nil "~A.claimMappings.uid" path))
+                 :extra (loop for extra across (array-of (gethash "extra" mappings))
+                              for extra-index from 0
+                              for key = (gethash "key" extra)
+                              collect (progn
+                                        (unless (extra-key-valid-p key)
+                                          (authentication-config-error "~A.claimMappings.extra[~D].key: Invalid value: ~S: must be a lowercase domain-prefixed path outside kubernetes.io and k8s.io"
+                                                                       path extra-index key))
+                                        (cons key (compile-authentication-expression
+                                                   (gethash "valueExpression" extra)
+                                                   (format nil "~A.claimMappings.extra[~D].valueExpression" path extra-index)
+                                                   "claims"))))
+                 :user-rules (loop for rule across (array-of (gethash "userValidationRules" entry))
+                                   for rule-index from 0
+                                   collect (cons (compile-authentication-expression
+                                                  (gethash "expression" rule)
+                                                  (format nil "~A.userValidationRules[~D].expression" path rule-index)
+                                                  "user")
+                                                 (gethash "message" rule))))))))))
 
 (defun load-authentication-configuration-file (path)
   "The JWT issuers in the YAML or JSON AuthenticationConfiguration at PATH."
@@ -243,27 +298,65 @@ ValidateAuthenticationConfiguration checks it; signals an error naming what is w
   (cond ((stringp value) (list value))
         ((and (vectorp value) (every #'stringp value)) (coerce value 'list))))
 
+(defun jwt-cel-value (program variable value)
+  "PROGRAM's value with VARIABLE bound to VALUE, or :error when it fails."
+  (handler-case (with-cel-budget (1000000)
+                  (evaluate-cel-value program (list (cons variable value))))
+    (error () :error)))
+
+(defun jwt-mapped-strings (mapping claims)
+  "The strings MAPPING gives for CLAIMS: a claim's string or list, prefixed, or an expression's;
+:error when an expression fails or gives something else."
+  (case (first mapping)
+    (:claim (mapcar (lambda (value) (concatenate 'string (third mapping) value))
+                    (jwt-claim-strings (gethash (second mapping) claims))))
+    (:expression (let ((value (jwt-cel-value (second mapping) "claims" claims)))
+                   (cond ((eq value :error) :error)
+                         ((stringp value) (if (plusp (length value)) (list value) nil))
+                         ((and (vectorp value) (every #'stringp value)) (coerce value 'list))
+                         ((listp value) (if (every #'stringp value) value :error))
+                         (t :error))))))
+
 (defun jwt-issuer-identity (issuer claims)
-  "The user ISSUER's mappings make of CLAIMS, or NIL when the claims don't satisfy them."
-  (let* ((username-value (gethash (jwt-issuer-username-claim issuer) claims))
-         (groups (and (jwt-issuer-groups-claim issuer)
-                      (mapcar (lambda (group) (concatenate 'string (jwt-issuer-groups-prefix issuer) group))
-                              (jwt-claim-strings (gethash (jwt-issuer-groups-claim issuer) claims)))))
-         (uid (and (jwt-issuer-uid-claim issuer) (gethash (jwt-issuer-uid-claim issuer) claims))))
-    (when (and (stringp username-value) (plusp (length username-value))
-               ;; As upstream: an email username needs email_verified true when the token says.
-               (or (not (equal "email" (jwt-issuer-username-claim issuer)))
-                   (not (nth-value 1 (gethash "email_verified" claims)))
-                   (eq t (gethash "email_verified" claims)))
-               (every (lambda (rule)
-                        (let ((value (gethash (car rule) claims)))
-                          (equal value (cdr rule))))
-                      (jwt-issuer-rules issuer)))
-      (make-api-user-identity
-       :username (concatenate 'string (jwt-issuer-username-prefix issuer) username-value)
-       :uid (and (stringp uid) (plusp (length uid)) uid)
-       :groups (coerce (remove-duplicates (append groups (list "system:authenticated")) :test #'equal :from-end t)
-                       'vector)))))
+  "The user ISSUER's mappings make of CLAIMS, or NIL when the claims don't satisfy its rules or
+mappings, as upstream's JWT authenticator decides."
+  (block identity
+    ;; claimValidationRules: a claim's required value, or an expression that must be true.
+    (dolist (rule (jwt-issuer-rules issuer))
+      (unless (ecase (first rule)
+                (:claim (equal (gethash (second rule) claims) (third rule)))
+                (:expression (eq t (jwt-cel-value (second rule) "claims" claims))))
+        (return-from identity nil)))
+    (let* ((username-mapping (jwt-issuer-username issuer))
+           (usernames (jwt-mapped-strings username-mapping claims))
+           (username (and (listp usernames) (= 1 (length usernames)) (first usernames)))
+           (groups (if (jwt-issuer-groups issuer) (jwt-mapped-strings (jwt-issuer-groups issuer) claims) nil))
+           (uids (if (jwt-issuer-uid issuer) (jwt-mapped-strings (jwt-issuer-uid issuer) claims) nil))
+           (extra (core-object)))
+      (when (or (null username) (zerop (length username)) (eq groups :error) (eq uids :error)
+                (and (listp uids) (rest uids)))
+        (return-from identity nil))
+      ;; As upstream: an email username claim needs email_verified true when the token says.
+      (when (and (eq :claim (first username-mapping)) (equal "email" (second username-mapping))
+                 (nth-value 1 (gethash "email_verified" claims))
+                 (not (eq t (gethash "email_verified" claims))))
+        (return-from identity nil))
+      (loop for (key . program) in (jwt-issuer-extra issuer)
+            for values = (jwt-mapped-strings (list :expression program) claims)
+            do (cond ((eq values :error) (return-from identity nil))
+                     (values (setf (gethash key extra) (coerce values 'vector)))))
+      (let* ((uid (first uids))
+             (all-groups (coerce (remove-duplicates (append groups (list "system:authenticated")) :test #'equal :from-end t)
+                                 'vector))
+             (user (core-object "username" username "uid" (or uid "")
+                                "groups" (coerce groups 'vector) "extra" extra)))
+        ;; userValidationRules see the mapped user.
+        (dolist (rule (jwt-issuer-user-rules issuer))
+          (unless (eq t (jwt-cel-value (car rule) "user" user))
+            (return-from identity nil)))
+        (make-api-user-identity :username username :uid (and uid (plusp (length uid)) uid)
+                                :groups all-groups
+                                :extra (and (plusp (hash-table-count extra)) extra))))))
 
 (defun authenticate-external-jwt (token &key (issuers *jwt-authenticators*) (now (unix-time-now)))
   "The user an external issuer's JWT TOKEN authenticates, as kube-apiserver's JWT authenticator

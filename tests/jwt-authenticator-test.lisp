@@ -58,9 +58,24 @@
     (let ((no-prefix (jwt-test-issuer "https://c.example")))
       (remhash "prefix" (gethash "username" (gethash "claimMappings" no-prefix)))
       (is (search "prefix" (refused no-prefix))))
-    (let ((cel (jwt-test-issuer "https://d.example")))
-      (setf (gethash "username" (gethash "claimMappings" cel)) (gr8s.resources::core-object "expression" "claims.sub"))
-      (is (search "not supported yet" (refused cel))))))
+    (flet ((with-username (url mapping &rest fields)
+             (let ((issuer (apply #'jwt-test-issuer url fields)))
+               (setf (gethash "username" (gethash "claimMappings" issuer)) mapping)
+               issuer)))
+      ;; Expressions compile; claim and expression are exclusive, and an expression takes no prefix.
+      (is (null (refused (with-username "https://d.example" (gr8s.resources::core-object "expression" "claims.sub")))))
+      (is (search "both be set" (refused (with-username "https://e.example" (gr8s.resources::core-object "claim" "sub" "prefix" "" "expression" "claims.sub")))))
+      (is (search "prefix" (refused (with-username "https://f.example" (gr8s.resources::core-object "expression" "claims.sub" "prefix" "x:")))))
+      (is (search "compilation failed" (refused (with-username "https://g.example" (gr8s.resources::core-object "expression" "claims.sub +")))))
+      ;; Reading claims.email in an expression needs claims.email_verified checked too.
+      (is (search "email_verified" (refused (with-username "https://h.example" (gr8s.resources::core-object "expression" "claims.email")))))
+      (is (null (refused (with-username "https://i.example" (gr8s.resources::core-object "expression" "claims.email")
+                                        "claimValidationRules" (vector (gr8s.resources::core-object "expression" "claims.email_verified == true"))))))
+      ;; extra keys are domain-prefixed, lowercase and outside kubernetes.io.
+      (let ((extra (jwt-test-issuer "https://j.example")))
+        (setf (gethash "extra" (gethash "claimMappings" extra))
+              (vector (gr8s.resources::core-object "key" "kubernetes.io/tenant" "valueExpression" "claims.tenant")))
+        (is (search "domain-prefixed" (refused extra)))))))
 
 (test external-jwts-authenticate-as-upstream-maps-them
   (let* ((rsa-pair (multiple-value-list (ironclad:generate-key-pair :rsa :num-bits 2048)))
@@ -130,3 +145,51 @@
       (is (user (rs (claims "aud" #("x" "gr8s"))))))
     ;; With no configuration, nothing external authenticates.
     (is (null (gr8s.resources::authenticate-external-jwt "a.b.c" :issuers nil)))))
+
+(test cel-maps-and-validates-external-jwt-users
+  (let* ((ec (multiple-value-list (ironclad:generate-key-pair :secp256r1)))
+         (ec-point (getf (ironclad:destructure-public-key (second ec)) :y))
+         (gr8s.resources::*jwt-fetch*
+           (lambda (url ca-file)
+             (declare (ignore ca-file))
+             (if (search "openid-configuration" url)
+                 (gr8s.resources::core-object "jwks_uri" "https://cel.example/jwks")
+                 (gr8s.resources::core-object
+                  "keys" (vector (gr8s.resources::core-object
+                                  "kid" "ec1" "kty" "EC" "crv" "P-256"
+                                  "x" (gr8s.resources::base64url-encode (subseq ec-point 1 33))
+                                  "y" (gr8s.resources::base64url-encode (subseq ec-point 33 65))))))))
+         (entry (gr8s.resources::core-object
+                 "issuer" (gr8s.resources::core-object "url" "https://cel.example" "audiences" #("gr8s"))
+                 "claimValidationRules" (vector (gr8s.resources::core-object "expression" "claims.hd == 'example.com'"
+                                                                             "message" "wrong domain"))
+                 "claimMappings" (gr8s.resources::core-object
+                                  "username" (gr8s.resources::core-object "expression" "claims.sub + '@corp'")
+                                  "groups" (gr8s.resources::core-object "expression" "claims.roles.map(r, 'role:' + r)")
+                                  "uid" (gr8s.resources::core-object "expression" "claims.sub")
+                                  "extra" (vector (gr8s.resources::core-object "key" "example.com/tenant"
+                                                                               "valueExpression" "claims.tenant")))
+                 "userValidationRules" (vector (gr8s.resources::core-object
+                                                "expression" "!user.username.startsWith('system:')"
+                                                "message" "no system users"))))
+         (issuers (gr8s.resources::parse-authentication-configuration (jwt-test-config entry)))
+         (now 1800000000))
+    (flet ((token (&rest overrides)
+             (let ((claims (gr8s.resources::core-object
+                            "iss" "https://cel.example" "aud" "gr8s" "sub" "ann" "hd" "example.com"
+                            "roles" #("dev" "ops") "tenant" "blue" "exp" (+ now 600))))
+               (loop for (key value) on overrides by #'cddr do (setf (gethash key claims) value))
+               (gr8s.resources::authenticate-external-jwt
+                (jwt-test-token (gr8s.resources::core-object "alg" "ES256" "kid" "ec1") claims
+                                (lambda (message) (ironclad:sign-message (first ec) (ironclad:digest-sequence :sha256 message))))
+                :issuers issuers :now now))))
+      (let ((identity (token)))
+        (is (equal "ann@corp" (gr8s.resources::api-user-identity-username identity)))
+        (is (equal "ann" (gr8s.resources::api-user-identity-uid identity)))
+        (is (equalp #("role:dev" "role:ops" "system:authenticated") (gr8s.resources::api-user-identity-groups identity)))
+        (is (equalp #("blue") (gethash "example.com/tenant" (gr8s.resources::api-user-identity-extra identity)))))
+      ;; The claim rule's expression, and the user rule over the mapped user, both refuse.
+      (is (null (token "hd" "other.com")))
+      (is (null (token "sub" "system:admin")))
+      ;; An expression that fails refuses the token rather than mapping nothing.
+      (is (null (token "roles" 42))))))
