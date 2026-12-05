@@ -28,7 +28,7 @@ each release's last patch.
 | [v1.36](#v136) | 16 | 13 | 3 | 8 | 2 | 3 |
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
 | [v1.34](#v134) | 26 | 20 | 6 | 9 | 5 | 6 |
-| [v1.33](#v133) | 15 | 13 | 6 | 4 | 3 | 2 |
+| [v1.33](#v133) | 15 | 13 | 7 | 3 | 3 | 2 |
 | [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
@@ -171,7 +171,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W79 | [3466](https://kep.k8s.io/3466) | `/metrics/slis` | `src/apiserver/` | S | done: API server; the kubelet has none |
 | W80 | [4205](https://kep.k8s.io/4205) | PSI in the Summary API | `src/kubelet/kubelet-stats.lisp` | S | done: node level; Pods and containers have no `psi` yet |
 | W81 | [3619](https://kep.k8s.io/3619) | `status.containerStatuses[].user`; node `features.supplementalGroupsPolicy` | `src/kubelet/container-lifecycle.lisp` | S | done |
-| W82 | [3857](https://kep.k8s.io/3857) | Recursive read-only status and node features | `src/kubelet/` | M | open: nodes now report their handlers' `recursiveReadOnlyMounts` (W101); container statuses, built on the control plane, still need to use it |
+| W82 | [3857](https://kep.k8s.io/3857) | Recursive read-only status and node features | `src/kubelet/` | M | done |
 | W83 | [127](https://kep.k8s.io/127) | Node `runtimeHandlers` features; ID range from `/etc/subuid` | `src/kubelet/user-namespaces.lisp` | M | done: partial; IDs from the kubelet user's subordinate range and `idsPerPod`, `runtimeHandlers` is W101 |
 | W101 | [127](https://kep.k8s.io/127) | Nodes report `status.runtimeHandlers[].features.userNamespaces` (and `recursiveReadOnlyMounts`, with W82) | `src/apiserver/node-session.lisp` | M | done |
 | W84 | [3695](https://kep.k8s.io/3695) | PodResources `Get` errors for a terminated Pod | `src/kubelet/pod-resources.lisp` | S | done |
@@ -511,12 +511,12 @@ Not counted here:
 | [3633](https://kep.k8s.io/3633) | `matchLabelKeys` and `mismatchLabelKeys` in Pod affinity | Validated (`src/resources/pod-affinity.lisp`); merged into each term's `labelSelector` as `In`/`NotIn` requirements from the Pod's labels at creation (`merge-pod-affinity-label-keys`), which the scheduler then applies. **Tests:** `policy-api-test.lisp` `pod-affinity-validation-refuses-malformed-terms`, `pod-affinity-label-keys-merge-into-the-selector-at-creation`. |
 | [1495](https://kep.k8s.io/1495) | Volume populators | `dataSource` and `dataSourceRef` are stored and immutable; at creation each is copied to the other when alone (a cross-namespace `dataSourceRef` is refused, as without upstream's alpha gate), and both are validated as upstream (`storage-api.lisp` `normalize-claim-data-sources`); built-in provisioners leave such claims to an external one (`storage-claim-provisionable-p`). **Test:** `storage-api-test.lisp` `claim-data-sources-are-kept-in-step-and-validated`. |
 | [2433](https://kep.k8s.io/2433) | Topology aware hints (`service.kubernetes.io/topology-mode: Auto`) | `src/controllers/endpointslice-controller.lisp` `allocate-topology-hints` gives ready endpoints `forZones` hints by each zone's share of the ready nodes' CPU, within 20% either way, moving endpoints from zones with surplus to zones short of their minimum, and drops hints when upstream's safeguards fail (a node or endpoint without a zone, fewer endpoints than zones, an overloaded zone). The annotation takes precedence over `trafficDistribution`; the data plane honours the hints. No events. **Test:** `endpointslices-test.lisp` `topology-mode-auto-allocates-zone-hints-by-cpu`. |
+| [3857](https://kep.k8s.io/3857) | Recursive read-only mounts | **Code:** `pod-runtime-model.lisp` `validate-recursive-read-only-mount`; `pod-volumes.lisp` `container-mount-recursive-read-only-p` resolves `IfPossible` and `Enabled` by the Pod's runtime handler's CRI-reported support (`runtime-handler-recursive-read-only-p`), `Enabled` without it being a container configuration error, and sets CRI `recursive_read_only`; nodes report `status.runtimeHandlers[].features.recursiveReadOnlyMounts`; container statuses carry `volumeMounts` with the mode the runtime used (`attach-volume-mount-statuses`). **Tests:** `recursive-read-only-test.lisp`; `bootstrap-resource-test.lisp` `nodes-report-their-runtime-handlers-features`. A runtime whose CRI Status can't be read falls back to the kernel version. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [3857](https://kep.k8s.io/3857) | Recursive read-only mounts | **Code:** `pod-runtime-model.lisp` `validate-recursive-read-only-mount`; `pod-volumes.lisp` `container-mount-recursive-read-only-p` sets CRI `recursive_read_only`. **Tests:** `recursive-read-only-test.lisp`. | `IfPossible` is decided by kernel version, not the runtime's reported support. No `status.runtimeHandlers[].features.recursiveReadOnlyMounts` and no `status.containerStatuses[].volumeMounts`. `Enabled` isn't checked before the runtime fails. |
 | [4193](https://kep.k8s.io/4193) | Bound service account token improvements | **Code:** `src/resources/service-account-tokens.lisp`: `mint-service-account-token` adds `jti`; `service-account-claims-extra` gives `credential-id`, Pod and node names and UIDs; projected tokens carry the node (`pod-token-node-claim`). **Test:** `typed-apis-test.lisp` `token-reviews-report-what-a-pod-bound-token-proves`. | Nothing found since tokens may be bound to Nodes and Node-bound tokens are checked against the live Node (`typed-apis-test.lisp` `token-reviews-report-what-a-pod-bound-token-proves`). |
 
 ### Missing

@@ -246,7 +246,9 @@ exiting mid-call still abandon it."
                       (cri-pod-sandbox-info-id sandbox)))))
             (checkpoint-owned-p (plusp (hash-table-count (gethash "containers" state))))
             (history (when (or sandbox checkpoint-owned-p) (incorporate-container-log-history runtime uid state)))
-            (all-statuses (container-lifecycle-statuses (mask-post-start-containers runtime details) (or history state)))
+            (all-statuses (attach-volume-mount-statuses
+                           runtime uid details
+                           (container-lifecycle-statuses (mask-post-start-containers runtime details) (or history state))))
             (statuses (separate-ephemeral-statuses all-statuses state))
             (ephemeral (nth-value 1 (separate-ephemeral-statuses all-statuses state))))
        (when (or sandbox (and checkpoint-owned-p (plusp (length statuses))))
@@ -270,6 +272,41 @@ exiting mid-call still abandon it."
                                              "conditions" (vector (pod-sandbox-ready-condition sandbox pod-ips)))))
                     (when (plusp (length ephemeral)) (setf (gethash "ephemeralContainerStatuses" status) ephemeral))
                     status))) state))))))
+
+(defun container-volume-mount-statuses (container info)
+  "CONTAINER's volumeMounts as its status reports them, as the kubelet's
+convertToAPIContainerStatuses does: each mount's name, path and readOnly and, for a read-only
+one, recursiveReadOnly Enabled or Disabled as the runtime actually mounted it (INFO's mounts)."
+  (map 'vector
+       (lambda (mount)
+         (let* ((read-only (eq t (gethash "readOnly" mount)))
+                (status (core-object "name" (gethash "name" mount) "mountPath" (gethash "mountPath" mount)
+                                     "readOnly" read-only)))
+           (when read-only
+             (let ((effective (and info (find (gethash "mountPath" mount) (cri-container-info-mounts info)
+                                              :key #'first :test #'equal))))
+               (setf (gethash "recursiveReadOnly" status) (if (and effective (third effective)) "Enabled" "Disabled"))))
+           status))
+       (gethash "volumeMounts" container)))
+
+(defun attach-volume-mount-statuses (runtime uid details statuses)
+  "Give each of STATUSES, the Pod UID's container statuses observed from DETAILS, its
+volumeMounts (KEP-3857). Returns STATUSES."
+  (let* ((store (containerd-runtime-resource-store runtime))
+         (pod (and store (ignore-errors (find uid (gr8s.store:list-pods store) :key #'pod-uid :test #'equal))))
+         (spec (and pod (gethash "spec" (pod-to-object pod)))))
+    (when spec
+      (loop for status across (coerce statuses 'vector)
+            for name = (gethash "name" status)
+            for container = (loop for field in '("containers" "initContainers" "ephemeralContainers")
+                                  thereis (find name (gethash field spec #()) :key (lambda (c) (gethash "name" c))
+                                                                              :test #'equal))
+            for info = (let ((attempts (remove name details :key #'cri-container-info-name :test-not #'equal)))
+                         (and attempts (reduce (lambda (a b) (if (>= (cri-container-info-attempt a) (cri-container-info-attempt b)) a b))
+                                               attempts)))
+            when (and container info (plusp (length (gethash "volumeMounts" container #()))))
+              do (setf (gethash "volumeMounts" status) (container-volume-mount-statuses container info))))
+    statuses))
 
 (defun pod-sandbox-ready-condition (sandbox pod-ips)
   "Return the PodReadyToStartContainers condition the kubelet reports for SANDBOX, as

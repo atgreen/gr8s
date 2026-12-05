@@ -567,13 +567,39 @@ The runtime mounts the image itself, and it fails the container if a subPath isn
          (minor (and (second parts) (parse-integer (second parts) :junk-allowed t))))
     (and major minor (or (> major 5) (and (= major 5) (>= minor 12))))))
 
-(defun container-mount-recursive-read-only-p (mount)
-  "Return whether MOUNT is made read-only recursively: Enabled always, IfPossible where the kernel can.
-A runtime that cannot honour Enabled then fails the container, as a kubelet would."
+(defvar *runtime-handler-features* nil
+  "The runtime's handlers from CRI Status, as (socket time handlers), handlers being
+(name recursive-read-only-mounts user-namespaces) lists; asked again after a minute.")
+
+(defun runtime-handler-recursive-read-only-p (runtime handler)
+  "Whether RUNTIME's HANDLER (NIL for the default) supports recursive read-only mounts, as its CRI
+Status reports, :unknown when the runtime can't say."
+  (let* ((socket (containerd-runtime-socket-path runtime))
+         (cached *runtime-handler-features*)
+         (handlers (if (and cached (equal socket (first cached)) (< (- (get-universal-time) (second cached)) 60))
+                       (third cached)
+                       (let ((asked (ignore-errors (gr8s.runtime.containerd::cri-runtime-handlers socket :timeout 5))))
+                         (when asked (setf *runtime-handler-features* (list socket (get-universal-time) asked)))
+                         asked))))
+    (if (null handlers)
+        :unknown
+        (let ((entry (find (or handler "") handlers :key #'first :test #'equal)))
+          (and entry (second entry) t)))))
+
+(defun container-mount-recursive-read-only-p (mount &optional (supported (lambda () :unknown)))
+  "Return whether MOUNT is made read-only recursively, as the kubelet resolves recursiveReadOnly:
+Enabled and IfPossible where the runtime handler supports it, which SUPPORTED says (T, NIL, or
+:unknown when the runtime can't say, when the kernel decides). Enabled where it doesn't is a
+container configuration error, as for the kubelet."
   (let ((mode (gethash "recursiveReadOnly" mount "Disabled")))
-    (and (eq t (gethash "readOnly" mount))
-         (or (equal mode "Enabled")
-             (and (equal mode "IfPossible") (recursive-read-only-mounts-supported-p))))))
+    (when (and (eq t (gethash "readOnly" mount)) (member mode '("Enabled" "IfPossible") :test #'equal))
+      (let* ((reported (funcall supported))
+             (supported-p (if (eq reported :unknown) (recursive-read-only-mounts-supported-p) reported)))
+        (cond (supported-p t)
+              ((equal mode "Enabled")
+               (container-config-error "volume ~S requested recursive read-only mode, but it is not supported by the runtime"
+                                       (gethash "name" mount)))
+              (t nil))))))
 
 (defun containerd-pod-mounts (runtime pod container &optional environment)
   "Build CRI mounts from validated Pod volume declarations, materializing those the node provides."
@@ -600,7 +626,9 @@ A runtime that cannot honour Enabled then fails the container, as a kubelet woul
                         (make-instance 'gr8s.cri.v1::mount
                                        :container-path (gethash "mountPath" mount) :host-path (namestring path)
                                        :propagation (container-mount-propagation mount)
-                                       :recursive-read-only (container-mount-recursive-read-only-p mount)
+                                       :recursive-read-only (container-mount-recursive-read-only-p
+                                                             mount (lambda () (runtime-handler-recursive-read-only-p
+                                                                               runtime (pod-runtime-handler pod))))
                                        :readonly (or forced-readonly (not (null (gethash "configMap" volume)))
                                                      (not (null (gethash "secret" volume)))
                                                      (not (null (gethash "downwardAPI" volume)))

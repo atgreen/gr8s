@@ -50,3 +50,40 @@
            (is (slot-value mount 'gr8s.cri.v1::recursive-read-only))
            (is (equal "/data" (slot-value mount 'gr8s.cri.v1::container-path))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test recursive-read-only-follows-the-runtime-handler-and-shows-in-status
+  ;; As the kubelet resolves it: the handler's reported support decides IfPossible and Enabled.
+  (let ((mount (lambda (mode) (gr8s.resources::core-object "name" "data" "mountPath" "/data" "readOnly" t "recursiveReadOnly" mode))))
+    (is-true (gr8s.kubelet::container-mount-recursive-read-only-p (funcall mount "IfPossible") (constantly t)))
+    (is-false (gr8s.kubelet::container-mount-recursive-read-only-p (funcall mount "IfPossible") (constantly nil)))
+    (is-true (gr8s.kubelet::container-mount-recursive-read-only-p (funcall mount "Enabled") (constantly t)))
+    (signals gr8s.kubelet::container-config-error
+      (gr8s.kubelet::container-mount-recursive-read-only-p (funcall mount "Enabled") (constantly nil)))
+    (is-false (gr8s.kubelet::container-mount-recursive-read-only-p (funcall mount "Disabled") (constantly t))))
+  ;; The handler's support comes from the runtime's CRI Status, by the Pod's handler name.
+  (let* ((runtime (gr8s.runtime.containerd::make-containerd-runtime :socket-path "/nonexistent/containerd.sock"))
+         (gr8s.kubelet::*runtime-handler-features*
+           (list "/nonexistent/containerd.sock" (get-universal-time) '(("" nil t) ("runc-rro" t t)))))
+    (is-false (gr8s.kubelet::runtime-handler-recursive-read-only-p runtime nil))
+    (is-true (gr8s.kubelet::runtime-handler-recursive-read-only-p runtime "runc-rro"))
+    (is-false (gr8s.kubelet::runtime-handler-recursive-read-only-p runtime "missing")))
+  ;; A runtime that can't be asked leaves it to the kernel.
+  (let ((gr8s.kubelet::*runtime-handler-features* nil))
+    (is (eq :unknown (gr8s.kubelet::runtime-handler-recursive-read-only-p
+                      (gr8s.runtime.containerd::make-containerd-runtime :socket-path "/nonexistent/other.sock") nil))))
+  ;; status.containerStatuses[].volumeMounts: what the runtime really mounted.
+  (let* ((container (gr8s.resources::core-object
+                     "name" "app"
+                     "volumeMounts" (vector (gr8s.resources::core-object "name" "data" "mountPath" "/data" "readOnly" t
+                                                                         "recursiveReadOnly" "IfPossible")
+                                            (gr8s.resources::core-object "name" "cache" "mountPath" "/cache" "readOnly" t)
+                                            (gr8s.resources::core-object "name" "scratch" "mountPath" "/scratch"))))
+         (info (gr8s.runtime.containerd::make-cri-container-info
+                :name "app" :mounts '(("/data" t t) ("/cache" t nil) ("/scratch" nil nil))))
+         (statuses (gr8s.runtime.containerd::container-volume-mount-statuses container info)))
+    (is (= 3 (length statuses)))
+    (is (equal "Enabled" (gethash "recursiveReadOnly" (aref statuses 0))))
+    (is (equal "Disabled" (gethash "recursiveReadOnly" (aref statuses 1))))
+    (is (null (nth-value 1 (gethash "recursiveReadOnly" (aref statuses 2)))))
+    (is (eq nil (gethash "readOnly" (aref statuses 2))))
+    (is (equal "/scratch" (gethash "mountPath" (aref statuses 2))))))
