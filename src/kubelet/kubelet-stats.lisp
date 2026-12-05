@@ -144,7 +144,7 @@ with optional writable-layer bytes and inodes as (container-id usage bytes inode
 
 (defun cri-kubelet-pod-stats (socket-path &key (timeout 10))
   "Measure every running gr8s container with three CRI listings on one connection."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t))
         (managed (list (cons +gr8s-managed-label+ "true"))))
     (unwind-protect
          (let* ((stub (gr8s.cri.v1::make-runtime-service-stub channel))

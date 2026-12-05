@@ -199,6 +199,16 @@ kube-apiserver's flag does. FILE is a `TracingConfiguration`
 `KubernetesAPI` span that joins the caller's `traceparent`, and requests that start a
 trace are sampled at that rate.
 
+`gr8s serve` and `gr8s agent` take `--kubelet-tracing-config-file FILE` to trace the
+kubelet. FILE is the kubelet configuration's `tracing` block: an OTLP/gRPC `endpoint`
+(default `localhost:4317`) and `samplingRatePerMillion` (default 0), with no
+`apiVersion` or `kind`. Each pass over a Pod is a `syncPod` span, or
+`syncTerminatingPod` while the Pod is deleted, and each CRI call inside it is a child
+CLIENT span (`runtime.v1.RuntimeService/RunPodSandbox` and so on) that sends its
+`traceparent` to the runtime. Spans are exported as service `kubelet`. The managed
+containerd doesn't trace itself; an external containerd with tracing on joins the
+trace.
+
 The kubelet's `/logs/` (through `/api/v1/nodes/<node>/proxy/logs/`) serves the node's
 `/var/log`. `gr8s serve` and `gr8s agent` take `--enable-system-log-query true`, the
 kubelet's `enableSystemLogQuery` (off by default, as upstream), to answer node log

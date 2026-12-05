@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+Kubelet tracing (KEP-2831): `--kubelet-tracing-config-file` on `gr8s serve` and `gr8s agent` takes the kubelet configuration's `tracing` block. Each Pod sync becomes a `syncPod` (or `syncTerminatingPod`) span. Each CRI call becomes a child CLIENT span that sends its `traceparent` to the runtime. Spans are exported over OTLP/gRPC as service `kubelet`. Requires ag-gRPC 1.5.11, whose client interceptors now run.
+
 ## [v1.37.2-gr8s.28] — 2026-12-05
 
 ### Added

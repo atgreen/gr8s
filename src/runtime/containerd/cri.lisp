@@ -103,7 +103,7 @@
     (socket-path container-id command
      &key stdin stdout stderr tty (timeout 30))
   "Create a one-time CRI streaming URL for a command in CONTAINER-ID."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-exec
@@ -118,7 +118,7 @@
 
 (defun cri-attach-url (socket-path container-id &key stdin stdout stderr tty (timeout 30))
   "Create a one-time CRI streaming URL attached to CONTAINER-ID's own process."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-attach
@@ -133,7 +133,7 @@
 
 (defun cri-port-forward-url (socket-path sandbox-id port &key (timeout 30))
   "Create a one-time CRI streaming URL reaching PORT in SANDBOX-ID's network namespace."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-port-forward
@@ -163,7 +163,7 @@
     (socket-path container-id command &key (timeout 30))
   "Keep the command timeout on the wire and allow kubelet's separate CRI cleanup budget."
   (let* ((client-timeout (when (plusp timeout) (+ *cri-runtime-request-timeout* timeout)))
-         (channel (make-unix-grpc-channel socket-path :timeout client-timeout)))
+         (channel (make-unix-grpc-channel socket-path :timeout client-timeout :cri t)))
     (unwind-protect
          (handler-case
              (multiple-value-bind (response status)
@@ -184,7 +184,7 @@
 
 (defun cri-runtime-version (socket-path &key (timeout 10))
   "Return the CRI version advertised on containerd's Unix socket."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-version
@@ -205,7 +205,7 @@
   "Return the runtime handlers containerd's CRI Status reports, as (name recursive-read-only-mounts
 user-namespaces) lists, the default handler named \"\", and whether it implements
 supplementalGroupsPolicy, as the kubelet reads them for its Node's status."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-status
@@ -288,7 +288,7 @@ supplementalGroupsPolicy, as the kubelet reads them for its Node's status."
                    annotations sysctls (pid-mode gr8s.cri.v1::+namespacemode-container+)
                    host-ipc userns sandbox-resources sandbox-overhead (timeout 120))
   "Create and start a CRI pod sandbox under RUNTIME-HANDLER, returning its runtime ID."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (let* ((stub (gr8s.cri.v1::make-runtime-service-stub channel))
                 (config
@@ -338,7 +338,7 @@ supplementalGroupsPolicy, as the kubelet reads them for its Node's status."
 
 (defun cri-pod-sandbox-ips (socket-path sandbox-id &key (timeout 5))
   "Fetch every native sandbox address within the requested observation budget."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-pod-sandbox-status
@@ -351,7 +351,7 @@ supplementalGroupsPolicy, as the kubelet reads them for its Node's status."
 
 (defun cri-delete-pod-sandbox (socket-path sandbox-id &key (timeout 30))
   "Stop and remove SANDBOX-ID through the CRI runtime service."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (let ((stub (gr8s.cri.v1::make-runtime-service-stub channel)))
            (register-runtime-deletion-cancel (lambda () (ag-grpc:channel-close channel)))
@@ -380,7 +380,7 @@ AUTH is a (username . password) credential for the registry."
   ;; Download and extraction can exceed an ordinary CRI request's deadline.
   ;; Match Kubernetes' remote image client: keep the cancellable call context,
   ;; but do not abort an active pull merely because two minutes have elapsed.
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::image-service-pull-image
@@ -461,7 +461,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
           stdin stdin-once tty labels cdi-device-ids devices annotations (attempt 0) log-path stop-signal
           (timeout 120))
   "Create a container in SANDBOX-ID and return its runtime ID."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-create-container
@@ -484,7 +484,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 
 (defun cri-list-pod-sandboxes (socket-path &key labels (timeout 30))
   "Return CRI pod sandboxes matching LABELS."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-list-pod-sandbox
@@ -506,7 +506,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 (defun cri-list-containers
     (socket-path &key sandbox-id labels (timeout 30))
   "Return CRI containers in SANDBOX-ID matching LABELS."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-list-containers
@@ -529,7 +529,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 
 (defun cri-start-container (socket-path container-id &key (timeout 30))
   "Start CONTAINER-ID through the CRI runtime service."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-start-container
@@ -543,7 +543,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 
 (defun cri-reopen-container-log (socket-path container-id &key (timeout 10))
   "Have the running CONTAINER-ID write its log to a new file at its log path."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-reopen-container-log
@@ -557,7 +557,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 
 (defun cri-container-metrics (socket-path &key (timeout 30))
   "Return every gr8s container's CPU seconds used and working set, by Pod UID and container name."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)) (pods (make-hash-table :test #'equal)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)) (pods (make-hash-table :test #'equal)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-list-container-stats
@@ -584,7 +584,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 
 (defun cri-container-writable-bytes (socket-path sandbox-id &key (timeout 30))
   "Return (container-name . writable-layer-bytes) entries for SANDBOX-ID's containers."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-list-container-stats
@@ -606,7 +606,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 
 (defun cri-container-status (socket-path container-id &key (timeout 30))
   "Return the current CRI status for CONTAINER-ID."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-container-status
@@ -647,7 +647,7 @@ container's lifecycle.stopSignal, or NIL for the image's."
 
 (defun cri-stop-container (socket-path container-id &key (grace-period 0) (timeout (+ grace-period 30)))
   "Stop a container while retaining its real exit status and attempt metadata."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (progn
            (register-runtime-deletion-cancel (lambda () (ag-grpc:channel-close channel)))
@@ -695,7 +695,7 @@ StopContainer does nothing and RemoveContainer fails on the leftover task for go
   "Kill and delete CONTAINER-ID's task through containerd's own Tasks API.
 This is the cleanup CRI's StartContainer does when it holds the task, applied to a
 task it lost track of. The CRI container record itself is left for RemoveContainer."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t))
         (metadata (containerd-namespace-metadata)))
     (unwind-protect
          (let ((stub (gr8s.containerd.tasks.v1::make-tasks-stub channel)))
@@ -733,7 +733,7 @@ task it lost track of. The CRI container record itself is left for RemoveContain
                                                         (timeout (+ grace-period 30)))
   "Stop and remove CONTAINER-ID through the CRI runtime service.
 A task CRI lost track of is killed through containerd so the removal can finish."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (let ((stub (gr8s.cri.v1::make-runtime-service-stub channel)))
            (register-runtime-deletion-cancel (lambda () (ag-grpc:channel-close channel)))
@@ -766,7 +766,7 @@ A task CRI lost track of is killed through containerd so the removal can finish.
 
 (defun cri-local-image (socket-path image timeout)
   "Return IMAGE's CRI record without contacting a registry, or NIL when the node lacks it."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::image-service-image-status
@@ -780,7 +780,7 @@ A task CRI lost track of is killed through containerd so the removal can finish.
 
 (defun cri-list-images (socket-path &key (timeout 30))
   "Return every local image as (id size pinned), sizes in bytes."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::image-service-list-images
@@ -795,7 +795,7 @@ A task CRI lost track of is killed through containerd so the removal can finish.
 
 (defun cri-remove-image (socket-path image-id &key (timeout 60))
   "Remove the local image IMAGE-ID."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::image-service-remove-image
@@ -810,7 +810,7 @@ A task CRI lost track of is killed through containerd so the removal can finish.
 
 (defun cri-image-fs-usage (socket-path &key (timeout 30))
   "Return the image filesystem's used bytes and mount point, as ImageFsInfo reports its first one."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::image-service-image-fs-info

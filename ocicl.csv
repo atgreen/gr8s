@@ -1,10 +1,10 @@
 0conf, ghcr.io/ocicl/0conf@sha256:ce4145870a4d681d71f0bea2fda62ebe6e2bb670be595c23d654874e11cd43a2, 0conf-20260831-5122d3e/0conf.asd
-ag-grpc, ghcr.io/ocicl/ag-grpc@sha256:a50a1fff34ce8806e9d38a5699b36721324bd540293105fdf9d732fd287bd65f, ag-gRPC-20261114-ca1fb0c/ag-grpc.asd
-ag-grpc-all, ghcr.io/ocicl/ag-grpc@sha256:a50a1fff34ce8806e9d38a5699b36721324bd540293105fdf9d732fd287bd65f, ag-gRPC-20261114-ca1fb0c/ag-grpc-all.asd
-ag-http2, ghcr.io/ocicl/ag-grpc@sha256:a50a1fff34ce8806e9d38a5699b36721324bd540293105fdf9d732fd287bd65f, ag-gRPC-20261114-ca1fb0c/ag-http2.asd
+ag-grpc, ghcr.io/ocicl/ag-grpc@sha256:7cfa5e32bdb457503022bbdb48dda1c20fb026946ebd99d7cf3fd0067a8f6936, ag-gRPC-20261205-a163e79/ag-grpc.asd
+ag-grpc-all, ghcr.io/ocicl/ag-grpc@sha256:7cfa5e32bdb457503022bbdb48dda1c20fb026946ebd99d7cf3fd0067a8f6936, ag-gRPC-20261205-a163e79/ag-grpc-all.asd
+ag-http2, ghcr.io/ocicl/ag-grpc@sha256:7cfa5e32bdb457503022bbdb48dda1c20fb026946ebd99d7cf3fd0067a8f6936, ag-gRPC-20261205-a163e79/ag-http2.asd
 ag-prolog, ghcr.io/ocicl/ag-prolog@sha256:5f0531c57faa419af5613375cf1092b5c9c7637ddcc8646fd7ee7fc847fba7ae, ag-prolog-20261120-47eb38d/ag-prolog.asd
-ag-proto, ghcr.io/ocicl/ag-grpc@sha256:a50a1fff34ce8806e9d38a5699b36721324bd540293105fdf9d732fd287bd65f, ag-gRPC-20261114-ca1fb0c/ag-proto.asd
-ag-proto-cli, ghcr.io/ocicl/ag-grpc@sha256:a50a1fff34ce8806e9d38a5699b36721324bd540293105fdf9d732fd287bd65f, ag-gRPC-20261114-ca1fb0c/ag-proto-cli.asd
+ag-proto, ghcr.io/ocicl/ag-grpc@sha256:7cfa5e32bdb457503022bbdb48dda1c20fb026946ebd99d7cf3fd0067a8f6936, ag-gRPC-20261205-a163e79/ag-proto.asd
+ag-proto-cli, ghcr.io/ocicl/ag-grpc@sha256:7cfa5e32bdb457503022bbdb48dda1c20fb026946ebd99d7cf3fd0067a8f6936, ag-gRPC-20261205-a163e79/ag-proto-cli.asd
 alexandria, ghcr.io/ocicl/alexandria@sha256:407634b0781b2d8fc3e55a30432bcb5d0c042af2feb2d1d72de825940b0fb0df, alexandria-20260812-f283e25/alexandria.asd
 atomics, ghcr.io/ocicl/atomics@sha256:da49f4ab0778982770f155b7896bb6e2b6652c89ff1e3ef81ef31832abf150b8, atomics-20260830-1caed1a/atomics.asd
 atomics-test, ghcr.io/ocicl/atomics@sha256:da49f4ab0778982770f155b7896bb6e2b6652c89ff1e3ef81ef31832abf150b8, atomics-20260830-1caed1a/atomics-test.asd

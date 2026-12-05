@@ -305,7 +305,7 @@ operation_type, list_podsandbox, or NIL for anything that isn't a CRI call."
 
 (defun cri-container-state-counts (socket-path &key (timeout 10))
   "Return the number of ready gr8s sandboxes and an alist of container state to count."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t))
         (managed (list (cons +gr8s-managed-label+ "true"))))
     (unwind-protect
          (let ((stub (gr8s.cri.v1::make-runtime-service-stub channel)))

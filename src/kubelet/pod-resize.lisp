@@ -187,7 +187,7 @@
 
 (defun cri-update-container-resources (socket-path container-id resources &key (timeout 30))
   "Apply RESOURCES to a running container's cgroup through CRI."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout)))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
     (unwind-protect
          (multiple-value-bind (response status)
              (gr8s.cri.v1::runtime-service-update-container-resources

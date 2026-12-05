@@ -27,7 +27,7 @@ each release's last patch.
 | [v1.37](#v137) | 20 | 14 | 3 | 9 | 2 | 6 |
 | [v1.36](#v136) | 16 | 13 | 3 | 8 | 2 | 3 |
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
-| [v1.34](#v134) | 26 | 20 | 7 | 9 | 4 | 6 |
+| [v1.34](#v134) | 26 | 20 | 8 | 10 | 2 | 6 |
 | [v1.33](#v133) | 15 | 13 | 7 | 3 | 3 | 2 |
 | [v1.32](#v132) | 11 | 9 | 5 | 4 | 0 | 2 |
 | [v1.31](#v131) | 11 | 9 | 5 | 4 | 0 | 2 |
@@ -194,8 +194,8 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W90 | [3836](https://kep.k8s.io/3836) | Node-wide proxy health endpoint | `src/network/pod-host-ports.lisp` | M | done |
 | W91 | [2258](https://kep.k8s.io/2258) | Node log query | `src/apiserver/kubelet-server.lisp` | M | done |
 | W92 | [5328](https://kep.k8s.io/5328) | Node declared features | `src/apiserver/node-session.lisp` | M | open |
-| W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | done: partial; API server spans over OTLP/gRPC, kubelet tracing is W99 |
-| W99 | [2831](https://kep.k8s.io/2831) | Kubelet tracing: spans for the node's work and CRI calls, with trace context passed to containerd | `src/kubelet/`, `src/otel/` | M | blocked: needs an ag-gRPC release with working client interceptors (fix ready, awaiting the maintainer) |
+| W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | done: partial; API server spans over OTLP/gRPC, kubelet tracing in W99 |
+| W99 | [2831](https://kep.k8s.io/2831) | Kubelet tracing: spans for the node's work and CRI calls, with trace context passed to containerd | `src/kubelet/`, `src/otel/` | M | done: partial; Pod sync and CRI spans, trace context to the runtime (ag-gRPC 1.5.11); no kubelet HTTP server spans |
 | W94 | [740](https://kep.k8s.io/740) | External service account token signer | `src/resources/service-account-tokens.lisp` | L | open |
 | W95 | [2365](https://kep.k8s.io/2365) | IngressClass parameters validation | `src/resources/networking-api.lisp` | S | done |
 
@@ -466,13 +466,13 @@ Not counted here:
 | [4601](https://kep.k8s.io/4601) | Authorize with field and label selectors | A list scoped by `metadata.name` is authorized as that name (`in-cluster-api.lisp` `field-selector-exact-name`), as upstream does. | CEL has no `fieldSelector()` or `labelSelector()`, so policies using them fail. SubjectAccessReview selectors are validated (`validate-access-review-selector`; `typed-apis-test.lisp` `subject-access-review-selectors-are-validated`). |
 | [1790](https://kep.k8s.io/1790) | Recover from volume expansion failure | `validate-storage-update` (`src/resources/storage-api.lisp`) lets a bound claim's request come back down to anything more than its `status.capacity`, as upstream, and refuses less. **Test:** `storage-provisioner-test.lisp` `claims-recover-from-an-expansion-by-lowering-the-request`. | `status.allocatedResources` and `allocatedResourceStatuses` are never written. |
 | [647](https://kep.k8s.io/647) | API server tracing | **Code:** `src/otel/apiserver-tracing.lisp`: `gr8s serve --tracing-config-file` reads a `TracingConfiguration` (endpoint, `samplingRatePerMillion`), checked as upstream checks it; each request gets a `KubernetesAPI` SERVER span joining its `traceparent` (`handle-http-request`), sampled parent-based then by trace ID ratio, exported in batches over OTLP/gRPC (`export-apiserver-spans`). **Tests:** `otel-test.lisp` `apiserver-tracing-configuration-is-read-and-checked-as-upstream`, `apiserver-spans-sample-by-parent-then-by-rate`, `apiserver-spans-reach-an-otlp-grpc-collector`, `api-requests-get-a-span-that-joins-the-callers-trace`. | One span per request: no child spans for storage, admission or authorization, and no trace context passed to webhooks or aggregated APIs. |
+| [2831](https://kep.k8s.io/2831) | Kubelet tracing | **Code:** `src/otel/kubelet-tracing.lisp`: `gr8s serve` and `gr8s agent` take `--kubelet-tracing-config-file`, the kubelet configuration's `tracing` block (endpoint, `samplingRatePerMillion`), checked as upstream checks it (`parse-tracing-configuration :embedded t`). Each pass over a Pod the node runs is a `syncPod` span, `syncTerminatingPod` while it is deleted (`reconciler.lisp` `call-with-pod-sync-span`), and each CRI call a CLIENT span named for its method with otelgrpc's `rpc.*` attributes, a child of that pass, whose `traceparent` goes to the runtime in the call's metadata (`cri-tracing-interceptor`, hooked into CRI channels by `make-unix-grpc-channel :cri t`). Sampled parent-based then by trace ID ratio, exported as service `kubelet` over OTLP/gRPC. **Tests:** `otel-test.lisp` `kubelet-tracing-configuration-is-the-kubelet-tracing-block`, `cri-calls-are-client-spans-under-the-pod-sync-that-carry-its-trace`, `pod-syncs-are-spans-only-when-the-kubelet-is-traced`, `kubelet-spans-are-sampled-by-rate-and-exported-as-the-kubelet`. | No spans for the kubelet's HTTP server or for `syncTerminatedPod`. The managed containerd still runs without its own tracing (its `OTEL_*` variables are removed on purpose, `managed-containerd.lisp`), so it receives the trace context but exports nothing; an external containerd with tracing on continues the trace. |
 
 ### Missing
 
 | KEP | Title | Notes |
 |---|---|---|
 | [2400](https://kep.k8s.io/2400) | Node swap | Nothing about swap: no `swapBehavior`, no `failSwapOn`, no swap detection, and the CRI swap limit is never set (`container-resources.lisp` `cri-linux-container-resources`). On a node with swap, containers without a memory limit can swap without bound, where upstream's default `NoSwap` sets `memory.swap.max=0` (security: memory isolation and eviction). No swap in node status or metrics. |
-| [2831](https://kep.k8s.io/2831) | Kubelet tracing | No kubelet spans and no tracing configuration; the managed containerd's `OTEL_*` variables are removed on purpose (`managed-containerd.lisp`). |
 | [4633](https://kep.k8s.io/4633) | Anonymous access only for configured endpoints | gr8s refuses every anonymous request, as upstream does with `anonymous.enabled: false`; there are no `anonymous.conditions`. Safe, but anonymous health probes and OIDC discovery (`/.well-known/openid-configuration`, `/openid/v1/jwks`) used by cloud workload identity get 401. Not listed as a difference. |
 
 ### Not applicable
