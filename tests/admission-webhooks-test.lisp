@@ -1160,3 +1160,54 @@ FIRST-OCTET, when given, is the request line's already-read first byte."
                (is (equal "failed to call webhook: Post \"https://localhost:9/slow?timeout=1s\": context deadline exceeded"
                           (gr8s.apiserver::admission-call-failure-message condition))))))
       (setf (symbol-function 'gr8s.apiserver::admission-https-post) original))))
+
+(defun admission-test-mutating-policy (name expression &key (reinvocation "Never"))
+  "Create a MutatingAdmissionPolicy NAME on ConfigMap creation applying EXPRESSION, and its binding."
+  (check-core-status 201 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicies" :method :post
+    :object (gr8s.resources::core-object
+             "apiVersion" "admissionregistration.k8s.io/v1" "kind" "MutatingAdmissionPolicy"
+             "metadata" (gr8s.resources::core-object "name" name)
+             "spec" (gr8s.resources::core-object
+                     "reinvocationPolicy" reinvocation
+                     "matchConstraints" (gr8s.resources::core-object
+                                         "resourceRules" (vector (gr8s.resources::core-object
+                                                                  "apiGroups" #("") "apiVersions" #("v1")
+                                                                  "operations" #("CREATE") "resources" #("configmaps"))))
+                     "mutations" (vector (gr8s.resources::core-object
+                                          "patchType" "ApplyConfiguration"
+                                          "applyConfiguration" (gr8s.resources::core-object "expression" expression))))))
+  (check-core-status 201 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicybindings" :method :post
+    :object (gr8s.resources::core-object
+             "apiVersion" "admissionregistration.k8s.io/v1" "kind" "MutatingAdmissionPolicyBinding"
+             "metadata" (gr8s.resources::core-object "name" name)
+             "spec" (gr8s.resources::core-object "policyName" name))))
+
+;; KEP-3962: an IfNeeded mutating policy runs again when a webhook changed the object after it,
+;; so a webhook can't silently undo it; a Never policy doesn't.
+(test if-needed-policies-run-again-after-a-webhook-changes-the-object
+  (with-admission-api (store)
+    (values store)
+    (with-admission-handler (path request)
+      (apply #'admission-test-allow (admission-test-patch (admission-test-add "/data/owner" "webhook"))))
+    (admission-test-config "MutatingWebhookConfiguration" "overwrite"
+                           (admission-test-webhook "overwrite.example.com" "/overwrite"))
+    (admission-test-mutating-policy "own" "Object{data: {'owner': 'policy'}}" :reinvocation "IfNeeded")
+    (let ((created (check-core-status 201 "/api/v1/namespaces/alpha/configmaps" :method :post
+                     :object (admission-test-configmap "reinvoked" "k" "v"))))
+      (is (equal "policy" (gethash "owner" (gethash "data" created)))))
+    (check-core-status 200 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicies/own" :method :delete)
+    (check-core-status 200 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicybindings/own" :method :delete)
+    (admission-test-mutating-policy "once" "Object{data: {'owner': 'policy'}}")
+    (let ((created (check-core-status 201 "/api/v1/namespaces/alpha/configmaps" :method :post
+                     :object (admission-test-configmap "not-reinvoked" "k" "v"))))
+      (is (equal "webhook" (gethash "owner" (gethash "data" created)))))))
+
+;; Within the policies too: a later policy's change makes an earlier IfNeeded one run again.
+(test if-needed-policies-run-again-after-a-later-policy
+  (with-admission-api (store)
+    (values store)
+    (admission-test-mutating-policy "a-first" "Object{data: {'owner': 'first'}}" :reinvocation "IfNeeded")
+    (admission-test-mutating-policy "b-second" "Object{data: {'owner': 'second'}}")
+    (let ((created (check-core-status 201 "/api/v1/namespaces/alpha/configmaps" :method :post
+                     :object (admission-test-configmap "ordered" "k" "v"))))
+      (is (equal "first" (gethash "owner" (gethash "data" created)))))))

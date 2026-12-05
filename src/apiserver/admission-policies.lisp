@@ -268,27 +268,40 @@ No audit backend exists to carry the values, so they go to the server log."
             (cel-fail "a jsonPatch expression must produce a list of JSONPatch"))
           (apply-core-json-patch (copy-core-object object) value)))))
 
-(defun admission-run-mutating-policies (store attributes)
-  "Apply every selected mutating policy to the attributes' object, in policy and binding name order."
-  (when (member (admission-operation attributes) '("CREATE" "UPDATE") :test #'equal)
-    (loop for (policy binding parameter denied) in (admission-policy-pairs store "mutatingadmissionpolicies" attributes)
-          do (when denied
-               (admission-policy-failure policy binding attributes "no params found for policy binding"))
-             (unless denied
-               (handler-case
-                   (let* ((*cel-shared-budget* (list +cel-runtime-budget+))
-                          (bindings (admission-policy-bindings store policy parameter attributes)))
-                     (when (with-cel-budget (+cel-match-conditions-budget+)
-                             (admission-policy-conditions-pass-p policy bindings))
-                       (loop for mutation across (gethash "mutations" (gethash "spec" policy))
-                             do (setf (admission-object attributes)
-                                      (admission-mutation-result mutation bindings (admission-object attributes)))
-                                ;; Later mutations read the object the earlier ones produced.
-                                (setf (cdr (assoc "object" bindings :test #'equal)) (admission-object attributes)))))
-                 ((or cel-compile-error cel-evaluation-error) (condition)
-                   (admission-policy-failure policy binding attributes condition))
-                 (kubernetes-error (condition)
-                   (admission-policy-failure policy binding attributes (kubernetes-error-message condition))))))))
+(defun admission-run-mutating-policies (store attributes &key (only nil only-p))
+  "Apply every selected mutating policy to the attributes' object, in policy and binding name order;
+with ONLY, just the (policy . binding) names it lists, as a reinvocation runs them. Returns (values
+invoked pending): the IfNeeded pairs that ran, and those of them a later pair's change
+requires to run again, as upstream's policy dispatcher tracks them."
+  (let ((invoked '()) (pending '()))
+    (when (member (admission-operation attributes) '("CREATE" "UPDATE") :test #'equal)
+      (loop for (policy binding parameter denied) in (admission-policy-pairs store "mutatingadmissionpolicies" attributes)
+            for key = (cons (object-name policy) (object-name binding))
+            when (or (not only-p) (member key only :test #'equal))
+              do (when denied
+                   (admission-policy-failure policy binding attributes "no params found for policy binding"))
+                 (unless denied
+                   (let ((before (admission-object attributes)))
+                     (handler-case
+                         (let* ((*cel-shared-budget* (list +cel-runtime-budget+))
+                                (bindings (admission-policy-bindings store policy parameter attributes)))
+                           (when (with-cel-budget (+cel-match-conditions-budget+)
+                                   (admission-policy-conditions-pass-p policy bindings))
+                             (loop for mutation across (gethash "mutations" (gethash "spec" policy))
+                                   do (setf (admission-object attributes)
+                                            (admission-mutation-result mutation bindings (admission-object attributes)))
+                                      ;; Later mutations read the object the earlier ones produced.
+                                      (setf (cdr (assoc "object" bindings :test #'equal)) (admission-object attributes)))))
+                       ((or cel-compile-error cel-evaluation-error) (condition)
+                         (admission-policy-failure policy binding attributes condition))
+                       (kubernetes-error (condition)
+                         (admission-policy-failure policy binding attributes (kubernetes-error-message condition))))
+                     ;; A change makes every IfNeeded pair that ran before it run again.
+                     (unless (core-json-equal-p before (admission-object attributes))
+                       (setf pending (union pending invoked :test #'equal)))
+                     (when (equal "IfNeeded" (gethash "reinvocationPolicy" (gethash "spec" policy)))
+                       (pushnew key invoked :test #'equal))))))
+    (values (reverse invoked) pending)))
 
 ;;; Authorizer
 

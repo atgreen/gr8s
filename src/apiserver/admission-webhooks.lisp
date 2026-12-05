@@ -543,25 +543,39 @@ as upstream does, once per webhook that failurePolicy: Ignore lets through."
           changed)))))
 
 (defun admission-mutate (store attributes)
-  "Run the mutating webhooks over the attributes' object and return the result.
-Each IfNeeded webhook runs once more when a later webhook changed the object.
-This single reinvocation pass is deliberate and matches upstream: Kubernetes'
-reinvocationHandler re-dispatches at most once (round 0 then round 1), so a
-mutating webhook is invoked at most twice and the object is not iterated to a
-fixed point -- changes made during the reinvocation pass are not re-reviewed."
+  "Run the mutating policies, then the mutating webhooks, over the attributes' object and return
+the result, reinvoking as upstream's admission chain does. In round 0 each runs once, and a
+change makes the IfNeeded policies or webhooks that ran before it, in the same plugin, due again.
+When anything changed the object, round 1 runs each plugin once more: a plugin whose last output
+a later one changed reinvokes all its IfNeeded entries, and otherwise just those due. So a
+webhook can't silently undo an IfNeeded policy's mutation. Like upstream's reinvoker, there is
+one reinvocation round, not a fixed point: changes made in it are not re-reviewed."
   (let ((hooks (admission-hooks store "mutatingwebhookconfigurations" attributes))
-        (invoked nil) (pending nil)
+        (invoked nil) (pending nil) (changed-any nil)
         (*cel-authorizer-check* (admission-authorizer-check store))
         (*cel-request-resource* (admission-request-resource attributes)))
     ;; As upstream's plugin order has it, mutating policies run ahead of mutating webhooks.
-    (admission-run-mutating-policies store attributes)
-    (dolist (hook hooks)
-      (let ((changed (admission-invoke-mutating store hook attributes)))
-        (when changed (setf pending (union pending invoked)))
-        (when (equal "IfNeeded" (gethash "reinvocationPolicy" (hook-spec hook)))
-          (push hook invoked))))
-    (dolist (hook hooks)
-      (when (member hook pending) (admission-invoke-mutating store hook attributes)))
+    (let ((start (admission-object attributes)))
+      (multiple-value-bind (policies-invoked policies-pending) (admission-run-mutating-policies store attributes)
+        (let ((policy-output (admission-object attributes)))
+          (unless (core-json-equal-p start policy-output) (setf changed-any t))
+          (dolist (hook hooks)
+            (let ((changed (admission-invoke-mutating store hook attributes)))
+              (when changed (setf pending (union pending invoked) changed-any t))
+              (when (equal "IfNeeded" (gethash "reinvocationPolicy" (hook-spec hook)))
+                (push hook invoked))))
+          (when changed-any
+            (let ((webhook-output (admission-object attributes)))
+              ;; Round 1, policies: all IfNeeded ones when a webhook changed their output.
+              (let ((due (if (core-json-equal-p policy-output (admission-object attributes))
+                             policies-pending
+                             policies-invoked)))
+                (when due (admission-run-mutating-policies store attributes :only due)))
+              ;; Round 1, webhooks: all IfNeeded ones when a reinvoked policy changed theirs.
+              (unless (core-json-equal-p webhook-output (admission-object attributes))
+                (setf pending (union pending invoked)))
+              (dolist (hook hooks)
+                (when (member hook pending) (admission-invoke-mutating store hook attributes))))))))
     (admission-emit-warnings attributes)
     (admission-object attributes)))
 
