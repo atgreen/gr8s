@@ -158,7 +158,9 @@
           (is (string/= (getf (first claims) :name) (getf (second claims) :name)))
           (is (string/= (getf (first claims) :stub-pkcs10-request) (getf (second claims) :stub-pkcs10-request)))
           ;; Once the next one is issued, the volume carries it.
-          (issue (find-if (lambda (claim) (search "-1" (getf claim :name) :from-end t)) claims)
+          ;; The next claim's name is the first's with its generation appended. A random
+          ;; name of its own can hold "-1" too, after the Pod's name.
+          (issue (find-if (lambda (claim) (uiop:string-suffix-p (getf claim :name) "-1")) claims)
                  "SECOND" "2999-01-01T00:00:00Z")
           (is (search "SECOND" (chain-text)))
           (is (= 1 (length (gr8s.kubelet::node-pending-pod-certificate-claims store)))))))))
