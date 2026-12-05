@@ -163,10 +163,10 @@ external OIDC issuers authenticate. For each issuer:
   issuer's `certificateAuthority`;
 - it checks the signature (RS256, RS384, RS512 or ES256), `iss`, `aud`, `exp`,
   `nbf` and `claimValidationRules`;
-- it maps the username, groups and uid from the claims, with their prefixes.
-
-CEL expressions in the file aren't supported yet, and a file using them is refused
-at startup.
+- it maps the username, groups and uid from the claims, with their prefixes, or
+  with CEL expressions over `claims`;
+- CEL can also add `extra` fields, check claims (`claimValidationRules`) and check
+  the mapped `user` (`userValidationRules`).
 
 `gr8s serve --tracing-config-file FILE` turns on API server tracing, as
 kube-apiserver's flag does. FILE is a `TracingConfiguration`

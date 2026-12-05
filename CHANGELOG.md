@@ -22,6 +22,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- JWT authentication configurations accept CEL, as upstream's do (KEP-3331): claim
+  mappings by `expression` (username, groups, uid), `extra` fields from
+  `valueExpression`, expression `claimValidationRules`, and `userValidationRules` over
+  the mapped user. Expressions compile when `--authentication-config` is read, with
+  upstream's checks, including that a username expression reading `claims.email` also
+  checks `claims.email_verified`. Previously a file with CEL was refused.
 - `gr8s serve --authentication-config` accepts an `AuthenticationConfiguration`, so
   bearer JWTs from external OIDC issuers authenticate users, as kube-apiserver's JWT
   authenticator does (KEP-3331). Keys come from OIDC discovery and the issuer's JWKS.
