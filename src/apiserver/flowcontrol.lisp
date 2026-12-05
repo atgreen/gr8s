@@ -233,11 +233,11 @@ of 64 queues of 50, hands of 8."
   (or (gethash level *flowcontrol-seats*)
       (setf (gethash level *flowcontrol-seats*) (make-flowcontrol-level-state))))
 
-(defun flowcontrol-own-seat-free-p (state entry)
-  "True when STATE's level has one of its own seats, from ENTRY, neither used nor lent."
-  (< (+ (- (flowcontrol-state-executing state) (flowcontrol-state-borrowed state))
-        (flowcontrol-state-lent state))
-     (first entry)))
+(defun flowcontrol-own-seat-free-p (state entry &optional (width 1))
+  "True when STATE's level has WIDTH of its own seats, from ENTRY, neither used nor lent."
+  (<= (+ (- (flowcontrol-state-executing state) (flowcontrol-state-borrowed state))
+         (flowcontrol-state-lent state) width)
+      (first entry)))
 
 (defun flowcontrol-lender (level entry limits)
   "Another limited level in LIMITS with an idle seat it may lend to LEVEL, which may still
@@ -253,12 +253,13 @@ borrow under ENTRY's borrowing limit; NIL when there is none."
                       (flowcontrol-own-seat-free-p other-state other-entry))
               return other))))
 
-(defun flowcontrol-take-seat (level state entry limits)
-  "Take a seat for LEVEL: one of its own, else one an idle level lends it. Returns
-(values taken-p lender)."
-  (cond ((flowcontrol-own-seat-free-p state entry)
-         (incf (flowcontrol-state-executing state))
+(defun flowcontrol-take-seat (level state entry limits &optional (width 1))
+  "Take WIDTH seats for LEVEL: its own, else, for a request one seat wide, one an idle level
+lends it. Returns (values taken-p lender)."
+  (cond ((flowcontrol-own-seat-free-p state entry width)
+         (incf (flowcontrol-state-executing state) width)
          (values t nil))
+        ((> width 1) nil)
         (t
          (let ((lender (flowcontrol-lender level entry limits)))
            (when lender
@@ -280,17 +281,20 @@ fewest requests running, the one served longest ago first among equals."
                                (< (flowcontrol-queue-served queue) (flowcontrol-queue-served chosen)))))
               do (setf chosen queue))
       (unless chosen (return))
-      (multiple-value-bind (taken lender) (flowcontrol-take-seat level state entry limits)
+      ;; A wide request at the head waits for as many seats as it takes.
+      (multiple-value-bind (taken lender)
+          (flowcontrol-take-seat level state entry limits (third (first (flowcontrol-queue-waiting chosen))))
         (unless taken (return))
         (let ((waiter (pop (flowcontrol-queue-waiting chosen))))
           (setf (first waiter) t (second waiter) lender)
           (incf (flowcontrol-queue-executing chosen))
           (setf (flowcontrol-queue-served chosen) (incf (flowcontrol-state-dispatches state))))))))
 
-(defun flowcontrol-acquire-seat (level entry &optional flow limits)
-  "Take one of LEVEL's seats as ENTRY, its (seats queues queue-length hand-size lendable
+(defun flowcontrol-acquire-seat (level entry &optional flow limits (width 1))
+  "Take WIDTH of LEVEL's seats as ENTRY, its (seats queues queue-length hand-size lendable
 borrowing-limit), allows, for a request of FLOW, or borrow an idle one from another level in
-LIMITS; wait in FLOW's queue when there is none. Returns the ticket to give back with it."
+LIMITS; wait in FLOW's queue when there are too few. Returns the ticket, (queue-index lender
+width), to give back with them."
   (destructuring-bind (limit queues queue-length hand-size &rest lending) entry
     (declare (ignore limit lending))
     (bt:with-lock-held (*flowcontrol-seats-lock*)
@@ -298,17 +302,17 @@ LIMITS; wait in FLOW's queue when there is none. Returns the ticket to give back
              (index (and (plusp queues) (flowcontrol-choose-queue state flow queues hand-size)))
              (queue (and index (flowcontrol-queue-at state index))))
         (multiple-value-bind (taken lender)
-            (and (not (flowcontrol-waiting-p state)) (flowcontrol-take-seat level state entry limits))
+            (and (not (flowcontrol-waiting-p state)) (flowcontrol-take-seat level state entry limits width))
           (cond
             (taken
              (when queue
                (incf (flowcontrol-queue-executing queue))
                (setf (flowcontrol-queue-served queue) (incf (flowcontrol-state-dispatches state))))
-             (cons index lender))
+             (list index lender width))
             ((or (null queue) (>= (length (flowcontrol-queue-waiting queue)) queue-length))
              (flowcontrol-refuse))
             (t
-             (let ((waiter (list nil nil))
+             (let ((waiter (list nil nil width))
                    (deadline (+ (get-internal-real-time) (* +flowcontrol-queue-wait-seconds+ internal-time-units-per-second))))
                (setf (flowcontrol-queue-waiting queue) (append (flowcontrol-queue-waiting queue) (list waiter)))
                (loop until (first waiter)
@@ -317,15 +321,15 @@ LIMITS; wait in FLOW's queue when there is none. Returns the ticket to give back
                             (setf (flowcontrol-queue-waiting queue) (delete waiter (flowcontrol-queue-waiting queue)))
                             (flowcontrol-refuse))
                           (bt:condition-wait *flowcontrol-seat-freed* *flowcontrol-seats-lock* :timeout left)))
-               (cons index (second waiter))))))))))
+               (list index (second waiter) width)))))))))
 
 (defun flowcontrol-release-seat (level entry &optional ticket limits)
   "Give back LEVEL's seat TICKET names, returning a borrowed one to its lender, and hand the
 seats that frees to waiting requests, of this level or, through lending, of others."
   (bt:with-lock-held (*flowcontrol-seats-lock*)
     (let ((state (flowcontrol-level-state level))
-          (index (car ticket)) (lender (cdr ticket)))
-      (decf (flowcontrol-state-executing state))
+          (index (first ticket)) (lender (second ticket)) (width (or (third ticket) 1)))
+      (decf (flowcontrol-state-executing state) width)
       (when index (decf (flowcontrol-queue-executing (flowcontrol-queue-at state index))))
       (when lender
         (decf (flowcontrol-state-borrowed state))
@@ -354,8 +358,42 @@ and the exec, attach, port-forward and log subresources."
     (setf (hunchentoot:header-out "Retry-After") "1"))
   (core-resource-error 429 "TooManyRequests" "Too many requests, please try again later."))
 
+(defparameter +flowcontrol-objects-per-seat+ 100
+  "How many objects a list request may return per seat it takes, as upstream's ObjectsPerSeat.")
+
+(defparameter +flowcontrol-maximum-seats+ 10
+  "The most seats one request takes, as upstream's MaximumSeatsLimit.")
+
+(defun flowcontrol-stored-object-count (store resource)
+  "How many objects of RESOURCE STORE holds, as the storage object counts upstream's list
+estimator reads."
+  (if (equal resource "pods")
+      (hash-table-count (pod-store-pods store))
+      (loop for key being the hash-keys of (pod-store-resources store)
+            count (equal resource (first key)))))
+
+(defun flowcontrol-request-width (store path method entry)
+  "The seats a request takes, as upstream's work estimator charges them: a list request
+ceil(objects/100) of the objects it will return, at most limit= without selectors, between 1 and
+10 and no more than its level's seats; any other request one."
+  (multiple-value-bind (verb group resource) (kubernetes-authorization-target path method)
+    (declare (ignore group))
+    (if (not (and (equal verb "list") (stringp resource)))
+        1
+        (let* ((count (with-store-lock (store) (flowcontrol-stored-object-count store resource)))
+               (limit (ignore-errors (parse-integer (hunchentoot:get-parameter "limit"))))
+               (selected (or (hunchentoot:get-parameter "labelSelector") (hunchentoot:get-parameter "fieldSelector")))
+               (objects (if (and limit (plusp limit) (not selected)) (min limit count) count)))
+          (flowcontrol-list-width objects (first entry))))))
+
+(defun flowcontrol-list-width (objects level-seats)
+  "The seats a list returning OBJECTS takes in a level of LEVEL-SEATS: ceil(OBJECTS/100), at
+least one, at most ten and at most the level's seats."
+  (max 1 (min (ceiling objects +flowcontrol-objects-per-seat+) +flowcontrol-maximum-seats+ (max 1 level-seats))))
+
 (defun flowcontrol-call-with-seat (store path method function)
-  "Call FUNCTION holding a seat of the current request's priority level, when that level is limited."
+  "Call FUNCTION holding the seats the current request takes in its priority level, when that
+level is limited."
   (let* ((level *flowcontrol-request-level*)
          (limits (and level (not (flowcontrol-long-running-p path method))
                       (call-with-brief-store-access
@@ -364,7 +402,11 @@ and the exec, attach, port-forward and log subresources."
          (entry (and limits (gethash level limits))))
     (if (null entry)
         (funcall function)
-        (let ((ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits)))
+        (let ((ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits
+                                                (or (ignore-errors
+                                                     (call-with-brief-store-access
+                                                      store path (lambda () (flowcontrol-request-width store path method entry))))
+                                                    1))))
           (unwind-protect (funcall function)
             (flowcontrol-release-seat level entry ticket limits))))))
 
