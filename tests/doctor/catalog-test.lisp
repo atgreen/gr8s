@@ -185,14 +185,19 @@
               (catalog-findings (object "metadata" (object "name" "job-x")
                                         "status" (object "phase" phase
                                                          "conditions" (vector (object "type" "Ready" "status" "False")
-                                                                              (object "type" "ContainersReady" "status" "False"))))
+                                                                              (object "type" "ContainersReady" "status" "False")
+                                                                              (object "type" "PodReadyToStartContainers" "status" "False"))))
                                 "Pod" "u1"))))
   (assert (member "pod-Ready-False" (codes "Running") :test #'equal))
   (assert (member "pod-ContainersReady-False" (codes "Running") :test #'equal))
+  (assert (member "pod-PodReadyToStartContainers-False" (codes "Pending") :test #'equal))
+  ;; podster-s6x0: a finished Pod's sandbox is gone, so its PodReadyToStartContainers is
+  ;; False too (KEP-3085); that isn't a sandbox that failed to start.
   (dolist (finished '("Succeeded" "Failed"))
     (assert (not (member "pod-Ready-False" (codes finished) :test #'equal)))
-    (assert (not (member "pod-ContainersReady-False" (codes finished) :test #'equal)))))
-(format t "Finished Pods are not reported not ready.~%")
+    (assert (not (member "pod-ContainersReady-False" (codes finished) :test #'equal)))
+    (assert (not (member "pod-PodReadyToStartContainers-False" (codes finished) :test #'equal)))))
+(format t "Finished Pods are not reported not ready or without a sandbox.~%")
 
 ;; A Secret mounted as a file, or an env var from a ConfigMap, isn't flagged; envFrom a Secret is.
 (flet ((codes (json) (mapcar (lambda (f) (gethash "code" f))
