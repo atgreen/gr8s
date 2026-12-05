@@ -226,10 +226,15 @@ Call without STORE's lock. A failure is logged rather than failing the controlle
 (defun create-replica-set-pod (store owner &key node-name labels daemon)
   "Admit a real Pod and commit it only if its owner's UID and generation remain current.
 NODE-NAME pins a daemon Pod to its node; LABELS is an alist added to the template's labels.
-DAEMON gives the Pod the tolerations upstream's DaemonSet controller adds to its Pods."
+DAEMON gives the Pod the tolerations upstream's DaemonSet controller adds to its Pods, and
+pins it by node affinity rather than nodeName, so the scheduler binds it, as upstream's
+(ScheduleDaemonSetPods): it waits for room, may preempt, and honours gates and the rest."
   (let ((object (workload-template-pod-object owner)))
     (when daemon (setf (gethash "spec" object) (daemon-pod-spec (gethash "spec" object))))
-    (when node-name (setf (gethash "nodeName" (gethash "spec" object)) node-name))
+    (when node-name
+      (if daemon
+          (replace-daemon-pod-node-affinity (gethash "spec" object) node-name)
+          (setf (gethash "nodeName" (gethash "spec" object)) node-name)))
     (when labels
       (let ((metadata (workload-metadata object)))
         (unless (gethash "labels" metadata) (setf (gethash "labels" metadata) (core-object)))

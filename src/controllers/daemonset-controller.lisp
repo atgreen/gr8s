@@ -254,9 +254,44 @@ a node-exporter tolerating every taint would otherwise be made for each browser 
    #'string<
    :key (lambda (pair) (gethash "creationTimestamp" (workload-metadata (pod-to-object (car pair))) ""))))
 
+(defun daemon-pod-target-node (pod)
+  "The node daemon POD is for: its nodeName once scheduled, else the one its required node
+affinity names by metadata.name, as upstream's GetTargetNodeName finds it."
+  (let ((assigned (pod-node-name pod)))
+    (if (and assigned (plusp (length assigned)))
+        assigned
+        (let* ((spec (gethash "spec" (pod-to-object pod)))
+               (affinity (and (hash-table-p spec) (gethash "affinity" spec)))
+               (node-affinity (and (hash-table-p affinity) (gethash "nodeAffinity" affinity)))
+               (required (and (hash-table-p node-affinity)
+                              (gethash "requiredDuringSchedulingIgnoredDuringExecution" node-affinity))))
+          (when (hash-table-p required)
+            (loop for term across (gethash "nodeSelectorTerms" required #())
+                  thereis (loop for field across (gethash "matchFields" term #())
+                                for values = (gethash "values" field #())
+                                when (and (equal "metadata.name" (gethash "key" field))
+                                          (equal "In" (gethash "operator" field))
+                                          (= 1 (length values)))
+                                  return (aref values 0))))))))
+
+(defun replace-daemon-pod-node-affinity (spec node-name)
+  "SPEC with its required node affinity replaced by one term selecting NODE-NAME by metadata.name,
+as upstream's ReplaceDaemonSetPodNodeNameNodeAffinity does, so the scheduler binds the Pod there.
+Preferred terms are kept; the controller has already checked the template's own."
+  (let* ((affinity (let ((value (gethash "affinity" spec)))
+                     (if (hash-table-p value) value (setf (gethash "affinity" spec) (core-object)))))
+         (node-affinity (let ((value (gethash "nodeAffinity" affinity)))
+                          (if (hash-table-p value) value (setf (gethash "nodeAffinity" affinity) (core-object))))))
+    (setf (gethash "requiredDuringSchedulingIgnoredDuringExecution" node-affinity)
+          (core-object "nodeSelectorTerms"
+                       (vector (core-object "matchFields"
+                                            (vector (core-object "key" "metadata.name" "operator" "In"
+                                                                 "values" (vector node-name)))))))
+    spec))
+
 (defun daemonset-pods-on-node (observations node-name)
   "Select the observations assigned to NODE-NAME."
-  (remove node-name observations :test-not #'equal :key (lambda (pair) (pod-node-name (car pair)))))
+  (remove node-name observations :test-not #'equal :key (lambda (pair) (daemon-pod-target-node (car pair)))))
 
 (defun delete-daemon-pod (reconciler pod &optional daemonset)
   "Start deleting one exact daemon Pod, tolerating one that is already gone."
@@ -296,7 +331,7 @@ A node in KEPT but not ELIGIBLE keeps the Pod it has but gets no new one."
   (let ((store (reconciler-store reconciler)) (eligible-names (mapcar #'node-record-name eligible))
         (kept-names (mapcar #'node-record-name kept)))
     (dolist (pair observations)
-      (let ((name (pod-node-name (car pair))))
+      (let ((name (daemon-pod-target-node (car pair))))
         (when (and name (not (member name kept-names :test #'equal)) (not (deletion-requested-p (car pair))))
           (delete-daemon-pod reconciler (car pair) daemonset))))
     (dolist (name kept-names)

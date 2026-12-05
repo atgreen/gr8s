@@ -54,11 +54,19 @@
                                                           "ready" t "state" (gr8s.resources::core-object "running" (gr8s.resources::core-object))))))))))
 
 (defun run-workload-passes (reconciler &optional (count 3))
-  "Advance controller and actual Pod reconciliation without fabricating ready status."
-  (dotimes (index count)
-    (gr8s.controllers::collect-orphaned-api-objects reconciler)
-    (gr8s.controllers::reconcile-workloads reconciler)
-    (reconcile-all reconciler)))
+  "Advance controller and actual Pod reconciliation without fabricating ready status. DaemonSet
+Pods, which the scheduler binds (ScheduleDaemonSetPods), are offered to it first, as the
+control-plane runtime does each pass; the fake runtime here doesn't schedule."
+  (let ((store (gr8s.controllers::reconciler-store reconciler)))
+    (dotimes (index count)
+      (gr8s.controllers::collect-orphaned-api-objects reconciler)
+      (gr8s.controllers::reconcile-workloads reconciler)
+      (dolist (pod (gr8s.store:list-pods store))
+        (unless (and (gr8s.model:pod-node-name pod) (plusp (length (gr8s.model:pod-node-name pod))))
+          (when (find "DaemonSet" (gethash "ownerReferences" (gethash "metadata" (pod-to-object pod)) #())
+                      :key (lambda (owner) (gethash "kind" owner)) :test #'equal)
+            (ignore-errors (gr8s.controllers::schedule-pod store pod)))))
+      (reconcile-all reconciler))))
 
 (defun change-workload-image (store resource name image)
   "Update the actual Pod template used for a subsequent rollout."
