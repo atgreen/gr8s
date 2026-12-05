@@ -29,6 +29,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- `recursiveReadOnly: IfPossible` and `Enabled` follow what the Pod's runtime handler
+  reports it supports, rather than the kernel version, and `Enabled` on a handler
+  without support keeps the container waiting with a configuration error, as the
+  kubelet does (KEP-3857). Container statuses now include `volumeMounts`, with each
+  read-only mount's `recursiveReadOnly` as the runtime actually mounted it.
 - Nodes report `status.runtimeHandlers`: each of the container runtime's handlers and
   whether it supports recursive read-only mounts and user namespaces, from the
   runtime's CRI `Status`, as the kubelet does (KEP-127, KEP-3857).

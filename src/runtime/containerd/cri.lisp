@@ -46,7 +46,9 @@
   ;; The signal the runtime stops the container with, a CRI Signal (0: the image's).
   (stop-signal 0)
   ;; The identity the runtime reports the container's process has: (uid gid groups), or NIL.
-  user)
+  user
+  ;; The mounts the runtime made, as (container-path readonly recursive-read-only) lists.
+  mounts)
 
 (defstruct cri-pod-sandbox-info
   id
@@ -632,6 +634,10 @@ container's lifecycle.stopSignal, or NIL for the image's."
               :labels (gr8s.cri.v1::labels container-status)
               :log-path (gr8s.cri.v1::log-path container-status)
               :stop-signal (or (gr8s.cri.v1::stop-signal container-status) 0)
+              :mounts (loop for mount in (gr8s.cri.v1::mounts container-status)
+                            collect (list (gr8s.cri.v1::container-path mount)
+                                          (and (gr8s.cri.v1::readonly mount) t)
+                                          (and (gr8s.cri.v1::recursive-read-only mount) t)))
               :user (let* ((user (gr8s.cri.v1::user container-status))
                            (linux (and user (gr8s.cri.v1::linux user))))
                       (when linux
