@@ -35,7 +35,7 @@ each release's last patch.
 | [v1.29](#v129) | 10 | 10 | 5 | 4 | 1 | 0 |
 | [v1.28](#v128) | 15 | 9 | 8 | 1 | 0 | 6 |
 | [v1.27](#v127) | 16 | 10 | 4 | 4 | 2 | 6 |
-| [v1.26](#v126) | 14 | 9 | 7 | 1 | 1 | 5 |
+| [v1.26](#v126) | 14 | 9 | 9 | 0 | 0 | 5 |
 | [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
 | [v1.24](#v124) | 20 | 15 | 10 | 3 | 2 | 5 |
 | [v1.23](#v123) | 11 | 7 | 3 | 4 | 0 | 4 |
@@ -157,7 +157,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | open |
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
 | W73 | [2411](https://kep.k8s.io/2411) | Container log size and count settings | `src/runtime/log-files.lisp` | S | done |
-| W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | M | open: the vendored device plugin protocol lacks the GetPreferredAllocation messages, and capacity apart from allocatable needs a node protocol field |
+| W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | M | done |
 | W75 | [1495](https://kep.k8s.io/1495) | `dataSource` and `dataSourceRef` validated and kept in step (also 177) | `src/resources/storage-api.lisp` | S | done |
 | W76 | [688](https://kep.k8s.io/688) | Pod overhead in a Pod-level cgroup | `src/runtime/containerd/cri.lisp` | M | done: partial; the sandbox gets the Pod's resources and overhead over CRI, enforcement is W97 |
 | W97 | [688](https://kep.k8s.io/688) | Pod-level cgroups (`kubepods/<qos>/pod<uid>`) with the Pod's limits plus overhead, as the kubelet's pod container manager; also the Pod-wide `--pod-pids-limit` | `src/kubelet/`, `src/runtime/containerd/cri.lisp` | L | open: gr8s leaves the cgroup layout to containerd, so this needs a Pod cgroup hierarchy and `cgroup_parent`, tested as root |
@@ -852,12 +852,11 @@ went GA without a KEP; see the smaller differences.
 | [3070](https://kep.k8s.io/3070) | Reserved Service IP range | `services.lisp` `service-range-static-band`; `allocate-service-ip-unlocked` takes the dynamic band first. **Test:** `upstream-parity-test.lisp` `service-addresses-and-node-ports-come-from-above-the-static-band`. |
 | [3570](https://kep.k8s.io/3570) | CPU manager | `src/kubelet/resource-manager.lisp`: `none` and `static`, exclusive CPUs for Guaranteed integer requests, reserved CPUs in the shared pool, init CPUs reused, `cpu_manager_state` and a checkpoint. **Tests:** `resource-manager-test.lisp` `dedicated-cpus-are-exclusive-persistent-and-released`, `ordinary-init-cpus-are-reused-while-sidecars-remain-exclusive`. CPUs are taken lowest first rather than packed by socket and core (see 2625 under [v1.33](#v133)). |
 | [2317](https://kep.k8s.io/2317) | fsGroup handed to CSI drivers | A Pod's fsGroup reaches a CSI volume when its CSIDriver's `fsGroupPolicy` applies it (`File` always, `None` never, `ReadWriteOnceWithFSType` with an fsType and a ReadWriteOnce mode): in `volume_mount_group` to a driver with `VOLUME_MOUNT_GROUP`, otherwise by changing the published tree's ownership, honouring `fsGroupChangePolicy: OnRootMismatch` (`src/kubelet/csi-node.lisp` `csi-fs-group-applies-p`, `set-csi-volume-ownership`). **Test:** `csi-test.lisp` `csi-volumes-get-the-pods-fs-group-per-policy`. |
+| [3573](https://kep.k8s.io/3573) | Device plugins | `src/kubelet/device-plugins.lisp`: registration, ListAndWatch health, `Allocate` once per container, checkpointed, `PreStartContainer`, validated container config. A plugin offering `GetPreferredAllocation` chooses among the free, aligned devices, its answer taken within them and filled from the rest (`preferred-plugin-devices`). The Node's capacity counts every device and its allocatable the healthy ones (`device-plugin-capacity-entries`, `note-node-device-capacity`). **Tests:** `device-plugins-test.lisp` `registered-plugins-stream-health-and-return-real-allocation-rpcs`, `device-allocations-are-exclusive-durable-and-reused-on-retry`, `plugins-choose-their-preferred-devices-and-capacity-counts-every-device`. |
 
 ### Partial
 
-| KEP | Title | Evidence | What is missing |
-|---|---|---|---|
-| [3573](https://kep.k8s.io/3573) | Device plugins | `src/kubelet/device-plugins.lisp`: registration, ListAndWatch health, `Allocate` once per container, checkpointed, `PreStartContainer`, validated container config; capacity on the Node. **Tests:** `device-plugins-test.lisp` `registered-plugins-stream-health-and-return-real-allocation-rpcs`, `device-allocations-are-exclusive-durable-and-reused-on-retry`. | `GetPreferredAllocation` is never called; the first healthy devices are taken. Node capacity counts only healthy devices; upstream counts all in capacity and healthy ones in allocatable. |
+None.
 
 ### Missing
 

@@ -280,6 +280,9 @@ message NodeStatus {
   repeated RuntimeHandlerReport runtime_handlers = 18;
   bool runtime_handlers_present = 19;
   bool supplemental_groups_policy = 20;
+  // Every device of each device-plugin resource, healthy or not, for the Node's
+  // capacity; device_plugin_resources, the healthy ones, is its allocatable.
+  map<string, string> device_plugin_capacity = 21;
 }
 
 message RuntimeHandlerReport {

@@ -40,6 +40,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Device plugins that offer `GetPreferredAllocation` now choose which free devices a
+  container gets, as the kubelet lets them (KEP-3573). Previously the first healthy
+  devices were always taken. A Node's capacity for a device-plugin resource now counts
+  every device, healthy or not, while its allocatable counts the healthy ones.
 - `recursiveReadOnly: IfPossible` and `Enabled` follow what the Pod's runtime handler
   reports it supports, rather than the kernel version, and `Enabled` on a handler
   without support keeps the container waiting with a configuration error, as the

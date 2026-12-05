@@ -2604,7 +2604,9 @@
             :TYPE BOOLEAN)
            (SUPPLEMENTAL-GROUPS-POLICY :INITARG :SUPPLEMENTAL-GROUPS-POLICY
             :ACCESSOR GR8S.NODE.V1::SUPPLEMENTAL-GROUPS-POLICY :INITFORM NIL
-            :TYPE BOOLEAN))
+            :TYPE BOOLEAN)
+           (DEVICE-PLUGIN-CAPACITY :INITARG :DEVICE-PLUGIN-CAPACITY :ACCESSOR
+            GR8S.NODE.V1::DEVICE-PLUGIN-CAPACITY :INITFORM NIL :TYPE LIST))
           (:DOCUMENTATION "Proto message: NodeStatus"))
 
 
@@ -2754,6 +2756,22 @@
              1
              0)
          AG-PROTO::BUFFER)))
+    (DOLIST
+        (AG-PROTO::ENTRY (SLOT-VALUE AG-PROTO::OBJ 'DEVICE-PLUGIN-CAPACITY))
+      (AG-PROTO::WRITE-FIELD-TAG 21 2 AG-PROTO::BUFFER)
+      (LET ((AG-PROTO::ENTRY-BUFFER
+             (MAKE-ARRAY 16 :ELEMENT-TYPE '(UNSIGNED-BYTE 8) :FILL-POINTER 0
+                         :ADJUSTABLE T)))
+        (AG-PROTO::WRITE-FIELD-TAG 1 2 AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO::STRING-TO-UTF8 (CAR AG-PROTO::ENTRY))
+         AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-FIELD-TAG 2 2 AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO::STRING-TO-UTF8 (CDR AG-PROTO::ENTRY))
+         AG-PROTO::ENTRY-BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED AG-PROTO::ENTRY-BUFFER
+                                          AG-PROTO::BUFFER)))
     AG-PROTO::BUFFER))
 
 
@@ -3053,6 +3071,43 @@
                   (SETF (SLOT-VALUE AG-PROTO::OBJ 'SUPPLEMENTAL-GROUPS-POLICY)
                           (NOT
                            (ZEROP (AG-PROTO::READ-VARINT AG-PROTO::BUFFER)))))
+                 (21
+                  (PUSH
+                   (LET* ((AG-PROTO::ENTRY-DATA
+                           (AG-PROTO::READ-LENGTH-DELIMITED AG-PROTO::BUFFER))
+                          (AG-PROTO::ENTRY-BUF (CONS AG-PROTO::ENTRY-DATA 0))
+                          (AG-PROTO::KEY "")
+                          (AG-PROTO::VALUE ""))
+                     (LOOP AG-PROTO::WHILE (< (REST AG-PROTO::ENTRY-BUF)
+                                              (LENGTH AG-PROTO::ENTRY-DATA))
+                           DO (LET* ((AG-PROTO::ENTRY-TAG
+                                      (AG-PROTO::READ-VARINT
+                                       AG-PROTO::ENTRY-BUF))
+                                     (AG-PROTO::ENTRY-FIELD-NUMBER
+                                      (ASH AG-PROTO::ENTRY-TAG -3))
+                                     (AG-PROTO::ENTRY-WIRE-TYPE
+                                      (LOGAND AG-PROTO::ENTRY-TAG 7)))
+                                (DECLARE
+                                 (IGNORABLE AG-PROTO::ENTRY-FIELD-NUMBER
+                                  AG-PROTO::ENTRY-WIRE-TYPE))
+                                (CASE AG-PROTO::ENTRY-FIELD-NUMBER
+                                  (1
+                                   (SETF AG-PROTO::KEY
+                                           (AG-PROTO::UTF8-TO-STRING
+                                            (AG-PROTO::READ-LENGTH-DELIMITED
+                                             AG-PROTO::ENTRY-BUF))))
+                                  (2
+                                   (SETF AG-PROTO::VALUE
+                                           (AG-PROTO::UTF8-TO-STRING
+                                            (AG-PROTO::READ-LENGTH-DELIMITED
+                                             AG-PROTO::ENTRY-BUF))))
+                                  (OTHERWISE
+                                   (AG-PROTO::SKIP-FIELD AG-PROTO::ENTRY-BUF
+                                                         (LOGAND
+                                                          AG-PROTO::ENTRY-TAG
+                                                          7))))))
+                     (CONS AG-PROTO::KEY AG-PROTO::VALUE))
+                   (SLOT-VALUE AG-PROTO::OBJ 'DEVICE-PLUGIN-CAPACITY)))
                  (OTHERWISE
                   (AG-PROTO::SKIP-FIELD AG-PROTO::BUFFER
                                         AG-PROTO::WIRE-TYPE)))))
@@ -3082,6 +3137,8 @@
             (NREVERSE (SLOT-VALUE AG-PROTO::OBJ 'VOLUMES-IN-USE)))
     (SETF (SLOT-VALUE AG-PROTO::OBJ 'RUNTIME-HANDLERS)
             (NREVERSE (SLOT-VALUE AG-PROTO::OBJ 'RUNTIME-HANDLERS)))
+    (SETF (SLOT-VALUE AG-PROTO::OBJ 'DEVICE-PLUGIN-CAPACITY)
+            (NREVERSE (SLOT-VALUE AG-PROTO::OBJ 'DEVICE-PLUGIN-CAPACITY)))
     AG-PROTO::OBJ))
 
 

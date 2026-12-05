@@ -2456,6 +2456,8 @@ while the server still assigns that UID at that version."
      :resource-allocatable (gr8s.kubelet::node-resource-capacity-entries (node-runtime-resource-manager node-runtime) :allocatable t)
      :device-plugin-resources
      (gr8s.kubelet::device-plugin-resource-entries (node-runtime-device-plugin-manager node-runtime))
+     :device-plugin-capacity
+     (gr8s.kubelet::device-plugin-capacity-entries (node-runtime-device-plugin-manager node-runtime))
      :pod-certificate-requests
      (mapcar #'pod-certificate-claim-message
              (node-pending-pod-certificate-claims (node-runtime-store node-runtime)))
