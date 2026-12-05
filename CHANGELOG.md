@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A MutatingAdmissionPolicy's `ApplyConfiguration` now merges into the object with
+  server-side apply's structural rules, as upstream does (KEP-3962): lists with keys,
+  such as containers, env and Service ports, merge item by item. Previously it was
+  applied as a JSON merge patch, so a policy adding one container, env entry or port
+  replaced the whole list.
 - MutatingAdmissionPolicies with `reinvocationPolicy: IfNeeded` run again when a
   mutating webhook or a later policy changed the object after them, as upstream's
   admission chain reinvokes them (KEP-3962). Previously the field was stored but never

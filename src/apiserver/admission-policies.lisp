@@ -250,8 +250,10 @@ No audit backend exists to carry the values, so they go to the server log."
 
 ;;; Mutation
 
-(defun admission-mutation-result (mutation bindings object)
-  "Evaluate one MUTATION, returning OBJECT with its patch applied."
+(defun admission-mutation-result (mutation bindings object &optional resource)
+  "Evaluate one MUTATION, returning OBJECT with its patch applied. An ApplyConfiguration merges
+as server-side apply does, by RESOURCE's schema: maps field by field, associative lists item by
+item by their keys, sets as unions and other lists whole, as upstream's structured merge does."
   (let* ((*cel-declared-variables* +admission-policy-variables+)
          (type (gethash "patchType" mutation))
          (apply-configuration (equal type "ApplyConfiguration"))
@@ -262,7 +264,8 @@ No audit backend exists to carry the values, so they go to the server log."
         (progn
           (unless (hash-table-p value)
             (cel-fail "an applyConfiguration expression must produce an Object"))
-          (merge-json-object (copy-core-object object) value))
+          (let ((*apply-schema* (and resource (ignore-errors (apply-resource-schema resource)))))
+            (apply-overlay (copy-core-object object) value)))
         (progn
           (unless (cel-list-p value)
             (cel-fail "a jsonPatch expression must produce a list of JSONPatch"))
@@ -289,7 +292,8 @@ requires to run again, as upstream's policy dispatcher tracks them."
                                    (admission-policy-conditions-pass-p policy bindings))
                              (loop for mutation across (gethash "mutations" (gethash "spec" policy))
                                    do (setf (admission-object attributes)
-                                            (admission-mutation-result mutation bindings (admission-object attributes)))
+                                            (admission-mutation-result mutation bindings (admission-object attributes)
+                                                                       (admission-plural attributes)))
                                       ;; Later mutations read the object the earlier ones produced.
                                       (setf (cdr (assoc "object" bindings :test #'equal)) (admission-object attributes)))))
                        ((or cel-compile-error cel-evaluation-error) (condition)
