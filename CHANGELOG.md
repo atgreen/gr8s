@@ -9,6 +9,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Listing one namespace's flows no longer moves every node's recent flow events to
+  the API server (podster-qw3h). The server fetched and parsed them all, and named each
+  one's peer, only to keep the namespace's: 0.4–0.8 s for a namespace with none, and
+  half of an HA member's request time while `gr8s dashboard` checked the cluster. Each
+  node now sends only the events of the namespace's Pods or with one of their addresses.
+  A node from before this sends them all, and the server filters as it did.
 - Only the HA leader records an APIService's `Available` condition (podster-x1x5).
   Every member wrote what its own check found, so members that failed differently
   rewrote the condition in turn every second or two, and each rewrite woke every
