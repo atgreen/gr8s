@@ -9,6 +9,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- API Priority and Fairness charges list requests by size, as upstream's work
+  estimator does (KEP-1040): a list takes one seat per 100 objects it may return,
+  from 1 to 10 and no more than its priority level's seats, so large lists can't
+  crowd out a level's other requests. Previously every request took one seat.
 - The Pods sent to nodes now carry their `resourceClaimStatuses` and
   `extendedResourceClaimStatus`, which the control plane keeps apart from the stored
   Pod. Previously nodes couldn't resolve, receive or prepare ResourceClaims generated

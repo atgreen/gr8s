@@ -621,14 +621,14 @@
       (handler-case (progn (gr8s.apiserver::flowcontrol-acquire-seat borrower '(0 0 0 0 0 nil)) (is-false t))
         (gr8s.model::kubernetes-error () (is-true t)))
       (let ((ticket (gr8s.apiserver::flowcontrol-acquire-seat borrower (gethash borrower limits) nil limits)))
-        (is (equal lender (cdr ticket)))
+        (is (equal lender (second ticket)))
         ;; Lent, the seat isn't the lender's to use, nor to lend again.
         (is-true (refused-p lender))
         (is-true (refused-p borrower))
         (gr8s.apiserver::flowcontrol-release-seat borrower (gethash borrower limits) ticket limits))
       ;; Given back, it is the lender's again.
       (let ((ticket (gr8s.apiserver::flowcontrol-acquire-seat lender (gethash lender limits) nil limits)))
-        (is (null (cdr ticket)))
+        (is (null (second ticket)))
         ;; In use by the lender, it can't be lent.
         (is-true (refused-p borrower))
         (gr8s.apiserver::flowcontrol-release-seat lender (gethash lender limits) ticket limits))
@@ -637,6 +637,47 @@
       (is-true (refused-p borrower)))
     (remhash lender gr8s.apiserver::*flowcontrol-seats*)
     (remhash borrower gr8s.apiserver::*flowcontrol-seats*)))
+
+(test wide-list-requests-take-more-seats
+  ;; Upstream's list work estimator: one seat per 100 objects, between 1 and 10, within the level.
+  (is (= 1 (gr8s.apiserver::flowcontrol-list-width 0 100)))
+  (is (= 1 (gr8s.apiserver::flowcontrol-list-width 100 100)))
+  (is (= 3 (gr8s.apiserver::flowcontrol-list-width 201 100)))
+  (is (= 10 (gr8s.apiserver::flowcontrol-list-width 50000 100)))
+  (is (= 4 (gr8s.apiserver::flowcontrol-list-width 50000 4)))
+  (with-temporary-store (store path)
+    (values path)
+    (dotimes (index 3)
+      (gr8s.resources::create-core-resource
+       store "configmaps" (gr8s.resources::core-object "apiVersion" "v1" "kind" "ConfigMap"
+                                                       "metadata" (gr8s.resources::core-object "name" (format nil "c~D" index)))
+       "default"))
+    (is (= 3 (gr8s.apiserver::flowcontrol-stored-object-count store "configmaps"))))
+  ;; A wide request takes as many seats, and one wider than what is free waits for them.
+  (let* ((level (format nil "test-wide-~A" (gr8s.store::generate-uid)))
+         (entry '(4 1 4 1 0 nil))
+         (narrow (gr8s.apiserver::flowcontrol-acquire-seat level entry "a" nil 1))
+         (wide (gr8s.apiserver::flowcontrol-acquire-seat level entry "a" nil 3))
+         (state (gethash level gr8s.apiserver::*flowcontrol-seats*)))
+    (is (= 4 (gr8s.apiserver::flowcontrol-state-executing state)))
+    (is (= 3 (third wide)))
+    (gr8s.apiserver::flowcontrol-release-seat level entry wide)
+    (is (= 1 (gr8s.apiserver::flowcontrol-state-executing state)))
+    (let* ((taken nil)
+           (second-wide (gr8s.apiserver::flowcontrol-acquire-seat level entry "a" nil 3))
+           (waiter (bt:make-thread (lambda () (setf taken (gr8s.apiserver::flowcontrol-acquire-seat level entry "a" nil 2))))))
+      ;; 1 + 3 seats taken: the next request, two wide, waits.
+      (is-true (wait-until (lambda () (bt:with-lock-held (gr8s.apiserver::*flowcontrol-seats-lock*)
+                                        (gr8s.apiserver::flowcontrol-waiting-p state)))
+                           :timeout 5))
+      (gr8s.apiserver::flowcontrol-release-seat level entry second-wide)
+      (bt:join-thread waiter)
+      (is (= 2 (third taken)))
+      (is (= 3 (gr8s.apiserver::flowcontrol-state-executing state)))
+      (gr8s.apiserver::flowcontrol-release-seat level entry taken)
+      (gr8s.apiserver::flowcontrol-release-seat level entry narrow)
+      (is (= 0 (gr8s.apiserver::flowcontrol-state-executing state))))
+    (remhash level gr8s.apiserver::*flowcontrol-seats*)))
 
 (test priority-levels-queue-flows-fairly
   ;; Upstream's shuffle-sharding dealer: distinct queues, as its Deal computes them.
