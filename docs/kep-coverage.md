@@ -24,7 +24,7 @@ each release's last patch.
 
 | Release | GA KEPs | In scope | Implemented | Partial | Missing | Not applicable |
 |---|---|---|---|---|---|---|
-| [v1.37](#v137) | 20 | 14 | 3 | 8 | 3 | 6 |
+| [v1.37](#v137) | 20 | 14 | 3 | 9 | 2 | 6 |
 | [v1.36](#v136) | 16 | 13 | 3 | 8 | 2 | 3 |
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
 | [v1.34](#v134) | 26 | 20 | 7 | 9 | 4 | 6 |
@@ -140,7 +140,9 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W55 | [1790](https://kep.k8s.io/1790) | Lower a claim's request back to at least its capacity after a failed expansion | `src/resources/storage-api.lisp` | M | done: lowering allowed; allocatedResources not yet written |
 | W56 | [3107](https://kep.k8s.io/3107) | `NodeExpandVolume`, with `nodeExpandSecretRef` (also 284) | `src/kubelet/csi-node.lisp` | M | done |
 | W57 | [2433](https://kep.k8s.io/2433) | `service.kubernetes.io/topology-mode: Auto` hints | `src/controllers/endpointslice-controller.lisp` | M | done |
-| W58 | [5004](https://kep.k8s.io/5004) | DRA extended resources | `src/controllers/scheduler.lisp` | L | open |
+| W58 | [5004](https://kep.k8s.io/5004) | DRA extended resources | `src/controllers/scheduler.lisp` | L | split into W58a and W58b |
+| W58a | [5004](https://kep.k8s.io/5004) | DeviceClass `extendedResourceName`; a Pod's DRA-backed extended resources get a ResourceClaim, scheduled and recorded in `extendedResourceClaimStatus` | `src/controllers/resource-claim-controller.lisp`, `scheduler.lisp` | M | done |
+| W58b | [5004](https://kep.k8s.io/5004) | The node gives each container the devices its `requestMappings` name; ResourceQuota counts them; DRA-backed decided per node, not cluster-wide | `src/kubelet/`, `src/resources/` | M | open |
 | W96 | — | `install-node-enrollment-command` binds `gr8s.controllers::*core-write-active*`, a different symbol from the store's, so the binding has no effect (SBCL warns); decide what it should do | `src/controllers/scheduler.lisp` | S | done: binds the store's symbol, so a replicated enrollment publishes outside any write transaction |
 
 ### Tier 3: Common workloads
@@ -274,13 +276,13 @@ Each entry gives:
 | [4317](https://kep.k8s.io/4317) | Pod Certificates | **API:** served at `certificates.k8s.io/v1`. **Code:** `src/controllers/pod-certificate-signer.lisp`; kubelet in `src/kubelet/pod-volume-projection.lisp` `pod-certificate-volume-files`. **Tests:** `pod-certificate-test.lisp`, `podcertificaterequest-test.lisp`; 7 conformance cases. | Only `ECDSAP256` keys are accepted. Writes to a request's status aren't validated and need no `sign` permission. |
 | [4817](https://kep.k8s.io/4817) | ResourceClaim `status.devices` | Stored and validated as upstream: each entry names an allocated device once, within the limits on conditions, data and networkData (`src/resources/typed-apis.lisp` `validate-resource-claim-device-statuses`). **Test:** `typed-apis-test.lisp` `resource-claim-device-statuses-are-validated`. | No `update-device-status` authorization on `drivers`, so any writer of `resourceclaims/status` may set any driver's entries. |
 | [5055](https://kep.k8s.io/5055) | DRA device taints and tolerations | **Code:** `src/controllers/scheduler.lisp` `dra-device-tolerated-p`. DeviceTaintRule served at `resource.k8s.io/v1` (`validate-device-taint-rule-spec`). **Tests:** `scheduler-test.lisp` `scheduler-skips-untolerated-dra-device-taints`; `typed-apis-test.lisp` `device-taint-rules-follow-the-v1-lifecycle`. DeviceTaintRules taint the devices their `deviceSelector` names for scheduling, and a NoExecute device taint evicts the Pods of a claim using the device that don't tolerate it, after any `tolerationSeconds` (`node-taints.lisp` `reconcile-device-taint-evictions`; `scheduler-test.lisp` `device-taint-rules-steer-scheduling-and-evict`). | A DeviceTaintRule's `EvictionInProgress` status isn't reported. |
+| [5004](https://kep.k8s.io/5004) | DRA Extended Resource | **Code:** DeviceClass `extendedResourceName` is validated (`typed-apis.lisp` `normalize-device-class-spec`); a Pod's extended resource that a DeviceClass provides, by that name or the implicit `deviceclass.resource.kubernetes.io/<class>`, and no node advertises gets a ResourceClaim owned by the Pod and annotated `resource.kubernetes.io/extended-resource-claim`, one ExactCount request per container and resource, recorded in `pod.status.extendedResourceClaimStatus` (`resource-claim-controller.lisp` `reconcile-pod-extended-resource-claim`); the scheduler allocates and reserves it with the Pod's other claims and doesn't count the resource against a node that doesn't advertise it (`pod-fits-node-unlocked`). **Test:** `scheduler-test.lisp` `dra-devices-satisfy-extended-resource-requests`. | The node doesn't yet give the containers those devices, and ResourceQuota doesn't count them (W58b). The claim is made before scheduling, and a resource counts as DRA-backed when no node advertises it, where upstream decides per node at binding. |
 
 ### Missing
 
 | KEP | Title | Notes |
 |---|---|---|
 | [4951](https://kep.k8s.io/4951) | Configurable tolerance for HPA | Done since this review: `hpa-within-tolerance-p` uses each direction's `behavior` tolerance, and the API refuses a negative one. **Test:** `hpa-controller-test.lisp` `hpa-tolerance-comes-from-behavior-in-each-direction`. |
-| [5004](https://kep.k8s.io/5004) | DRA Extended Resource | DeviceClass `extendedResourceName` is stored but unused. A Pod requesting an extended resource that only a DRA driver provides stays unschedulable. `pod.status.extendedResourceClaimStatus` is never set. |
 | [5328](https://kep.k8s.io/5328) | Node Declared Features | Nodes don't publish `status.declaredFeatures`, and nothing filters or admits by it. Low impact while every node runs the same gr8s. |
 
 ### Not applicable

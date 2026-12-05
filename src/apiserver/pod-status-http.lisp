@@ -81,9 +81,9 @@ A hostNetwork Pod has no address of its own, so it reports its node's as its Pod
       ;; The ResourceClaim controller owns this field. It shares the durable
       ;; status checkpoint, but POD-CLIENT-STATUS-FROM never accepts it from an
       ;; API client.
-      (when (gethash "resourceClaimStatuses" client)
-        (setf (gethash "resourceClaimStatuses" status)
-              (copy-core-object (gethash "resourceClaimStatuses" client))))
+      (dolist (field '("resourceClaimStatuses" "extendedResourceClaimStatus"))
+        (when (gethash field client)
+          (setf (gethash field status) (copy-core-object (gethash field client)))))
       (let ((conditions (gethash "conditions" status #())))
         (setf (gethash "conditions" status)
               (concatenate 'vector conditions
@@ -137,9 +137,16 @@ A hostNetwork Pod has no address of its own, so it reports its node's as its Pod
     client))
 
 (defun save-pod-client-status (store pod client)
-  "Checkpoint CLIENT, a selection from a status write, for POD's exact identity."
+  "Checkpoint CLIENT, a selection from a status write, for POD's exact identity, keeping the
+controller-owned claim fields a client write doesn't carry."
   (with-store-lock (store)
     (when (current-status-pod-p store pod)
+      (let ((existing (gethash (pod-uid pod) (pod-store-pod-client-statuses store))))
+        (when existing
+          (dolist (field '("resourceClaimStatuses" "extendedResourceClaimStatus"))
+            (multiple-value-bind (value present) (gethash field existing)
+              (when (and present (not (nth-value 1 (gethash field client))))
+                (setf (gethash field client) value))))))
       (persist-pod-status-state store pod :client client)
       (setf (gethash (pod-uid pod) (pod-store-pod-client-statuses store)) client))))
 

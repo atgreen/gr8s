@@ -1747,3 +1747,76 @@
         (gr8s.resources::reconcile-device-taint-evictions reconciler)
         (is-true (deleting-p "first"))
         (is-false (deleting-p "patient"))))))
+
+;; KEP-5004: a Pod's extended resource a DeviceClass provides, and no node advertises, is
+;; satisfied by DRA devices through a ResourceClaim made for the Pod.
+(test dra-devices-satisfy-extended-resource-requests
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (let ((node (make-test-node "worker-a" "node-a" "10.64.0.0/20")))
+      (gr8s.controllers::register-node store node)
+      (gr8s.controllers::mark-node-ready store "worker-a" 100))
+    ;; The implicit form can't be a class's explicit name.
+    (signals kubernetes-error
+      (gr8s.resources::create-core-resource
+       store "deviceclasses"
+       (gr8s.resources::core-object "apiVersion" "resource.k8s.io/v1" "kind" "DeviceClass"
+                                    "metadata" (gr8s.resources::core-object "name" "bad")
+                                    "spec" (gr8s.resources::core-object
+                                            "extendedResourceName" "deviceclass.resource.kubernetes.io/x"))
+       nil))
+    (gr8s.resources::create-core-resource
+     store "deviceclasses"
+     (gr8s.resources::core-object "apiVersion" "resource.k8s.io/v1" "kind" "DeviceClass"
+                                  "metadata" (gr8s.resources::core-object "name" "accelerator")
+                                  "spec" (gr8s.resources::core-object "selectors" #()
+                                                                      "extendedResourceName" "example.com/gpu"))
+     nil)
+    (gr8s.resources::create-core-resource
+     store "resourceslices"
+     (gr8s.resources::core-object
+      "apiVersion" "resource.k8s.io/v1" "kind" "ResourceSlice"
+      "metadata" (gr8s.resources::core-object "name" "devices")
+      "spec" (gr8s.resources::core-object
+              "driver" "devices.example.com"
+              "pool" (gr8s.resources::core-object "name" "pool" "generation" 1 "resourceSliceCount" 1)
+              "nodeName" "worker-a"
+              "devices" (vector (gr8s.resources::core-object "name" "gpu-0")
+                                (gr8s.resources::core-object "name" "gpu-1"))))
+     nil)
+    (let* ((pod (create-pod store
+                            (parse-pod
+                             (gr8s.resources::core-object
+                              "apiVersion" "v1" "kind" "Pod"
+                              "metadata" (gr8s.resources::core-object "name" "trainer" "namespace" "default")
+                              "spec" (gr8s.resources::core-object
+                                      "containers" (vector (gr8s.resources::core-object
+                                                            "name" "c" "image" "busybox"
+                                                            "resources" (gr8s.resources::core-object
+                                                                         "limits" (gr8s.resources::core-object "example.com/gpu" "2")
+                                                                         "requests" (gr8s.resources::core-object "example.com/gpu" "2")))))))))
+           (requests (gr8s.controllers::pod-dra-extended-requests store pod)))
+      (is (equal '(("c" "container-0-request-0" "example.com/gpu" 2 "accelerator")) requests))
+      ;; Unscheduled, it gets its claim, recorded in its status.
+      (gr8s.controllers::reconcile-pod-resource-claims store pod)
+      (gr8s.controllers::reconcile-pod-resource-claims store pod)
+      (let* ((status (gethash "extendedResourceClaimStatus"
+                              (gethash (gr8s.model:pod-uid pod) (gr8s.store::pod-store-pod-client-statuses store))))
+             (claims (gr8s.resources::list-core-resources store "resourceclaims" "default"))
+             (claim (first claims)))
+        (is (= 1 (length claims)))
+        (is (equal (gethash "name" (gethash "metadata" claim)) (gethash "resourceClaimName" status)))
+        (is (equal "true" (gethash "resource.kubernetes.io/extended-resource-claim"
+                                   (gethash "annotations" (gethash "metadata" claim)))))
+        (let ((mapping (aref (gethash "requestMappings" status) 0)))
+          (is (equal "c" (gethash "containerName" mapping)))
+          (is (equal "example.com/gpu" (gethash "resourceName" mapping)))
+          (is (equal "container-0-request-0" (gethash "requestName" mapping)))))
+      ;; The node doesn't advertise example.com/gpu, yet the Pod is scheduled, its claim
+      ;; allocated two devices and reserved for it.
+      (let ((node (gr8s.controllers::schedule-pod store pod)))
+        (is (equal "worker-a" (and node (gr8s.model:node-record-name node)))))
+      (let* ((claim (first (gr8s.resources::list-core-resources store "resourceclaims" "default")))
+             (status (gethash "status" claim)))
+        (is (= 2 (length (gethash "results" (gethash "devices" (gethash "allocation" status))))))
+        (is (equal "trainer" (gethash "name" (aref (gethash "reservedFor" status) 0))))))))

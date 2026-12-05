@@ -97,11 +97,23 @@ resource; an extended resource it does not advertise has zero capacity."
                                   ((or (extended-resource-name-p name) (hugepage-size name)) nil)
                                   (t t))))))))
 
+(defun pod-dra-extended-resource-names (store pod)
+  "The extended resources POD's DRA extended-resource claim provides (KEP-5004)."
+  (let ((status (gethash "extendedResourceClaimStatus"
+                         (gethash (pod-uid pod) (pod-store-pod-client-statuses store) (core-object)))))
+    (and (hash-table-p status)
+         (map 'list (lambda (mapping) (gethash "resourceName" mapping)) (gethash "requestMappings" status #())))))
+
 (defun pod-fits-node-unlocked (store pod node)
-  "Return whether POD fits NODE alongside its Pods and higher-priority reservations."
-  (resource-fit-p (pod-requests-table pod) (node-allocatable-table node)
-                  (append (node-charged-pods-unlocked store (node-record-name node))
-                          (nominated-pods-unlocked store (node-record-name node) pod))))
+  "Return whether POD fits NODE alongside its Pods and higher-priority reservations. An extended
+resource a DRA claim provides isn't counted against a node that doesn't advertise it: the
+devices are what the claim's allocation checks, as upstream's NodeResourcesFit leaves them."
+  (let ((requests (pod-requests-table pod)) (allocatable (node-allocatable-table node)))
+    (dolist (name (pod-dra-extended-resource-names store pod))
+      (unless (nth-value 1 (gethash name allocatable)) (remhash name requests)))
+    (resource-fit-p requests allocatable
+                    (append (node-charged-pods-unlocked store (node-record-name node))
+                            (nominated-pods-unlocked store (node-record-name node) pod)))))
 
 (defparameter +scoring-default-requests+ '(("cpu" . 1/10) ("memory" . 209715200))
   "What a Pod that requests no CPU or memory counts for when nodes are ranked, as the

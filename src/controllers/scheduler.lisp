@@ -494,6 +494,14 @@ claim controller removes it when it deallocates the claim.")
                               (not mine))
                      (return-from pod-dra-claims-unlocked (values nil nil)))))
                (push claim claims)))
+    ;; KEP-5004: the claim made for the Pod's DRA extended resources, recorded in its status.
+    (let* ((status (gethash "extendedResourceClaimStatus"
+                            (gethash (pod-uid pod) (pod-store-pod-client-statuses store) (core-object))))
+           (name (and (hash-table-p status) (gethash "resourceClaimName" status))))
+      (when name
+        (let ((claim (gethash (core-resource-key "resourceclaims" (pod-namespace pod) name) (pod-store-resources store))))
+          (unless claim (return-from pod-dra-claims-unlocked (values nil nil)))
+          (push claim claims))))
     (values (nreverse claims) t)))
 
 (defun dra-device-key (driver pool device)
