@@ -204,6 +204,10 @@
                    (safe-text (gethash "name" observation)) (gethash "result" observation) id))
   (format stream "~%~A~%" (gethash "scope" report)))
 
+(defparameter +read-limit+ (* 8 1024 1024)
+  "The most one read from the cluster may hold, and so the longest string in it: a
+ConfigMap's binaryData can be a string over jzon's default 1 MiB.")
+
 (defvar *read-failures* nil
   "Why reads from the cluster failed during this run, newest first, each said once.")
 
@@ -255,7 +259,7 @@ reads a gr8s cluster's recent flow events, as a list of them."
                          (with-output-to-string (out)
                            (loop for character = (read-char (uiop:process-info-output process) nil nil)
                                  for size from 0 while character
-                                 do (when (>= size (* 8 1024 1024)) (error "Response too large."))
+                                 do (when (>= size +read-limit+) (error "Response too large."))
                                     (write-char character out)))))
                    (cond ((not (zerop (uiop:wait-process process)))
                           ;; A container with no previous run, or a member this client can't
@@ -269,7 +273,7 @@ reads a gr8s cluster's recent flow events, as a list of them."
                           (values nil :absent))
                          (log (values (object "text" text) :present))
                          (flows (values (flows-list-from-text text) :present))
-                         (t (values (com.inuoe.jzon:parse text) :present)))))
+                         (t (values (com.inuoe.jzon:parse text :max-string-length +read-limit+) :present)))))
             (when (uiop:process-alive-p process) (uiop:terminate-process process :urgent t))
             (uiop:wait-process process)
             (uiop:close-streams process)))

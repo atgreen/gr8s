@@ -798,6 +798,45 @@
            (is (search "kubectl" (format nil "~{~A~}" gr8s-diagnose::*read-failures*))))
       (sb-posix:setenv "PATH" old-path 1))))
 
+;;; podster-nha3: an object may hold a string over jzon's default 1 MiB limit -- a
+;;; ConfigMap's binaryData carrying an 830 KB tarball does, base64 -- and the doctor still
+;;; reads it.
+
+(test doctor-api-getter-reads-a-string-over-a-mebibyte
+  (with-core-api (store path)
+    (values path)
+    (let ((big (make-string (* 1100 1024) :initial-element #\a)))
+      (gr8s.resources::create-core-resource
+       store "configmaps" (core-fixture "ConfigMap" "toolkit" "binaryData" (gr8s.resources::core-object "tar" big))
+       "default")
+      (let ((getter (gr8s.server::doctor-api-getter
+                     (list :server (format nil "http://127.0.0.1:~D" *core-api-port*))))
+            (gr8s-diagnose::*read-failures* nil))
+        (multiple-value-bind (object state) (funcall getter "ConfigMap" "default" "toolkit")
+          (is (eq :present state))
+          (is (= (length big) (length (gethash "tar" (gethash "binaryData" object))))))
+        (is (eq :present (nth-value 1 (funcall getter "ConfigMap" "default" nil))))
+        (is (null gr8s-diagnose::*read-failures*))))))
+
+(test kubectl-getter-reads-a-string-over-a-mebibyte
+  (let ((bin (uiop:ensure-directory-pathname
+              (uiop:with-temporary-file (:pathname p :keep t) (delete-file p) p)))
+        (old-path (uiop:getenv "PATH")))
+    (ensure-directories-exist bin)
+    (with-open-file (out (merge-pathnames "kubectl" bin) :direction :output)
+      (format out "#!/bin/sh~%printf '{\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"toolkit\"},\"data\":{\"tar\":\"'~%head -c ~D /dev/zero | tr '\\0' a~%printf '\"}}'~%"
+              (* 1100 1024)))
+    (sb-posix:chmod (namestring (merge-pathnames "kubectl" bin)) #o755)
+    (unwind-protect
+         (let ((gr8s-diagnose::*read-failures* nil))
+           (sb-posix:setenv "PATH" (format nil "~A:~A" (namestring bin) old-path) 1)
+           (multiple-value-bind (object state)
+               (funcall (gr8s-diagnose::kubectl-getter nil nil) "ConfigMap" "default" "toolkit")
+             (is (eq :present state))
+             (is (= (* 1100 1024) (length (gethash "tar" (gethash "data" object)))))))
+      (sb-posix:setenv "PATH" old-path 1)
+      (uiop:delete-directory-tree bin :validate t))))
+
 (test gr8s-doctor-says-when-a-file-is-not-a-kubeconfig
   (let ((empty (uiop:with-temporary-file (:pathname path :keep t) path)))
     (unwind-protect
