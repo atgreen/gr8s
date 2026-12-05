@@ -101,7 +101,7 @@ cluster's flow events (Flows)."
                        ((/= status 200)
                         (failed "HTTP ~D reading ~A~@[: ~A~]" status target (doctor-api-status-message body)))
                        (t
-                        (let ((object (com.inuoe.jzon:parse body)))
+                        (let ((object (com.inuoe.jzon:parse body :max-string-length +doctor-api-response-limit+)))
                           ;; kubectl names each listed item's kind, which a list from the API leaves out.
                           (unless name
                             (loop for item across (gethash "items" object #())

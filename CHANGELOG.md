@@ -13,6 +13,11 @@ Kubelet tracing (KEP-2831): `--kubelet-tracing-config-file` on `gr8s serve` and 
 
 ### Fixed
 
+- The doctor reads objects holding a string over 1 MiB (podster-nha3). A ConfigMap's
+  `binaryData` carrying an 830 KB tarball is a 1.1 MB base64 string, which the doctor's
+  JSON reader refused with `Maximum string length exceeded`, so it reported it couldn't
+  check the ConfigMap. Both the doctor's API reader and its kubectl reader now accept
+  strings as long as the 8 MiB response they already allow.
 - The doctor no longer reports finished Pods as unable to set up their sandbox
   (podster-s6x0). Since a finished Pod's `PodReadyToStartContainers` turned False, as
   upstream's does, every Succeeded or Failed Pod was listed as "sandbox and network are
