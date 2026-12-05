@@ -3707,6 +3707,8 @@ between later ones. An ordinary restart recovers within the first.")
   (setf gr8s.otel::*apiserver-tracing* (getf options :tracing-configuration))
   ;; KEP-3221: the authorizer chain --authorization-config orders, or gr8s's fixed one.
   (gr8s.apiserver::install-authorization-configuration (getf options :authorizers))
+  (when (getf options :authorization-config)
+    (gr8s.apiserver::start-authorization-config-reloader (getf options :authorization-config)))
   ;; KEP-3331: bearer JWTs from the issuers --authentication-config lists authenticate.
   (setf gr8s.resources::*jwt-authenticators* (getf options :jwt-authenticators))
   (when (getf options :authentication-config)

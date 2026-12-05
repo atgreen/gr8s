@@ -465,6 +465,10 @@ does, or NIL."
                          (or (null nbf) (and (realp nbf) (>= now nbf))))
                 (jwt-issuer-identity issuer claims)))))))))
 
+(defvar *note-authentication-reload* (lambda (status) (declare (ignore status)))
+  "Count an automatic reload of the authentication configuration ending in a status; the API
+server's metrics set it.")
+
 (defparameter +authentication-config-reload-seconds+ 60
   "How often --authentication-config is checked for changes, as kube-apiserver reloads it.")
 
@@ -482,10 +486,12 @@ configuration already running kept, as kube-apiserver keeps it."
                                 (kubernetes-error (condition)
                                   (authentication-config-error "~A: ~A" path (kubernetes-error-message condition)))))))
                 (setf *jwt-authenticators* issuers)
+                (funcall *note-authentication-reload* "success")
                 (format *error-output* "gr8s: reloaded authentication configuration ~A~%" path)
                 text)
             (error (condition)
               (setf *authentication-anonymous* anonymous)
+              (funcall *note-authentication-reload* "failure")
               (format *error-output* "gr8s: keeping the running authentication configuration; ~A~%" condition)
               last-text))))))
 
