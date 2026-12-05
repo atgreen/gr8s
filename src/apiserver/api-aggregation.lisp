@@ -22,8 +22,9 @@
   "Seconds between checks of an APIService that last passed. A failing one is checked each second.")
 
 (defstruct aggregator
-  "Own the availability thread, proxy credentials, discovery cache and open proxy connections."
-  store certificate-path key-path thread stopping
+  "Own the availability thread, proxy credentials, discovery cache and open proxy connections.
+LEADER-GATE, when given, says whether this member records what its checks find."
+  store certificate-path key-path thread stopping leader-gate
   (discovery (make-hash-table :test #'equal))
   (next-check (make-hash-table :test #'equal))
   (connections nil)
@@ -636,7 +637,9 @@ TARGET is the request line's path, the current request's own unless given."
          (equal reason (gethash "reason" condition)) (equal message (gethash "message" condition)))))
 
 (defun check-apiservice-availability (aggregator apiservice)
-  "Probe one APIService, remember its discovery document, and update its status if that changed."
+  "Probe one APIService, remember its discovery document, and update its status if that changed.
+Only the member its leader gate admits writes the status: HA members that fail differently
+would otherwise take turns rewriting it, waking every watcher of APIServices each time."
   (let* ((store (aggregator-store aggregator))
          (spec (gethash "spec" apiservice))
          (group-version (format nil "~A/~A" (gethash "group" spec) (gethash "version" spec))))
@@ -648,7 +651,8 @@ TARGET is the request line's path, the current request's own unless given."
       (let ((status (if reason "False" "True"))
             (reason (or reason "Passed"))
             (message (if reason detail "all checks passed")))
-        (unless (apiservice-condition-current-p apiservice status reason message)
+        (unless (or (apiservice-condition-current-p apiservice status reason message)
+                    (let ((gate (aggregator-leader-gate aggregator))) (and gate (not (funcall gate)))))
           (set-apiservice-available store (apiservice-object-name apiservice) status reason message)))
       (not reason))))
 
@@ -672,11 +676,13 @@ TARGET is the request line's path, the current request's own unless given."
                       unless (member name seen :test #'equal) collect name)))
       (dolist (name gone) (remhash name (aggregator-next-check aggregator))))))
 
-(defun start-api-aggregator (store pki)
-  "Start tracking APIServices in STORE and allow requests to be proxied to them."
+(defun start-api-aggregator (store pki &key leader-gate)
+  "Start tracking APIServices in STORE and allow requests to be proxied to them.
+LEADER-GATE, a function, limits recording their availability to the member it admits."
   (multiple-value-bind (ca certificate key) (ensure-front-proxy-credentials pki)
     (declare (ignore ca))
-    (let ((aggregator (make-aggregator :store store :certificate-path certificate :key-path key)))
+    (let ((aggregator (make-aggregator :store store :certificate-path certificate :key-path key
+                                       :leader-gate leader-gate)))
       (setf (gethash store *aggregators*) aggregator
             (aggregator-thread aggregator)
             (bt:make-thread

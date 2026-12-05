@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Only the HA leader records an APIService's `Available` condition (podster-x1x5).
+  Every member wrote what its own check found, so members that failed differently
+  rewrote the condition in turn every second or two, and each rewrite woke every
+  APIService watcher: KubeVirt's virt-operator reconciled continuously. Every member
+  still checks each APIService for its own discovery.
 - Every HA control-plane member proxies to aggregated API servers under the one
   front-proxy CA that `kube-system/extension-apiserver-authentication` publishes
   (podster-g0bb). Each member made its own, so an aggregated server such as KubeVirt's

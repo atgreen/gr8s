@@ -3992,7 +3992,9 @@ between later ones. An ordinary restart recovers within the first.")
                           (ensure-extension-apiserver-authentication store pki)
                           (ensure-native-api-service store (serve-in-cluster-api-address options)
                                                      in-cluster-api-port))
-                        (setf aggregator (start-api-aggregator store pki))
+                        (setf aggregator (start-api-aggregator
+                                          store pki
+                                          :leader-gate (when ha (lambda () (ha-control-plane-leader-p ha)))))
                         (setf service-network-created (ensure-in-cluster-network pki))
                         ;; The external control-plane API (started below on
                         ;; ADDRESS:PORT) already serves the in-cluster apiserver

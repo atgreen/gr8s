@@ -1084,6 +1084,27 @@ Return its port, a function to read the records, and a function to stop it."
           (gr8s.apiserver::stop-api-aggregator aggregator)
           (funcall stop))))))
 
+(test only-the-leader-records-apiservice-availability
+  (with-crd-api (store path)
+    (let* ((pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki/" path)))
+           (leader nil)
+           (aggregator (gr8s.apiserver::start-api-aggregator
+                        store pki :leader-gate (lambda () leader)))
+           (item "/apis/apiregistration.k8s.io/v1/apiservices/v1alpha1.wardle.example.com"))
+      (unwind-protect
+           (flet ((reason ()
+                    (let ((condition (apiservice-condition (crd-api-request 200 item) "Available")))
+                      (and condition (gethash "reason" condition)))))
+             (crd-api-request 201 "/apis/apiregistration.k8s.io/v1/apiservices"
+                              :method :post :object (aggregator-test-apiservice pki))
+             ;; A failing check is repeated each second; a follower records none of them.
+             (sleep 3)
+             (is (null (reason)) "a follower wrote the APIService's status")
+             (setf leader t)
+             (is-true (wait-until (lambda () (equal "ServiceNotFound" (reason))) :timeout 10)
+                      "the leader records what its check found"))
+        (gr8s.apiserver::stop-api-aggregator aggregator)))))
+
 (test apiservice-validation-follows-upstreams-rules
   (with-crd-api (store path)
     (values store)
