@@ -14,3 +14,6 @@ GR8S_NODE_PROTOCOL_OUTPUT="$output" \
   --load scripts/generate-node-protocol.lisp
 
 grep -q '(in-package "GR8S.NODE.V1")' "$output"
+# What is committed is what the generator makes, wherever it runs: a release build
+# that regenerates it must not come out "+dirty".
+cmp "$output" src/generated/node-v1-generated.lisp
