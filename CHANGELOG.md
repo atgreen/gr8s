@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.30] — 2026-12-05
+
 ### Fixed
 
 - An HA follower waits for a slow leader's answer to a write it forwarded (podster-zo9j).
@@ -2837,7 +2839,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.29...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.30...HEAD
+[v1.37.2-gr8s.30]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.29...v1.37.2-gr8s.30
 [v1.37.2-gr8s.29]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.28...v1.37.2-gr8s.29
 [v1.37.2-gr8s.28]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.27...v1.37.2-gr8s.28
 [v1.37.2-gr8s.27]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.26...v1.37.2-gr8s.27
