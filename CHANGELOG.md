@@ -7,6 +7,16 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- An HA follower waits for a slow leader's answer to a write it forwarded (podster-zo9j).
+  The follower's connection to the leader also limited every read to 2 s, so a leader
+  that took longer to start its answer had the follower answer 504 while the leader
+  went on to carry out the write: on the lab cluster, Pod writes through a follower
+  took 5–7 s and failed with "The Raft leader was sent this request and did not
+  answer" though the Pod was created. Only connecting is limited to 2 s now; the answer
+  is limited as before by `*leader-relay-answer-seconds*`.
+
 ## [v1.37.2-gr8s.29] — 2026-12-05
 
 ### Added
