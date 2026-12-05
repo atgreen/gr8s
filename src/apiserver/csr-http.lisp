@@ -47,7 +47,7 @@
   "Derive immutable request actor fields from verified TLS or token identity, never headers claiming a username."
   (let* ((header (hunchentoot:header-in* :authorization))
          (token (authorization-bearer-token header))
-         (identity (or *authenticated-api-identity* (and token (authenticate-service-account-token store token)))))
+         (identity (or *authenticated-api-identity* (and token (gr8s.resources::authenticate-bearer-token store token)))))
     (if identity (api-identity-actor identity)
         (core-object "username" "system:anonymous" "groups" #("system:unauthenticated")))))
 
@@ -93,7 +93,7 @@
     (let* ((header (hunchentoot:header-in* :authorization))
            (identity (or *authenticated-api-identity*
                          (let ((token (authorization-bearer-token header)))
-                           (and token (authenticate-service-account-token store token)))))
+                           (and token (gr8s.resources::authenticate-bearer-token store token)))))
            (signer (gethash "signerName" (gethash "spec" old))))
       (unless identity (core-resource-error 401 "Unauthorized" "A verified API identity is required"))
       (cond ((eq path :approval) (csr-authorize-signer store identity signer "approve"))

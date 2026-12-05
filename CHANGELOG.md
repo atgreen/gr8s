@@ -22,6 +22,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8s serve --authentication-config` accepts an `AuthenticationConfiguration`, so
+  bearer JWTs from external OIDC issuers authenticate users, as kube-apiserver's JWT
+  authenticator does (KEP-3331). Keys come from OIDC discovery and the issuer's JWKS.
+  Tokens are checked for signature (RS256, RS384, RS512, ES256), issuer, audience,
+  expiry and `claimValidationRules`. Username, groups and uid map from claims with
+  their prefixes. Previously only client certificates and ServiceAccount tokens
+  authenticated. CEL expressions in the file aren't supported yet and are refused at
+  startup.
 - Every node now serves kube-proxy's node-wide health endpoints on port 10256
   (KEP-3836). `/livez` reports whether the node's Service proxying has synced.
   `/healthz` also returns 503, with `nodeEligible: false`, while the Node is tainted

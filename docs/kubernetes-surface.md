@@ -156,6 +156,18 @@ Images are pulled one at a time, as upstream's kubelet does by default
 `--max-parallel-image-pulls N`, the kubelet's `maxParallelImagePulls`, to cap
 how many run at once; a pull waiting for its turn shows as still pulling.
 
+`gr8s serve --authentication-config FILE` takes an `AuthenticationConfiguration`
+(`apiserver.config.k8s.io/v1`), as kube-apiserver's flag does, so bearer JWTs from
+external OIDC issuers authenticate. For each issuer:
+- it fetches the keys through OIDC discovery and the JWKS, verified against the
+  issuer's `certificateAuthority`;
+- it checks the signature (RS256, RS384, RS512 or ES256), `iss`, `aud`, `exp`,
+  `nbf` and `claimValidationRules`;
+- it maps the username, groups and uid from the claims, with their prefixes.
+
+CEL expressions in the file aren't supported yet, and a file using them is refused
+at startup.
+
 `gr8s serve --tracing-config-file FILE` turns on API server tracing, as
 kube-apiserver's flag does. FILE is a `TracingConfiguration`
 (`apiserver.config.k8s.io/v1`) naming an OTLP/gRPC collector `endpoint` (default
