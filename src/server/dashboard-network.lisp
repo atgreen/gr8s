@@ -12,6 +12,10 @@
 ;;;;
 ;;;; A connection between two Pods is seen twice, leaving its source and arriving at its
 ;;;; destination; only the source's sighting counts, unless the destination dropped it.
+;;;;
+;;;; The doctor's checks of the whole cluster and the favicons run only while the page polls
+;;;; (podster-lnfb), and the cluster's shape is re-read less often while it doesn't. The
+;;;; flows are followed throughout, as the graph is their last 15 minutes.
 
 (in-package #:gr8s.server)
 
@@ -726,7 +730,7 @@ an edge the Gateway's own connections haven't drawn yet gets none."
 ;;; The doctor on the map (podster-5hv.4): its problems on the nodes they are about, and the
 ;;; nodes those problems hold up.
 
-(defparameter +network-doctor-seconds+ 60 "How often the dashboard asks the doctor about the cluster.")
+(defparameter +network-doctor-seconds+ 60 "How often the dashboard asks the doctor about the cluster, while the view is watched.")
 
 (defparameter +network-doctor-skipped-rules+ '("network-policy-drops")
   "Problems the map already draws, as drops on its edges.")
@@ -900,7 +904,41 @@ may show. ENDPOINT is (namespace service port https-p)."
   (health nil)
   (health-lock (bt:make-lock "gr8s network health"))
   (lock (bt:make-lock "gr8s dashboard network"))
+  ;; When the page last asked for the graph or its health (internal real time), NIL before.
+  (watched-at nil)
   started stopping flows-closer threads)
+
+(defparameter +network-watch-seconds+ 30
+  "How long after the page last polled the Network view counts as watched.")
+
+(defparameter +network-topology-seconds+ 5
+  "How often a watched Network view re-reads the cluster's shape.")
+
+(defparameter +network-unwatched-topology-seconds+ 60
+  "How often an unwatched one does: flows still arrive, and are named against it.")
+
+(defparameter +network-favicon-seconds+ 10
+  "How often a watched Network view looks for workloads' favicons.")
+
+(defun note-dashboard-network-watched (network)
+  "Record that the page is showing the Network view now."
+  (setf (dashboard-network-watched-at network) (get-internal-real-time)))
+
+(defun seconds-since (time &optional (now (get-internal-real-time)))
+  "Seconds from internal real TIME to NOW; NIL for a TIME that never was."
+  (and time (/ (- now time) internal-time-units-per-second)))
+
+(defun dashboard-network-watched-p (network &optional (now (get-internal-real-time)))
+  "Whether the page has polled the Network view lately. Only then does the dashboard check
+the whole cluster with the doctor or look for favicons (podster-lnfb): a dashboard left
+running, or a browser tab left open on another tab, costs the cluster next to nothing."
+  (let ((age (seconds-since (dashboard-network-watched-at network) now)))
+    (and age (< age +network-watch-seconds+))))
+
+(defun dashboard-network-due-p (last interval)
+  "Whether work last done at internal real time LAST, or never, is due again after INTERVAL seconds."
+  (let ((age (seconds-since last)))
+    (or (null age) (>= age interval))))
 
 (defun dashboard-network-items (config resource)
   (coerce (gethash "items" (or (ignore-errors (debug-api-get-json config resource)) (make-hash-table)) #()) 'list))
@@ -983,27 +1021,43 @@ Namespaces."
       (flet ((stopping () (dashboard-network-stopping network)))
         (setf (dashboard-network-threads network)
               (list
+               ;; Each looks every tenth of a second whether its work is due, so a stop, or a
+               ;; reader coming back, is seen at once.
                (bt:make-thread
                 (lambda ()
-                  (loop until (stopping)
-                        do (loop repeat 50 until (stopping) do (sleep 0.1))
-                           (ignore-errors (refresh-dashboard-network-topology network))
-                           (network-graph-expire (dashboard-network-graph network) (get-universal-time))))
+                  (let ((last (get-internal-real-time)))
+                    (loop until (stopping)
+                          do (sleep 0.1)
+                             (when (dashboard-network-due-p
+                                    last (if (dashboard-network-watched-p network)
+                                             +network-topology-seconds+
+                                             +network-unwatched-topology-seconds+))
+                               (setf last (get-internal-real-time))
+                               (ignore-errors (refresh-dashboard-network-topology network))
+                               (network-graph-expire (dashboard-network-graph network) (get-universal-time))))))
                 :name "gr8s network topology")
                (bt:make-thread
                 (lambda ()
-                  (loop until (stopping)
-                        do (handler-case (refresh-dashboard-network-health network)
-                             (error (condition)
-                               (when *dashboard-verbose*
-                                 (format *error-output* "gr8s network: doctor: ~A~%" condition))))
-                           (loop repeat (* 10 +network-doctor-seconds+) until (stopping) do (sleep 0.1))))
+                  (let ((last nil))
+                    (loop until (stopping)
+                          do (when (and (dashboard-network-watched-p network)
+                                        (dashboard-network-due-p last +network-doctor-seconds+))
+                               (setf last (get-internal-real-time))
+                               (handler-case (refresh-dashboard-network-health network)
+                                 (error (condition)
+                                   (when *dashboard-verbose*
+                                     (format *error-output* "gr8s network: doctor: ~A~%" condition)))))
+                             (sleep 0.1))))
                 :name "gr8s network doctor")
                (bt:make-thread
                 (lambda ()
-                  (loop until (stopping)
-                        do (ignore-errors (refresh-dashboard-network-favicons network))
-                           (loop repeat 100 until (stopping) do (sleep 0.1))))
+                  (let ((last nil))
+                    (loop until (stopping)
+                          do (when (and (dashboard-network-watched-p network)
+                                        (dashboard-network-due-p last +network-favicon-seconds+))
+                               (setf last (get-internal-real-time))
+                               (ignore-errors (refresh-dashboard-network-favicons network)))
+                             (sleep 0.1))))
                 :name "gr8s network favicons")
                (bt:make-thread
                 (lambda ()
@@ -1069,11 +1123,13 @@ and an edge's flows."
                (hunchentoot:header-out :cache-control) "max-age=86400")
          (second (assoc (subseq rest 6) +network-font-files+ :test #'equal)))
         ((equal rest "graph")
+         (note-dashboard-network-watched network)
          (start-dashboard-network network)
          (json (network-graph-object (dashboard-network-graph network) (get-universal-time)
                                      (lambda (id) (dashboard-network-favicon network id))
                                      (lambda (id) (dashboard-network-node-health network id)))))
         ((equal rest "health")
+         (note-dashboard-network-watched network)
          (json (dashboard-network-health-object network)))
         ((equal rest "favicon")
          (multiple-value-bind (octets type) (dashboard-network-favicon network (hunchentoot:get-parameter "node" request))

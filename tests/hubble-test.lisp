@@ -286,6 +286,45 @@
       (hunchentoot:stop acceptor)
       (setf gr8s.apiserver::*dashboard-base* base))))
 
+(test the-network-views-doctor-checks-the-cluster-only-while-the-page-watches
+  (let ((network (gr8s.server::make-dashboard-network nil)))
+    (is-false (gr8s.server::dashboard-network-watched-p network))
+    (gr8s.server::note-dashboard-network-watched network)
+    (is-true (gr8s.server::dashboard-network-watched-p network))
+    (is-false (gr8s.server::dashboard-network-watched-p
+               network (+ (get-internal-real-time) (* 60 internal-time-units-per-second))))
+    (is-true (gr8s.server::dashboard-network-due-p nil 5))
+    (is-false (gr8s.server::dashboard-network-due-p (get-internal-real-time) 5)))
+  ;; The threads read the global values, so shorten them there.
+  (let ((network (gr8s.server::make-dashboard-network nil))
+        (runs 0)
+        (doctor gr8s.server::+network-doctor-seconds+)
+        (watch gr8s.server::+network-watch-seconds+))
+    (setf gr8s.server::+network-doctor-seconds+ 1 gr8s.server::+network-watch-seconds+ 1)
+    (sb-int:encapsulate 'gr8s.server::refresh-dashboard-network-health 'count
+                        (lambda (function &rest arguments)
+                          (incf runs)
+                          (apply function arguments)))
+    (unwind-protect
+         (progn
+           (gr8s.server::start-dashboard-network network)
+           (sleep 1.5)
+           (is (= 0 runs) "nothing watches, so nothing checks the cluster")
+           (gr8s.server::note-dashboard-network-watched network)
+           (is-true (wait-until (lambda () (= 1 runs)) :timeout 2) "a page that polls gets a checkup at once")
+           ;; The page goes away: within its watch window one more checkup at most, then none.
+           (sleep 1.5)
+           (let ((settled runs))
+             (sleep 2.5)
+             (is (= settled runs) "a page gone, the checkups stop"))
+           (let ((before runs))
+             (gr8s.server::note-dashboard-network-watched network)
+             (is-true (wait-until (lambda () (> runs before)) :timeout 2)
+                      "a reader back after a while gets a fresh checkup at once")))
+      (gr8s.server::stop-dashboard-network network)
+      (sb-int:unencapsulate 'gr8s.server::refresh-dashboard-network-health 'count)
+      (setf gr8s.server::+network-doctor-seconds+ doctor gr8s.server::+network-watch-seconds+ watch))))
+
 (test the-dashboards-stop-button-ends-it-from-its-own-page-alone
   (let* ((stopped nil)
          (acceptor (make-instance 'gr8s.server::gr8s-dashboard-acceptor

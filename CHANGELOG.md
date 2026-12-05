@@ -9,6 +9,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- `gr8s dashboard` checks the whole cluster only while its Network view is watched
+  (podster-lnfb). Once that tab had been opened, its doctor surveyed every resource, and
+  listed flows in each namespace, every minute until the process exited, and it re-read
+  the cluster's shape every 5 s; each forgotten dashboard added as much again. The doctor
+  and the favicons now run only while the page polls, a reader coming back gets a fresh
+  survey at once, and the shape is re-read every minute meanwhile.
 - A stopping `gr8s dashboard` exits within seconds (podster-y013). It waited for the
   Network view's threads with no limit, and its doctor, part way through checking the
   whole cluster, could hold it for good: Ctrl-C and SIGTERM seemed to do nothing. The
