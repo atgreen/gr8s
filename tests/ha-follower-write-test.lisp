@@ -419,6 +419,40 @@ function that sets what the follower believes: (values self-leader-p leader-url)
       (ignore-errors (usocket:socket-close listener))
       (ignore-errors (bt:join-thread stalling-leader)))))
 
+(test a-leader-slower-than-the-connect-timeout-is-still-heard
+  ;; podster-zo9j: the time allowed to connect to the leader was also the time
+  ;; allowed for each read, so a leader that took more than two seconds to begin
+  ;; its answer had the follower answer 504 while the leader went on to write.
+  (let* ((listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t :element-type '(unsigned-byte 8)))
+         (port (usocket:get-local-port listener))
+         (peer nil)
+         (slow-leader
+           (bt:make-thread
+            (lambda ()
+              (ignore-errors
+                (setf peer (usocket:socket-accept listener :element-type '(unsigned-byte 8)))
+                (let ((stream (usocket:socket-stream peer)))
+                  (loop with seen = 0
+                        for octet = (read-byte stream nil nil)
+                        while octet
+                        do (setf seen (if (member octet '(13 10)) (1+ seen) 0))
+                        until (= seen 4))
+                  (sleep (+ gr8s.apiserver::+leader-relay-connect-seconds+ 2))
+                  (write-sequence (trivial-utf-8:string-to-utf-8-bytes
+                                   (format nil "HTTP/1.1 201 Created~C~CContent-Length: 2~C~C~C~C{}"
+                                           #\Return #\Linefeed #\Return #\Linefeed #\Return #\Linefeed))
+                                  stream)
+                  (force-output stream)))))))
+    (unwind-protect
+         (call-with-leader-and-follower
+          (lambda (leader-port leader-store follower-port follower-store believe)
+            (declare (ignore leader-port leader-store follower-store))
+            (funcall believe nil (format nil "http://127.0.0.1:~D" port))
+            (is (eql 201 (follower-write-curl follower-port)))))
+      (when peer (ignore-errors (usocket:socket-close peer)))
+      (ignore-errors (usocket:socket-close listener))
+      (ignore-errors (bt:join-thread slow-leader)))))
+
 ;;; podster-f9u: handing the leadership over is asked of the leader, like any write.
 
 (test a-follower-carries-a-request-to-hand-the-leadership-over

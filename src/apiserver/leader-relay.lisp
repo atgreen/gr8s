@@ -147,8 +147,11 @@ returns, and the leader has seen no request on one it does not."
     (handler-case
         (unwind-protect
              (sb-sys:with-deadline (:seconds +leader-relay-connect-seconds+)
+               ;; Only the connection is bounded here: :TIMEOUT would also bound
+               ;; every read, and a leader may take longer than this to answer.
                (setf socket (usocket:socket-connect host port :element-type '(unsigned-byte 8)
-                                                              :timeout +leader-relay-connect-seconds+ :nodelay t))
+                                                              :connection-timeout +leader-relay-connect-seconds+
+                                                              :nodelay t))
                (let ((stream
                        (if (equal scheme "http")
                            (usocket:socket-stream socket)
