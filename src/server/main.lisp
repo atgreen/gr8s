@@ -3766,7 +3766,7 @@ between later ones. An ordinary restart recovers within the first.")
            (unless (wait-for-ha-application ha) (return-from serve-owned 0))
            (check-cluster-format-level store)
            (when ha
-             (ensure-ha-pki-authority store ha)
+             (ensure-ha-pki-authority store ha pki)
              ;; Extraction can promote a different CA than the one loaded before
              ;; Raft joined. All subsequently started listeners receive this object.
              (setf pki (ensure-cluster-pki (merge-pathnames "pki/" state-directory)))
@@ -3784,6 +3784,8 @@ between later ones. An ordinary restart recovers within the first.")
                          (setf *kubelet-proxy-credentials*
                                (list (cluster-pki-trust-certificates current)
                                      certificate key)))
+                       ;; A replicated front-proxy CA replaces this member's own.
+                       (gr8s.apiserver::ensure-front-proxy-credentials current)
                        (when node-server
                          (refresh-node-grpc-server-pki node-server current))
                        (when server
@@ -4092,6 +4094,7 @@ between later ones. An ordinary restart recovers within the first.")
                                               store pki
                                               (lambda () (cluster-api-bootstrap-endpoints options ha)))))
                                       (run (gr8s.controllers::ensure-egress-ca store))
+                                      (when ha (run (adopt-front-proxy-ca store pki)))
                                       (run (reconcile-storage-bindings store))
                                       (run (gr8s.controllers::release-finished-resource-claims store))
                                       (run (reconcile-volume-attachments store))
@@ -4906,7 +4909,7 @@ docs/design-foreign-cluster-networking.md describes the foreign-cluster
 CNI/Gateway design, and deploy/ holds its chart and conformance harness.
 " stream))
 
-(defun ensure-ha-pki-authority (store ha &key (timeout 30))
+(defun ensure-ha-pki-authority (store ha pki &key (timeout 30))
   "Wait for the encrypted cluster PKI bootstrap record, creating it only on the leader.
 No HA API may start from member-local certificate state before this converges."
   (loop repeat (* timeout 10)
@@ -4916,9 +4919,24 @@ No HA API may start from member-local certificate state before this converges."
               (gr8s.resources::reconcile-pki-authority store)
               (return envelope))
              ((ha-control-plane-leader-p ha)
+              ;; The record carries the front-proxy CA from the start, so no member
+              ;; signs its aggregator client certificate under a CA of its own.
+              (gr8s.apiserver::ensure-front-proxy-credentials pki)
               (return (gr8s.resources::publish-pki-authority store)))
              (t (sleep 0.1)))
         finally (error "HA PKI authority did not converge within ~D seconds" timeout)))
+
+(defun adopt-front-proxy-ca (store pki)
+  "On the HA leader, replicate its front-proxy CA when the cluster's PKI record predates
+replicating it, and publish that CA as the request-header trust. Until then each member
+signs its aggregator client certificate under a CA of its own, which aggregated servers
+reject from every member but the one whose CA kube-system publishes."
+  (let ((adopted (gr8s.resources::adopt-pki-authority-files store)))
+    (when (eq adopted :missing)
+      (gr8s.apiserver::ensure-front-proxy-credentials pki)
+      (setf adopted (gr8s.resources::adopt-pki-authority-files store)))
+    (when (eq adopted t)
+      (gr8s.apiserver::ensure-extension-apiserver-authentication store pki))))
 
 (defparameter +cli-commands+
   '(("serve" "Run the control plane and local node agent")

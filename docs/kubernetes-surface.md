@@ -354,7 +354,7 @@ See [custom resources](custom-resources.md).
 
 External API servers register with an `APIService`. gr8s publishes the
 `extension-apiserver-authentication` ConfigMap in `kube-system` with a separate
-front-proxy CA, checks each one's discovery document to set its `Available`
+front-proxy CA, which HA members share through the replicated PKI record, checks each one's discovery document to set its `Available`
 condition, lists its group in discovery, and proxies its requests over TLS with the
 caller's identity in `X-Remote-*` headers. Available servers' OpenAPI v2 is
 merged into `/openapi/v2` and their v3 group documents are proxied, so

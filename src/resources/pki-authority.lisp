@@ -12,12 +12,20 @@
   '("pki/pki/cluster-ca.crt" "pki/pki/cluster-ca.key"
     "pki/pki/cluster-ca-next.crt" "pki/pki/cluster-ca-next.key"
     "pki/pki/cluster-ca-retiring.crt" "pki/pki/cluster-ca-retiring.key"
-    "pki/pki/cluster-ca-rotation.json" "pki/service-account-signing-key.json"))
+    "pki/pki/cluster-ca-rotation.json" "pki/service-account-signing-key.json"
+    "pki/front-proxy-ca.crt" "pki/front-proxy-ca.key"))
+
+(defparameter +pki-authority-adopted-files+
+  '("pki/front-proxy-ca.crt" "pki/front-proxy-ca.key")
+  "Files a record written before they were replicated lacks. Extracting such a record
+keeps the member's own copies until the leader adopts its pair into the record.")
 
 (defvar *pki-authority-observers* (make-hash-table :test #'eq)
   "STORE -> callbacks notified after replicated PKI material is extracted.")
 (defvar *installed-pki-authority-identities* (make-hash-table :test #'eq)
   "STORE -> serialized replicated authority last extracted in this process.")
+(defvar *complete-pki-authority-identities* (make-hash-table :test #'eq :weakness :key :synchronized t)
+  "STORE -> serialized authority last found to carry the adopted files.")
 (defvar *pki-authority-observers-lock* (bt:make-lock "HA PKI authority observers"))
 
 (defun add-pki-authority-observer (store function)
@@ -143,9 +151,9 @@
     (dolist (relative +pki-authority-files+)
       (let ((path (merge-pathnames relative (pod-store-path store)))
             (text (gethash relative files)))
-        (if text
-            (gr8s.security::write-private-text-atomically path text)
-            (when (probe-file path) (delete-file path))))))
+        (cond (text (gr8s.security::write-private-text-atomically path text))
+              ((member relative +pki-authority-adopted-files+ :test #'equal))
+              ((probe-file path) (delete-file path))))))
   material)
 
 (defun reconcile-pki-authority (store)
@@ -179,6 +187,29 @@
         (commit-core-resources store resources revision)))
     (reconcile-pki-authority store)
     envelope))
+
+(defun adopt-pki-authority-files (store)
+  "On the leader, add this member's adopted files to a record that lacks them, so every
+member extracts the same pair. Returns T when it published a new record, :MISSING when
+the record needs them but this member has none, and NIL otherwise."
+  (let* ((envelope (current-pki-authority-envelope store))
+         (identity (and envelope (com.inuoe.jzon:stringify envelope))))
+    (when (and envelope
+               (not (equal identity (gethash store *complete-pki-authority-identities*))))
+      (let* ((material (decrypt-pki-authority-material store envelope))
+             (files (gethash "files" material))
+             (local (mapcar (lambda (relative) (merge-pathnames relative (pod-store-path store)))
+                            +pki-authority-adopted-files+)))
+        (cond ((some (lambda (relative) (gethash relative files)) +pki-authority-adopted-files+)
+               (setf (gethash store *complete-pki-authority-identities*) identity)
+               nil)
+              ((notevery #'probe-file local) :missing)
+              (t
+               (loop for relative in +pki-authority-adopted-files+
+                     for path in local
+                     do (setf (gethash relative files) (uiop:read-file-string path)))
+               (publish-pki-authority store material)
+               t))))))
 
 (pushnew '("pkiauthorities" "PKIAuthorityState" "gr8s.io/v1" nil)
          *internal-stored-resource-types* :test #'equal)

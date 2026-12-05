@@ -447,6 +447,54 @@
           (is (= 1 notifications)
               "a removed observer is not called")))))))
 
+(test ha-pki-authority-adopts-the-leaders-front-proxy-ca
+  (with-temporary-store (leader leader-root)
+    (with-temporary-store (follower follower-root)
+      (let* ((leader-pki-root (merge-pathnames "pki/" leader-root))
+             (raft-root (merge-pathnames "raft/" leader-pki-root)))
+        (gr8s.security::ensure-cluster-pki leader-pki-root)
+        (gr8s.security::ensure-raft-founder-credentials raft-root "cp1")
+        (dolist (relative '("pki/cluster-ca.crt" "pki/cluster-ca.key"))
+          (gr8s.security::write-private-text-atomically
+           (merge-pathnames relative (merge-pathnames "pki/raft/" follower-root))
+           (uiop:read-file-string (merge-pathnames relative raft-root))))
+        ;; A record from before the front-proxy CA was replicated.
+        (gr8s.resources::publish-pki-authority leader)
+        (is (eq :missing (gr8s.resources::adopt-pki-authority-files leader))
+            "a leader without a front-proxy CA has nothing to adopt")
+        (flet ((replicate ()
+                 (gr8s.resources::install-core-state-blob
+                  follower (com.inuoe.jzon:stringify
+                            (gr8s.resources::read-durable-core-state leader)))
+                 (gr8s.resources::reconcile-pki-authority follower))
+               (front-proxy (root name)
+                 (merge-pathnames name (merge-pathnames "pki/" root))))
+          (let ((leader-pki (gr8s.security::ensure-cluster-pki leader-pki-root))
+                (follower-pki (gr8s.security::ensure-cluster-pki (merge-pathnames "pki/" follower-root))))
+            (gr8s.apiserver::ensure-front-proxy-credentials leader-pki)
+            (gr8s.apiserver::ensure-front-proxy-credentials follower-pki)
+            (replicate)
+            (is-true (probe-file (front-proxy follower-root "front-proxy-ca.key"))
+                     "extracting a record without the CA keeps the member's own")
+            (is (string/= (uiop:read-file-string (front-proxy leader-root "front-proxy-ca.crt"))
+                          (uiop:read-file-string (front-proxy follower-root "front-proxy-ca.crt"))))
+            (is (eq t (gr8s.resources::adopt-pki-authority-files leader)))
+            (is (null (gr8s.resources::adopt-pki-authority-files leader))
+                "a record that carries the CA is left alone")
+            (replicate)
+            (dolist (name '("front-proxy-ca.crt" "front-proxy-ca.key"))
+              (is (string= (uiop:read-file-string (front-proxy leader-root name))
+                           (uiop:read-file-string (front-proxy follower-root name)))
+                  "the follower extracted the leader's ~A" name))
+            (is-false (gr8s.apiserver::front-proxy-client-signed-p
+                       (front-proxy follower-root "front-proxy-client.crt")
+                       (front-proxy follower-root "front-proxy-ca.crt")))
+            (gr8s.apiserver::ensure-front-proxy-credentials follower-pki)
+            (is-true (gr8s.apiserver::front-proxy-client-signed-p
+                      (front-proxy follower-root "front-proxy-client.crt")
+                      (front-proxy leader-root "front-proxy-ca.crt"))
+                     "the follower reissued its client certificate under the replicated CA")))))))
+
 (test ca-finalize-requires-every-registered-agent-to-reconnect-under-active-ca
   (with-temporary-store (store directory)
     (let* ((pki-root (merge-pathnames "pki/" directory))
