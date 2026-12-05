@@ -309,7 +309,7 @@ pods \"web\" is forbidden: User \"u\" cannot get resource \"pods\" in API group 
                               (unless (revoked-node-certificate-identity-p
                                        store identity *api-connection-certificate-chain*)
                                 identity))
-                            (and token (authenticate-service-account-token store token))))
+                            (and token (gr8s.resources::authenticate-bearer-token store token))))
          (identity (and authenticated (impersonated-api-identity store authenticated request)))
          (path (request-route-path (hunchentoot:script-name request))) (method (hunchentoot:request-method request)))
     (when identity (setf *flowcontrol-request-level* (flowcontrol-note-request store identity path method)))

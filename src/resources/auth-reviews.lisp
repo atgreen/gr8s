@@ -200,7 +200,7 @@ exactly when the operator takes them."
   "Authenticate the token in SPEC for its audiences, reporting the identity it proves."
   (let* ((token (gethash "token" spec ""))
          (audiences (coerce (let ((value (gethash "audiences" spec))) (if (member value '(nil null)) #() value)) 'list)))
-    (multiple-value-bind (identity accepted) (authenticate-service-account-token store token audiences)
+    (multiple-value-bind (identity accepted) (authenticate-bearer-token store token audiences)
       (if identity
           (core-object "authenticated" t "user" (user-info-object identity)
                        "audiences" (coerce (or accepted audiences (list +service-account-issuer+)) 'vector))

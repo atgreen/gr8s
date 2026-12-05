@@ -27,7 +27,7 @@ each release's last patch.
 | [v1.37](#v137) | 20 | 14 | 3 | 8 | 3 | 6 |
 | [v1.36](#v136) | 16 | 13 | 3 | 8 | 2 | 3 |
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
-| [v1.34](#v134) | 26 | 20 | 6 | 9 | 5 | 6 |
+| [v1.34](#v134) | 26 | 20 | 6 | 10 | 4 | 6 |
 | [v1.33](#v133) | 15 | 13 | 7 | 3 | 3 | 2 |
 | [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
 | [v1.31](#v131) | 11 | 9 | 5 | 4 | 0 | 2 |
@@ -100,7 +100,10 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W25 | [3299](https://kep.k8s.io/3299) | KMS: a key per write (or a write-count limit) under one KMS key | `src/resources/secret-encryption.lisp` | M | blocked: a new envelope needs a two-release rollout (read it first, then write it) so HA members mid-upgrade can decrypt; maintainer to decide |
 | W26 | [1860](https://kep.k8s.io/1860) | Validate and default `status.loadBalancer.ingress[].ipMode` | `src/controllers/services.lisp` | S | done |
 | W27 | [4601](https://kep.k8s.io/4601) | SubjectAccessReview selector validation; CEL `fieldSelector()` and `labelSelector()` | `src/resources/auth-reviews.lisp`, cl-cel | S | validation done; CEL functions open (cl-cel) |
-| W28 | [3331](https://kep.k8s.io/3331) | Structured authentication: external JWT issuers with claim mappings | `src/apiserver/in-cluster-api.lisp` | L | open |
+| W28 | [3331](https://kep.k8s.io/3331) | Structured authentication: external JWT issuers with claim mappings | `src/apiserver/in-cluster-api.lisp` | L | split into W28a, W28b and W28c |
+| W28a | [3331](https://kep.k8s.io/3331) | `--authentication-config` JWT issuers: discovery, JWKS, signature, `iss`/`aud`/`exp`, `claimValidationRules` and claim `claimMappings` | `src/resources/jwt-authenticator.lisp` | M | done |
+| W28b | [3331](https://kep.k8s.io/3331) | CEL in JWT authentication: `expression` claim mappings and validation rules, `extra`, `userValidationRules` | `src/resources/jwt-authenticator.lisp` | M | open |
+| W28c | [3331](https://kep.k8s.io/3331) | `anonymous` authentication config, reloading the file when it changes, ES384 and PS* keys | `src/resources/jwt-authenticator.lisp` | M | open |
 | W29 | [3221](https://kep.k8s.io/3221) | Authorization webhooks with an ordered chain | `src/resources/service-account.lisp` | L | open |
 
 ### Tier 2: Silent misbehaviour and wrong state
@@ -456,6 +459,7 @@ Not counted here:
 | [4601](https://kep.k8s.io/4601) | Authorize with field and label selectors | A list scoped by `metadata.name` is authorized as that name (`in-cluster-api.lisp` `field-selector-exact-name`), as upstream does. | CEL has no `fieldSelector()` or `labelSelector()`, so policies using them fail. SubjectAccessReview selectors are validated (`validate-access-review-selector`; `typed-apis-test.lisp` `subject-access-review-selectors-are-validated`). |
 | [1790](https://kep.k8s.io/1790) | Recover from volume expansion failure | `validate-storage-update` (`src/resources/storage-api.lisp`) lets a bound claim's request come back down to anything more than its `status.capacity`, as upstream, and refuses less. **Test:** `storage-provisioner-test.lisp` `claims-recover-from-an-expansion-by-lowering-the-request`. | `status.allocatedResources` and `allocatedResourceStatuses` are never written. |
 | [647](https://kep.k8s.io/647) | API server tracing | **Code:** `src/otel/apiserver-tracing.lisp`: `gr8s serve --tracing-config-file` reads a `TracingConfiguration` (endpoint, `samplingRatePerMillion`), checked as upstream checks it; each request gets a `KubernetesAPI` SERVER span joining its `traceparent` (`handle-http-request`), sampled parent-based then by trace ID ratio, exported in batches over OTLP/gRPC (`export-apiserver-spans`). **Tests:** `otel-test.lisp` `apiserver-tracing-configuration-is-read-and-checked-as-upstream`, `apiserver-spans-sample-by-parent-then-by-rate`, `apiserver-spans-reach-an-otlp-grpc-collector`, `api-requests-get-a-span-that-joins-the-callers-trace`. | One span per request: no child spans for storage, admission or authorization, and no trace context passed to webhooks or aggregated APIs. |
+| [3331](https://kep.k8s.io/3331) | Structured authentication configuration | **Code:** `src/resources/jwt-authenticator.lisp`: `gr8s serve --authentication-config` reads an `AuthenticationConfiguration`, checked as upstream checks it; bearer JWTs from its issuers authenticate after OIDC discovery and JWKS (`fetch-jwt-issuer-keys`, refetched on an unknown `kid`), an RS256/RS384/RS512 or ES256 signature, `iss`, `aud`, `exp`/`nbf` and `claimValidationRules`, then map by claim to username, groups and uid with prefixes (`authenticate-external-jwt`, `authenticate-bearer-token`). **Tests:** `jwt-authenticator-test.lisp`. | CEL expressions (mappings, validation rules, `extra`, `userValidationRules`) are refused when the file is read (W28b); no `anonymous` section or reload (W28c). |
 
 ### Missing
 
@@ -463,7 +467,6 @@ Not counted here:
 |---|---|---|
 | [2400](https://kep.k8s.io/2400) | Node swap | Nothing about swap: no `swapBehavior`, no `failSwapOn`, no swap detection, and the CRI swap limit is never set (`container-resources.lisp` `cri-linux-container-resources`). On a node with swap, containers without a memory limit can swap without bound, where upstream's default `NoSwap` sets `memory.swap.max=0` (security: memory isolation and eviction). No swap in node status or metrics. |
 | [2831](https://kep.k8s.io/2831) | Kubelet tracing | No kubelet spans and no tracing configuration; the managed containerd's `OTEL_*` variables are removed on purpose (`managed-containerd.lisp`). |
-| [3331](https://kep.k8s.io/3331) | Structured authentication configuration | Only cluster-CA client certificates and gr8s's own service account tokens authenticate (`in-cluster-api.lisp` `authorize-in-cluster-request`). No `--authentication-config`, no external JWT issuers or claim rules, not even `--oidc-*`. People can only use client certificates, which can't be revoked ([F11](security-deviations.md)). Not listed as a difference. |
 | [4633](https://kep.k8s.io/4633) | Anonymous access only for configured endpoints | gr8s refuses every anonymous request, as upstream does with `anonymous.enabled: false`; there are no `anonymous.conditions`. Safe, but anonymous health probes and OIDC discovery (`/.well-known/openid-configuration`, `/openid/v1/jwks`) used by cloud workload identity get 401. Not listed as a difference. |
 
 ### Not applicable

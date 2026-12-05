@@ -22,6 +22,9 @@ CRL/OCSP revocation.
   `--cluster-signing-duration` also defaults to one year.
 - **Residual risk:** a compromised key is usable until expiry. For a
   revocation-free system, one year is on the long side.
+- **Mitigation for users:** people needn't use client certificates. With
+  `gr8s serve --authentication-config`, bearer JWTs from an external OIDC issuer
+  authenticate (KEP-3331); they are short-lived and revoked at the issuer.
 - **Revisit if:** a shorter default is wanted. Lowering the overridable
   `*csr-certificate-duration*` shortens only CSR-API issuance; internal
   enrollment leaves need the fixed validity in `certificate-der` changed
