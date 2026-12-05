@@ -7,9 +7,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.29] — 2026-12-05
+
 ### Added
 
-Kubelet tracing (KEP-2831): `--kubelet-tracing-config-file` on `gr8s serve` and `gr8s agent` takes the kubelet configuration's `tracing` block. Each Pod sync becomes a `syncPod` (or `syncTerminatingPod`) span. Each CRI call becomes a child CLIENT span that sends its `traceparent` to the runtime. Spans are exported over OTLP/gRPC as service `kubelet`. Requires ag-gRPC 1.5.11, whose client interceptors now run.
+- Kubelet tracing (KEP-2831): `--kubelet-tracing-config-file` on `gr8s serve` and `gr8s
+  agent` takes the kubelet configuration's `tracing` block. Each Pod sync becomes a
+  `syncPod` (or `syncTerminatingPod`) span. Each CRI call becomes a child CLIENT span
+  that sends its `traceparent` to the runtime. Spans are exported over OTLP/gRPC as
+  service `kubelet`. Requires ag-gRPC 1.5.11, whose client interceptors now run.
 
 ### Fixed
 
@@ -2821,7 +2827,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.28...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.29...HEAD
+[v1.37.2-gr8s.29]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.28...v1.37.2-gr8s.29
 [v1.37.2-gr8s.28]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.27...v1.37.2-gr8s.28
 [v1.37.2-gr8s.27]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.26...v1.37.2-gr8s.27
 [v1.37.2-gr8s.26]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.25...v1.37.2-gr8s.26
