@@ -7,6 +7,61 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.28] — 2026-12-05
+
+### Added
+
+- `gr8s dashboard` has a Stop button at the end of its tab bar (podster-r44h). After
+  you confirm, it ends the dashboard process, its Agent and REPL sessions with it, and
+  the page says goodbye. Only the dashboard's own page can stop it.
+- The agents `gr8s dashboard`'s Agent tab starts get the cluster's own MCP servers
+  beside `gr8s mcp` (podster-giew). A cluster-scoped `DashboardMCPServer`
+  (`deploy/crds/dashboardmcpservers.dashboard.gr8s.io.yaml`) names a Service speaking
+  MCP's streamable HTTP, such as Grafana's mcp-grafana; the dashboard reaches it
+  through `services/proxy` as the reader and serves it on a loopback port of its own,
+  behind a secret path, for Claude Code, Codex and the `{mcp-config}` placeholder.
+- A Pod can request an extended resource that DRA devices provide (KEP-5004). A
+  DeviceClass names one in `extendedResourceName`, and every class also provides
+  `deviceclass.resource.kubernetes.io/<class>`. When no node advertises the resource
+  through a device plugin, the Pod gets a ResourceClaim for those devices, recorded in
+  `pod.status.extendedResourceClaimStatus`, and the scheduler allocates it.
+  Previously such a Pod stayed unschedulable.
+- `--authorization-config` is reloaded when the file changes, as kube-apiserver
+  reloads it (KEP-3221); an invalid change is logged and the running chain kept.
+  `/metrics` now reports `apiserver_authorization_decisions_total`, the webhook
+  evaluation and fail-open counters, match condition errors and exclusions, and the
+  automatic reload counters and timestamps for both the authorization and the
+  authentication configuration.
+- `gr8s serve --authorization-config` accepts an `AuthorizationConfiguration`: an ordered
+  chain of Node, RBAC, Webhook, AlwaysAllow and AlwaysDeny authorizers, where the first
+  to allow or deny decides (KEP-3221). Webhook authorizers ask an external policy
+  engine with a SubjectAccessReview and can deny what RBAC would allow. They support
+  CEL `matchConditions`, decision caching and `failurePolicy`. Previously the
+  authorizer chain was fixed, with no way to add a webhook.
+- `--authentication-config` now supports the `anonymous` section, reloads the file
+  when it changes, and verifies PS256/PS384/PS512 and ES384 tokens (KEP-3331). With
+  `anonymous` enabled, unauthenticated requests become `system:anonymous`, everywhere
+  or only on the paths its `conditions` list, and RBAC decides. An invalid change to
+  the file is logged and the running configuration kept, as kube-apiserver does.
+- JWT authentication configurations accept CEL, as upstream's do (KEP-3331): claim
+  mappings by `expression` (username, groups, uid), `extra` fields from
+  `valueExpression`, expression `claimValidationRules`, and `userValidationRules` over
+  the mapped user. Expressions compile when `--authentication-config` is read, with
+  upstream's checks, including that a username expression reading `claims.email` also
+  checks `claims.email_verified`. Previously a file with CEL was refused.
+- `gr8s serve --authentication-config` accepts an `AuthenticationConfiguration`, so
+  bearer JWTs from external OIDC issuers authenticate users, as kube-apiserver's JWT
+  authenticator does (KEP-3331). Keys come from OIDC discovery and the issuer's JWKS.
+  Tokens are checked for signature (RS256, RS384, RS512, ES256), issuer, audience,
+  expiry and `claimValidationRules`. Username, groups and uid map from claims with
+  their prefixes. Previously only client certificates and ServiceAccount tokens
+  authenticated.
+- Every node now serves kube-proxy's node-wide health endpoints on port 10256
+  (KEP-3836). `/livez` reports whether the node's Service proxying has synced.
+  `/healthz` also returns 503, with `nodeEligible: false`, while the Node is tainted
+  `ToBeDeletedByClusterAutoscaler`, so external load balancers stop sending it
+  traffic before it goes. Previously nothing listened on that port.
+
 ### Fixed
 
 - `gr8s dashboard` checks the whole cluster only while its Network view is watched
@@ -66,61 +121,6 @@ the Kubernetes API version with a gr8s release suffix (see
   admission chain reinvokes them (KEP-3962). Previously the field was stored but never
   acted on, so a webhook could silently undo a policy's mutation. IfNeeded webhooks
   are also reinvoked when a reinvoked policy changes the object.
-
-### Added
-
-- `gr8s dashboard` has a Stop button at the end of its tab bar (podster-r44h). After
-  you confirm, it ends the dashboard process, its Agent and REPL sessions with it, and
-  the page says goodbye. Only the dashboard's own page can stop it.
-- The agents `gr8s dashboard`'s Agent tab starts get the cluster's own MCP servers
-  beside `gr8s mcp` (podster-giew). A cluster-scoped `DashboardMCPServer`
-  (`deploy/crds/dashboardmcpservers.dashboard.gr8s.io.yaml`) names a Service speaking
-  MCP's streamable HTTP, such as Grafana's mcp-grafana; the dashboard reaches it
-  through `services/proxy` as the reader and serves it on a loopback port of its own,
-  behind a secret path, for Claude Code, Codex and the `{mcp-config}` placeholder.
-- A Pod can request an extended resource that DRA devices provide (KEP-5004). A
-  DeviceClass names one in `extendedResourceName`, and every class also provides
-  `deviceclass.resource.kubernetes.io/<class>`. When no node advertises the resource
-  through a device plugin, the Pod gets a ResourceClaim for those devices, recorded in
-  `pod.status.extendedResourceClaimStatus`, and the scheduler allocates it.
-  Previously such a Pod stayed unschedulable. The node doesn't yet hand the
-  containers those devices.
-- `--authorization-config` is reloaded when the file changes, as kube-apiserver
-  reloads it (KEP-3221); an invalid change is logged and the running chain kept.
-  `/metrics` now reports `apiserver_authorization_decisions_total`, the webhook
-  evaluation and fail-open counters, match condition errors and exclusions, and the
-  automatic reload counters and timestamps for both the authorization and the
-  authentication configuration.
-- `gr8s serve --authorization-config` accepts an `AuthorizationConfiguration`: an ordered
-  chain of Node, RBAC, Webhook, AlwaysAllow and AlwaysDeny authorizers, where the first
-  to allow or deny decides (KEP-3221). Webhook authorizers ask an external policy
-  engine with a SubjectAccessReview and can deny what RBAC would allow. They support
-  CEL `matchConditions`, decision caching and `failurePolicy`. Previously the
-  authorizer chain was fixed, with no way to add a webhook.
-- `--authentication-config` now supports the `anonymous` section, reloads the file
-  when it changes, and verifies PS256/PS384/PS512 and ES384 tokens (KEP-3331). With
-  `anonymous` enabled, unauthenticated requests become `system:anonymous`, everywhere
-  or only on the paths its `conditions` list, and RBAC decides. An invalid change to
-  the file is logged and the running configuration kept, as kube-apiserver does.
-- JWT authentication configurations accept CEL, as upstream's do (KEP-3331): claim
-  mappings by `expression` (username, groups, uid), `extra` fields from
-  `valueExpression`, expression `claimValidationRules`, and `userValidationRules` over
-  the mapped user. Expressions compile when `--authentication-config` is read, with
-  upstream's checks, including that a username expression reading `claims.email` also
-  checks `claims.email_verified`. Previously a file with CEL was refused.
-- `gr8s serve --authentication-config` accepts an `AuthenticationConfiguration`, so
-  bearer JWTs from external OIDC issuers authenticate users, as kube-apiserver's JWT
-  authenticator does (KEP-3331). Keys come from OIDC discovery and the issuer's JWKS.
-  Tokens are checked for signature (RS256, RS384, RS512, ES256), issuer, audience,
-  expiry and `claimValidationRules`. Username, groups and uid map from claims with
-  their prefixes. Previously only client certificates and ServiceAccount tokens
-  authenticated. CEL expressions in the file aren't supported yet and are refused at
-  startup.
-- Every node now serves kube-proxy's node-wide health endpoints on port 10256
-  (KEP-3836). `/livez` reports whether the node's Service proxying has synced.
-  `/healthz` also returns 503, with `nodeEligible: false`, while the Node is tainted
-  `ToBeDeletedByClusterAutoscaler`, so external load balancers stop sending it
-  traffic before it goes. Previously nothing listened on that port.
 
 ## [v1.37.2-gr8s.27] — 2026-12-04
 
@@ -2804,7 +2804,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.27...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.28...HEAD
+[v1.37.2-gr8s.28]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.27...v1.37.2-gr8s.28
 [v1.37.2-gr8s.27]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.26...v1.37.2-gr8s.27
 [v1.37.2-gr8s.26]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.25...v1.37.2-gr8s.26
 [v1.37.2-gr8s.25]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.24...v1.37.2-gr8s.25
