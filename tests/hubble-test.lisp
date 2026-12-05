@@ -280,9 +280,42 @@
            (is (search "<title>gr8s Network</title>" (get-path "/network/tok/")))
            (when (second (assoc "cytoscape.js" gr8s.server::+dashboard-network-assets+ :test #'equal))
              (is (= 200 (nth-value 1 (get-path "/network/tok/assets/cytoscape.js")))))
-           (is (= 404 (nth-value 1 (get-path "/ui/other/")))))
+           (is (= 404 (nth-value 1 (get-path "/ui/other/"))))
+           ;; Without a way to stop, there is no stop to ask for.
+           (is (= 404 (nth-value 1 (get-path "/ui/tok/stop")))))
       (hunchentoot:stop acceptor)
       (setf gr8s.apiserver::*dashboard-base* base))))
+
+(test the-dashboards-stop-button-ends-it-from-its-own-page-alone
+  (let* ((stopped nil)
+         (acceptor (make-instance 'gr8s.server::gr8s-dashboard-acceptor
+                                  :address "127.0.0.1" :port 0
+                                  :shell-path "/ui/tok/"
+                                  :tabs '(("headlamp" "/dashboard/tok/" "Headlamp"))
+                                  :stop-fn (lambda () (setf stopped t))
+                                  :proxy-fn nil :multiplexer-fn nil
+                                  :access-log-destination nil :message-log-destination nil)))
+    (hunchentoot:start acceptor)
+    (unwind-protect
+         (let ((host (format nil "127.0.0.1:~D" (hunchentoot:acceptor-port acceptor))))
+           (flet ((request (path &rest arguments)
+                    (multiple-value-bind (body status)
+                        (apply #'drakma:http-request (format nil "http://~A~A" host path) :proxy nil arguments)
+                      (values body status))))
+             (let ((page (request "/ui/tok/")))
+               (is (search "id=\"stop\"" page))
+               (is (search "Bye &#x1F44B;" page) "the page says goodbye itself, as the server is gone"))
+             (is (= 405 (nth-value 1 (request "/ui/tok/stop"))))
+             (is (= 403 (nth-value 1 (request "/ui/tok/stop" :method :post
+                                              :additional-headers '(("Origin" . "https://evil.example")))))
+                 "another site's page can't stop it")
+             (is (= 404 (nth-value 1 (request "/ui/other/stop" :method :post))))
+             (sleep 1)
+             (is-false stopped)
+             (is (= 202 (nth-value 1 (request "/ui/tok/stop" :method :post
+                                              :additional-headers (list (cons "Origin" (format nil "http://~A" host)))))))
+             (is-true (wait-until (lambda () stopped) :timeout 5))))
+      (hunchentoot:stop acceptor))))
 
 (test the-dashboard-answers-an-unreachable-cluster-api-with-a-502
   (let* ((closed (let ((listener (usocket:socket-listen "127.0.0.1" 0)))

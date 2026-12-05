@@ -986,7 +986,7 @@ Namespaces."
                (bt:make-thread
                 (lambda ()
                   (loop until (stopping)
-                        do (sleep 5)
+                        do (loop repeat 50 until (stopping) do (sleep 0.1))
                            (ignore-errors (refresh-dashboard-network-topology network))
                            (network-graph-expire (dashboard-network-graph network) (get-universal-time))))
                 :name "gr8s network topology")
@@ -1023,12 +1023,18 @@ Namespaces."
                            (loop repeat 20 until (stopping) do (sleep 0.1))))
                 :name "gr8s network flows")))))))
 
+(defparameter +network-stop-seconds+ 2
+  "How long stopping the Network view waits for each of its threads.")
+
 (defun stop-dashboard-network (network)
+  "Stop the Network view's threads, waiting a little for each. The doctor's checkup of the
+whole cluster sees the stop only once it ends, which can take longer than a reader will
+wait for the dashboard to exit (podster-y013): a thread still busy is left to the exit."
   (setf (dashboard-network-stopping network) t)
   (let ((closer (dashboard-network-flows-closer network)))
     (when closer (funcall closer)))
   (dolist (thread (dashboard-network-threads network))
-    (ignore-errors (bt:join-thread thread))))
+    (ignore-errors (sb-thread:join-thread thread :timeout +network-stop-seconds+ :default nil))))
 
 (defun dashboard-network-dispatch (network base request)
   "Serve the Network tab under BASE, /network/<token>/: the page, its scripts, the graph

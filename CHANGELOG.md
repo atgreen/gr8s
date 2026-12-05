@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A stopping `gr8s dashboard` exits within seconds (podster-y013). It waited for the
+  Network view's threads with no limit, and its doctor, part way through checking the
+  whole cluster, could hold it for good: Ctrl-C and SIGTERM seemed to do nothing. The
+  view's topology thread now sees a stop at once, the others are given 2 s each, and the
+  process exits 5 s after a stop whatever is still running.
 - Listing one namespace's flows no longer moves every node's recent flow events to
   the API server (podster-qw3h). The server fetched and parsed them all, and named each
   one's peer, only to keep the namespace's: 0.4–0.8 s for a namespace with none, and
@@ -58,6 +63,9 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8s dashboard` has a Stop button at the end of its tab bar (podster-r44h). After
+  you confirm, it ends the dashboard process, its Agent and REPL sessions with it, and
+  the page says goodbye. Only the dashboard's own page can stop it.
 - The agents `gr8s dashboard`'s Agent tab starts get the cluster's own MCP servers
   beside `gr8s mcp` (podster-giew). A cluster-scoped `DashboardMCPServer`
   (`deploy/crds/dashboardmcpservers.dashboard.gr8s.io.yaml`) names a Service speaking
