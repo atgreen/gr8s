@@ -385,6 +385,27 @@ every reader. Each app tab is served from a loopback origin of its own, behind
 a per-tab secret, so an app's code can't reach the Headlamp proxy that acts with
 the reader's credentials.
 
+The cluster's own MCP servers can join the Agent tab's agents too. A
+cluster-scoped `DashboardMCPServer`
+(`deploy/crds/dashboardmcpservers.dashboard.gr8s.io.yaml`) names a Service
+speaking MCP's streamable HTTP, and every agent the tab starts gets it beside
+`gr8s mcp`, reached through `services/proxy` as the reader:
+
+```yaml
+apiVersion: dashboard.gr8s.io/v1
+kind: DashboardMCPServer
+metadata: {name: grafana}
+spec:
+  service: {namespace: monitoring, name: mcp-grafana, port: 8000}
+  path: /mcp   # its MCP endpoint; /mcp by default
+```
+
+Each one is served on a loopback port of its own, under a secret path that only
+the agents' configuration holds. Claude Code and Codex get it on their command
+line, and your own agents get it through `{mcp-config}`. The agents act with the
+server's own credentials, so creating one (`create` on `dashboardmcpservers`) is
+an RBAC decision.
+
 It serves on loopback `http://127.0.0.1:8080` by default (change with `--port`)
 and launches your browser; `--no-launch` prints the URL instead. It prints only
 that URL; `--verbose` logs every request and server error. `make native`

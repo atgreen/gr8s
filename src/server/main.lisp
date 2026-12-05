@@ -2193,7 +2193,9 @@ each request and each worker error."
          (network-base (format nil "/network/~A/" token))
          (network (make-dashboard-network config))
          (lisp (make-dashboard-lisp config))
-         (agent (make-dashboard-agent (namestring (truename kubeconfig))))
+         (mcp-servers (make-dashboard-apps config))
+         (agent (make-dashboard-agent (namestring (truename kubeconfig))
+                                      :mcp-servers-function (lambda () (dashboard-mcp-servers mcp-servers))))
          (apps (make-dashboard-apps config))
          (url (format nil "http://127.0.0.1:~D/ui/~A/~@[#~A~]" port token (getf options :tab)))
          (verbose (getf options :verbose))
@@ -2247,7 +2249,8 @@ each request and each worker error."
       (stop-dashboard-agents agent)
       (stop-dashboard-lisp lisp)
       (stop-dashboard-network network)
-      (stop-dashboard-apps apps))
+      (stop-dashboard-apps apps)
+      (stop-dashboard-apps mcp-servers))
     0))
 
 (defun parse-net-agent-options (arguments)
@@ -4854,6 +4857,27 @@ puts the app in front of every reader. Each app tab is served from a loopback
 origin of its own, behind a per-tab secret, so the app's code can't reach the
 Headlamp proxy that acts with the reader's credentials. The dashboard frames the
 app even when it sends X-Frame-Options or a CSP frame-ancestors directive.
+
+A cluster-scoped `DashboardMCPServer` in the same group gives every agent the Agent
+tab starts one of the cluster's own MCP servers, such as Grafana's mcp-grafana,
+beside gr8s mcp. The Service must speak MCP's streamable HTTP. Install its CRD
+(deploy/crds/dashboardmcpservers.dashboard.gr8s.io.yaml) the same way, then:
+
+    apiVersion: dashboard.gr8s.io/v1
+    kind: DashboardMCPServer
+    metadata: {name: grafana}  # the server's name in each agent's config; not gr8s
+    spec:
+      service: {namespace: monitoring, name: mcp-grafana, port: 8000}
+      path: /mcp               # its MCP endpoint; /mcp by default
+
+The dashboard lists them as each agent starts: start a new agent to pick up a
+change. Each is reached through services/proxy as the reader, from a loopback port
+of its own whose URL path holds a secret; Claude Code and Codex get that URL on
+their command line, and a reader's own agent gets it through {mcp-config}. Gemini
+CLI gets none. A GET for the server's event stream is answered 405, as MCP allows.
+The agent acts with the MCP server's own credentials, not the reader's, so
+creating one (`create` on `dashboardmcpservers`) is an RBAC decision; prefer a
+server that is read-only. List them with `kubectl get dashboardmcpservers`.
 
 ## Container logs
 
