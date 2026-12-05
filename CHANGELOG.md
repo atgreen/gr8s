@@ -29,6 +29,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- A Pod can request an extended resource that DRA devices provide (KEP-5004). A
+  DeviceClass names one in `extendedResourceName`, and every class also provides
+  `deviceclass.resource.kubernetes.io/<class>`. When no node advertises the resource
+  through a device plugin, the Pod gets a ResourceClaim for those devices, recorded in
+  `pod.status.extendedResourceClaimStatus`, and the scheduler allocates it.
+  Previously such a Pod stayed unschedulable. The node doesn't yet hand the
+  containers those devices.
 - `--authorization-config` is reloaded when the file changes, as kube-apiserver
   reloads it (KEP-3221); an invalid change is logged and the running chain kept.
   `/metrics` now reports `apiserver_authorization_decisions_total`, the webhook

@@ -241,7 +241,13 @@
   (declare (ignore resource))
   (let ((spec (gethash "spec" object)))
     (loop for selector across (typed-api-array (require-object spec "spec") "selectors")
-          do (typed-api-require (require-object (gethash "cel" selector) "selector.cel") "expression" "selector.cel"))))
+          do (typed-api-require (require-object (gethash "cel" selector) "selector.cel") "expression" "selector.cel"))
+    ;; KEP-5004: the extended resource a class provides must be one, and not the implicit kind.
+    (let ((name (gethash "extendedResourceName" spec)))
+      (unless (member name '(nil null) :test #'equal)
+        (unless (and (stringp name) (extended-resource-name-p name)
+                     (not (uiop:string-prefix-p "deviceclass.resource.kubernetes.io/" name)))
+          (core-resource-error 422 "Invalid" "spec.extendedResourceName: Invalid value: ~S: must be an extended resource name, not of the form deviceclass.resource.kubernetes.io/*" name))))))
 
 (defparameter *resource-claim-reserved-for-max-size* 256
   "How many consumers may share one ResourceClaim, as upstream's ResourceClaimReservedForMaxSize.")

@@ -113,8 +113,133 @@
                          'vector))
            checkpoint))))))
 
+(defparameter +extended-resource-claim-annotation+ "resource.kubernetes.io/extended-resource-claim"
+  "The annotation upstream puts on the ResourceClaim it makes for a Pod's DRA extended resources.")
+
+(defparameter +implicit-extended-resource-prefix+ "deviceclass.resource.kubernetes.io/"
+  "Every DeviceClass also provides the extended resource of this prefix and its own name.")
+
+(defun extended-resource-device-classes (store)
+  "A table from each extended resource name DeviceClasses provide to the class providing it:
+spec.extendedResourceName, and implicitly deviceclass.resource.kubernetes.io/NAME. Where
+several classes name one resource, the most recently created wins, as upstream picks."
+  (let ((table (make-hash-table :test #'equal)) (created (make-hash-table :test #'equal)))
+    (dolist (class (list-core-resources store "deviceclasses") table)
+      (let* ((metadata (gethash "metadata" class)) (name (gethash "name" metadata))
+             (stamp (gethash "creationTimestamp" metadata ""))
+             (explicit (gethash "extendedResourceName" (gethash "spec" class (core-object)))))
+        (setf (gethash (concatenate 'string +implicit-extended-resource-prefix+ name) table) name)
+        (when (and (stringp explicit) (plusp (length explicit)))
+          (let ((previous (gethash explicit created)))
+            (when (or (null previous) (string> stamp (car previous))
+                      (and (string= stamp (car previous)) (string< name (cdr previous))))
+              (setf (gethash explicit table) name (gethash explicit created) (cons stamp name)))))))))
+
+(defun node-advertised-extended-resources (store)
+  "The extended resources some node advertises itself, as a device plugin's or an API write's."
+  (let ((names (make-hash-table :test #'equal)))
+    (dolist (node (list-nodes store) names)
+      (dolist (source (list (node-record-allocatable node) (node-record-capacity node)
+                            (node-record-extended-resources node)))
+        (when (hash-table-p source)
+          (maphash (lambda (name value) (declare (ignore value)) (setf (gethash name names) t)) source))))))
+
+(defun pod-dra-extended-requests (store pod)
+  "POD's extended resource requests a DeviceClass provides and no node advertises, as
+(container-name request-name resource count class) lists, named as upstream names a claim's
+requests: container-<container index>-request-<resource index>."
+  (let* ((classes (extended-resource-device-classes store))
+         (advertised (node-advertised-extended-resources store))
+         (spec (gethash "spec" (pod-to-object pod)))
+         (containers (concatenate 'list (gethash "initContainers" spec #()) (gethash "containers" spec #())))
+         (requests '()))
+    (loop for container in containers
+          for container-index from 0
+          do (let ((resources (gethash "resources" container (core-object)))
+                   (names '()))
+               (dolist (kind '("limits" "requests"))
+                 (let ((table (gethash kind resources)))
+                   (when (hash-table-p table)
+                     (maphash (lambda (name value) (declare (ignore value)) (pushnew name names :test #'equal)) table))))
+               (loop for name in (sort names #'string<)
+                     for class = (gethash name classes)
+                     when (and class (gr8s.resources::extended-resource-name-p name) (not (gethash name advertised)))
+                       do (let* ((value (or (gethash name (gethash "limits" resources (core-object)))
+                                            (gethash name (gethash "requests" resources (core-object)))))
+                                 (count (ignore-errors (gr8s.kubelet::container-quantity-integer
+                                                        (gr8s.kubelet::parse-container-quantity value)))))
+                            (when (and count (plusp count))
+                              (push (list (gethash "name" container)
+                                          (format nil "container-~D-request-~D" container-index (length requests))
+                                          name count class)
+                                    requests))))))
+    (nreverse requests)))
+
+(defun extended-resource-claim-for-pod-p (claim pod)
+  "Return whether CLAIM is the extended-resource claim made for POD."
+  (let ((metadata (gethash "metadata" claim)))
+    (and (equal "true" (gethash +extended-resource-claim-annotation+ (gethash "annotations" metadata (core-object))))
+         (find (pod-uid pod) (gethash "ownerReferences" metadata #())
+               :test #'equal :key (lambda (owner) (and (equal "Pod" (gethash "kind" owner)) (gethash "uid" owner)))))))
+
+(defun reconcile-pod-extended-resource-claim (store pod)
+  "Make and record the ResourceClaim for POD's DRA extended resources (KEP-5004): owned by POD,
+annotated as upstream annotates it, one ExactCount request per container and resource for the
+DeviceClass providing it, with pod.status.extendedResourceClaimStatus mapping each container's
+resource to its request. The scheduler then allocates and reserves it with POD's other claims."
+  (let ((requests (and (not (deletion-requested-p pod)) (null (pod-node-name pod))
+                       (pod-dra-extended-requests store pod))))
+    (when requests
+      (let* ((recorded (gethash "extendedResourceClaimStatus"
+                                (gethash (pod-uid pod) (pod-store-pod-client-statuses store) (core-object))))
+             (claim (or (let ((name (and (hash-table-p recorded) (gethash "resourceClaimName" recorded))))
+                          (and name (handler-case (let ((claim (get-core-resource store "resourceclaims" (pod-namespace pod) name)))
+                                                    (and (extended-resource-claim-for-pod-p claim pod) claim))
+                                      (kubernetes-error () nil))))
+                        (find-if (lambda (claim) (extended-resource-claim-for-pod-p claim pod))
+                                 (list-core-resources store "resourceclaims" (pod-namespace pod)))
+                        (create-core-resource
+                         store "resourceclaims"
+                         (core-object
+                          "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+                          "metadata" (core-object
+                                      "generateName" (format nil "~A-extended-resources-"
+                                                             (subseq (pod-name pod) 0 (min (length (pod-name pod)) 40)))
+                                      "annotations" (core-object +extended-resource-claim-annotation+ "true")
+                                      "ownerReferences" (vector (core-object "apiVersion" "v1" "kind" "Pod"
+                                                                             "name" (pod-name pod) "uid" (pod-uid pod)
+                                                                             "controller" t "blockOwnerDeletion" t)))
+                          "spec" (core-object
+                                  "devices" (core-object
+                                             "requests" (map 'vector
+                                                             (lambda (request)
+                                                               (destructuring-bind (container name resource count class) request
+                                                                 (declare (ignore container resource))
+                                                                 (core-object "name" name
+                                                                              "exactly" (core-object "deviceClassName" class
+                                                                                                     "allocationMode" "ExactCount"
+                                                                                                     "count" count))))
+                                                             requests))))
+                         (pod-namespace pod))))
+             (status (core-object "resourceClaimName" (gethash "name" (gethash "metadata" claim))
+                                  "requestMappings" (map 'vector
+                                                         (lambda (request)
+                                                           (destructuring-bind (container name resource count class) request
+                                                             (declare (ignore count class))
+                                                             (core-object "containerName" container "resourceName" resource
+                                                                          "requestName" name)))
+                                                         requests))))
+        (gr8s.apiserver::update-pod-client-status
+         store pod
+         (lambda (checkpoint)
+           (unless (gr8s.resources::core-json-equal-p status (gethash "extendedResourceClaimStatus" checkpoint))
+             (setf (gethash "extendedResourceClaimStatus" checkpoint) status)
+             checkpoint)))))))
+
 (defun reconcile-pod-resource-claims (store pod)
-  "Create and record every ResourceClaimTemplate dependent needed by POD."
+  "Create and record every ResourceClaimTemplate dependent needed by POD, and the claim for its
+DRA extended resources."
+  (reconcile-pod-extended-resource-claim store pod)
   (unless (deletion-requested-p pod)
     (loop for reference across (gethash "resourceClaims" (gethash "spec" (pod-to-object pod)) #())
           for template = (gethash "resourceClaimTemplateName" reference)
