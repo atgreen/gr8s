@@ -24,6 +24,65 @@
   failure-policy cluster path (match-conditions '()) sar-version
   (cache (make-hash-table :test #'equal)) (lock (bt:make-lock "gr8s webhook authorizer cache")))
 
+(defvar *authorization-metric-counts* (make-hash-table :test #'equal)
+  "Counts by (metric . labels), labels an alist, for the authorization metrics upstream publishes.")
+(defvar *authorization-metric-lock* (bt:make-lock "gr8s authorization metrics"))
+(defvar *authorization-reload-timestamps* (make-hash-table :test #'equal)
+  "The Unix time of the last automatic reload by (metric . status).")
+
+(defun note-authorization-metric (metric &rest labels)
+  "Count one event of METRIC with LABELS, a plist of label names and values."
+  (bt:with-lock-held (*authorization-metric-lock*)
+    (incf (gethash (cons metric (loop for (name value) on labels by #'cddr
+                                      collect (cons (string-downcase (string name)) value)))
+                   *authorization-metric-counts* 0))))
+
+(defun authorization-metrics-text ()
+  "Prometheus text for the structured authorization and authentication metrics: decisions,
+webhook evaluations and fail-opens, match condition errors and exclusions, and reloads."
+  (let ((rows (bt:with-lock-held (*authorization-metric-lock*)
+                (sort (loop for key being the hash-keys of *authorization-metric-counts* using (hash-value count)
+                            collect (list (car key) (cdr key) count))
+                      #'string< :key (lambda (row) (format nil "~A~S" (first row) (second row))))))
+        (stamps (bt:with-lock-held (*authorization-metric-lock*)
+                  (loop for key being the hash-keys of *authorization-reload-timestamps* using (hash-value time)
+                        collect (list (car key) (cdr key) time))))
+        (helped '()))
+    (with-output-to-string (out)
+      (flet ((labels-text (labels) (format nil "~{~A~^,~}" (mapcar (lambda (label) (format nil "~A=~S" (car label) (cdr label))) labels))))
+        (loop for (metric labels count) in rows
+              do (unless (member metric helped :test #'string=)
+                   (push metric helped)
+                   (format out "# HELP ~A ~A~%# TYPE ~A counter~%" metric
+                           (cdr (assoc metric '(("apiserver_authorization_decisions_total" . "Total number of terminal decisions made by an authorizer split by authorizer type, name, and decision.")
+                                                ("apiserver_authorization_webhook_evaluations_total" . "Round-trips to authorization webhooks.")
+                                                ("apiserver_authorization_webhook_evaluations_fail_open_total" . "NoOpinion results due to webhook timeout or error.")
+                                                ("apiserver_authorization_match_condition_evaluation_errors_total" . "Total number of errors when an authorization webhook encounters a match condition error split by authorizer type and name.")
+                                                ("apiserver_authorization_match_condition_exclusions_total" . "Total number of exclusions when an authorization webhook is skipped because match conditions exclude it.")
+                                                ("apiserver_authorization_config_controller_automatic_reloads_total" . "Total number of automatic reloads of authorization configuration split by status and apiserver identity.")
+                                                ("apiserver_authentication_config_controller_automatic_reloads_total" . "Total number of automatic reloads of authentication configuration split by status and apiserver identity."))
+                                       :test #'string=))
+                           metric))
+                 (format out "~A{~A} ~D~%" metric (labels-text labels) count))
+        (loop for (metric status time) in stamps
+              do (format out "# HELP ~A Timestamp of the last automatic reload of the configuration split by status and apiserver identity.~%# TYPE ~A gauge~%~A{apiserver_id_hash=~S,status=~S} ~D~%"
+                         metric metric metric (apiserver-id-hash) status time))))))
+
+(defun apiserver-id-hash ()
+  "The sha256 hash of this API server's identity, as upstream's reload metrics label it."
+  (format nil "sha256:~A" (ironclad:byte-array-to-hex-string
+                           (ironclad:digest-sequence :sha256 (trivial-utf-8:string-to-utf-8-bytes
+                                                              (format nil "apiserver-~A" (or (ignore-errors (machine-instance)) "gr8s")))))))
+
+(defun note-configuration-reload (kind status)
+  "Count an automatic reload of the KIND (authorization or authentication) configuration that ended in STATUS."
+  (let ((metric (format nil "apiserver_~A_config_controller_automatic_reloads_total" kind)))
+    (note-authorization-metric metric :apiserver_id_hash (apiserver-id-hash) :status status)
+    (bt:with-lock-held (*authorization-metric-lock*)
+      (setf (gethash (cons (format nil "apiserver_~A_config_controller_automatic_reload_last_timestamp_seconds" kind) status)
+                     *authorization-reload-timestamps*)
+            (- (get-universal-time) 2208988800)))))
+
 (defun authorization-config-error (control &rest arguments)
   (error "authorization configuration: ~?" control arguments))
 
@@ -59,8 +118,10 @@
       ((equal connection-type "KubeConfigFile")
        (unless (and (stringp kubeconfig) (uiop:absolute-pathname-p kubeconfig))
          (authorization-config-error "~A.connectionInfo.kubeConfigFile: Invalid value: ~S: must be an absolute path" path kubeconfig)))
+      ;; As upstream: InClusterConfig is for webhooks calling kube-apiserver's own
+      ;; SubjectAccessReview API, and is not allowed for kube-apiserver itself.
       ((equal connection-type "InClusterConfig")
-       (authorization-config-error "~A.connectionInfo.type: InClusterConfig is not supported yet; use KubeConfigFile" path))
+       (authorization-config-error "~A.connectionInfo.type: Unsupported value: \"InClusterConfig\": InClusterConfig is not allowed for kube-apiserver" path))
       (t (authorization-config-error "~A.connectionInfo.type: Unsupported value: ~S: supported values: \"KubeConfigFile\", \"InClusterConfig\""
                                      path connection-type)))
     (let ((server (gethash "server"
@@ -168,8 +229,12 @@ upstream checks it; signals an error naming what is wrong."
         (unless (every (lambda (program)
                          (eq t (with-cel-budget (1000000) (evaluate-cel-value program (list (cons "request" spec))))))
                        (authorizer-match-conditions authorizer))
+          (note-authorization-metric "apiserver_authorization_match_condition_exclusions_total"
+                                     :type "Webhook" :name (authorizer-name authorizer))
           (return-from webhook-authorizer-decision nil))
       (error ()
+        (note-authorization-metric "apiserver_authorization_match_condition_evaluation_errors_total"
+                                   :type "Webhook" :name (authorizer-name authorizer))
         (return-from webhook-authorizer-decision
           (and (equal "Deny" (authorizer-failure-policy authorizer)) :deny)))))
   (let* ((key (com.inuoe.jzon:stringify spec))
@@ -183,12 +248,20 @@ upstream checks it; signals an error naming what is wrong."
                                                 "kind" "SubjectAccessReview" "spec" spec))
                            (answer (funcall *authorization-webhook-call* authorizer review))
                            (status (and (hash-table-p answer) (gethash "status" answer))))
-                      (cond ((not (hash-table-p status)) (error "the webhook's answer has no status"))
-                            ((eq t (gethash "allowed" status)) :allow)
+                      (unless (hash-table-p status) (error "the webhook's answer has no status"))
+                      (note-authorization-metric "apiserver_authorization_webhook_evaluations_total"
+                                                 :name (authorizer-name authorizer) :result "success")
+                      (cond ((eq t (gethash "allowed" status)) :allow)
                             ((eq t (gethash "denied" status)) :deny)
                             (t :no-opinion)))
                   (error (condition)
                     (format *error-output* "gr8s authorization webhook ~A failed: ~A~%" (authorizer-name authorizer) condition)
+                    (let ((result (if (search "timed out" (string-downcase (princ-to-string condition))) "timeout" "error")))
+                      (note-authorization-metric "apiserver_authorization_webhook_evaluations_total"
+                                                 :name (authorizer-name authorizer) :result result)
+                      (when (equal "NoOpinion" (authorizer-failure-policy authorizer))
+                        (note-authorization-metric "apiserver_authorization_webhook_evaluations_fail_open_total"
+                                                   :name (authorizer-name authorizer) :result result)))
                     (return-from webhook-authorizer-decision
                       (and (equal "Deny" (authorizer-failure-policy authorizer)) :deny))))))
           (let ((ttl (if (eq decision :allow)
@@ -215,7 +288,11 @@ has an opinion, which refuses it."
                  (and (gr8s.resources::rbac-authorized-p store identity verb group resource name namespace url) :allow))
                 ((equal type "Webhook")
                  (webhook-authorizer-decision authorizer (subject-access-review-spec identity verb group resource name namespace url)))))))
-      (when decision (return decision)))))
+      (when decision
+        (note-authorization-metric "apiserver_authorization_decisions_total"
+                                   :decision (if (eq decision :allow) "allowed" "denied")
+                                   :name (authorizer-name authorizer) :type (authorizer-type authorizer))
+        (return decision)))))
 
 (defun install-authorization-configuration (authorizers)
   "Make AUTHORIZERS the authorization chain, or restore gr8s's fixed one when NIL."
@@ -223,3 +300,39 @@ has an opinion, which refuses it."
         (and authorizers
              (lambda (store identity verb group resource name namespace url)
                (authorizer-chain-decision authorizers store identity verb group resource name namespace url)))))
+
+;;; Reload
+
+(defparameter +authorization-config-reload-seconds+ 60
+  "How often --authorization-config is checked for changes, as kube-apiserver reloads it.")
+
+(defun reload-authorization-configuration (path last-text)
+  "Read PATH again and, when its text changed from LAST-TEXT and is valid, install it as the
+authorization chain, counting the reload. Returns the text in force; an invalid change is
+reported and the running chain kept, as kube-apiserver keeps it."
+  (let ((text (ignore-errors (uiop:read-file-string path))))
+    (if (or (null text) (equal text last-text))
+        last-text
+        (handler-case
+            (let ((authorizers (parse-authorization-configuration
+                                (handler-case (cl-safe-yaml:parse-yaml text)
+                                  (error (condition) (authorization-config-error "~A: ~A" path condition))))))
+              (install-authorization-configuration authorizers)
+              (note-configuration-reload "authorization" "success")
+              (format *error-output* "gr8s: reloaded authorization configuration ~A~%" path)
+              text)
+          (error (condition)
+            (note-configuration-reload "authorization" "failure")
+            (format *error-output* "gr8s: keeping the running authorization configuration; ~A~%" condition)
+            last-text)))))
+
+(defun start-authorization-config-reloader (path)
+  "Watch the --authorization-config file at PATH, reloading it when it changes."
+  (let ((text (ignore-errors (uiop:read-file-string path))))
+    (bt:make-thread (lambda ()
+                      (loop (sleep +authorization-config-reload-seconds+)
+                            (setf text (reload-authorization-configuration path text))))
+                    :name "gr8s authorization config reloader")))
+
+(setf gr8s.resources::*note-authentication-reload*
+      (lambda (status) (note-configuration-reload "authentication" status)))

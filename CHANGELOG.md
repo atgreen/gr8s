@@ -22,6 +22,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `--authorization-config` is reloaded when the file changes, as kube-apiserver
+  reloads it (KEP-3221); an invalid change is logged and the running chain kept.
+  `/metrics` now reports `apiserver_authorization_decisions_total`, the webhook
+  evaluation and fail-open counters, match condition errors and exclusions, and the
+  automatic reload counters and timestamps for both the authorization and the
+  authentication configuration.
 - `gr8s serve --authorization-config` accepts an `AuthorizationConfiguration`: an ordered
   chain of Node, RBAC, Webhook, AlwaysAllow and AlwaysDeny authorizers, where the first
   to allow or deny decides (KEP-3221). Webhook authorizers ask an external policy

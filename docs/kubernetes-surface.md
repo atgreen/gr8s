@@ -169,6 +169,9 @@ A `Webhook` authorizer:
 - caches decisions for `authorizedTTL` and `unauthorizedTTL`;
 - follows its `failurePolicy` when it can't be reached.
 
+The file is checked every minute and reloaded when it changes. An invalid change is
+logged and the running chain kept.
+
 Without the file, gr8s uses its fixed chain: Node, then RBAC.
 
 `gr8s serve --authentication-config FILE` takes an `AuthenticationConfiguration`

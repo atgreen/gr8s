@@ -128,3 +128,45 @@
              (install (authz-test-webhook "closed" "failurePolicy" "Deny") (gr8s.resources::core-object "type" "AlwaysAllow" "name" "allow"))
              (is-false (allowed ann "get" "pods")))
         (setf gr8s.resources::*authorizer-chain* saved)))))
+
+(test authorization-configuration-reloads-and-is-measured
+  (let ((path (format nil "/tmp/gr8s-authz-~D.yaml" (random 1000000000)))
+        (saved gr8s.resources::*authorizer-chain*))
+    (flet ((write-config (text) (with-open-file (out path :direction :output :if-exists :supersede) (write-string text out)))
+           (metrics () (gr8s.apiserver::authorization-metrics-text)))
+      (unwind-protect
+           (with-temporary-store (store directory)
+             (values directory)
+             (let ((deny "apiVersion: apiserver.config.k8s.io/v1
+kind: AuthorizationConfiguration
+authorizers:
+- {type: AlwaysDeny, name: deny}
+")
+                   (allow "apiVersion: apiserver.config.k8s.io/v1
+kind: AuthorizationConfiguration
+authorizers:
+- {type: AlwaysAllow, name: allow}
+")
+                   (ann (gr8s.resources::make-api-user-identity :username "ann" :groups (vector "system:authenticated"))))
+               (write-config deny)
+               (is (equal deny (gr8s.apiserver::reload-authorization-configuration path nil)))
+               (is-false (gr8s.resources::service-account-authorized-p store ann "get" "" "pods" nil "default"))
+               ;; A valid change takes effect; an invalid one is refused and the chain kept.
+               (write-config allow)
+               (is (equal allow (gr8s.apiserver::reload-authorization-configuration path deny)))
+               (is-true (gr8s.resources::service-account-authorized-p store ann "get" "" "pods" nil "default"))
+               (write-config "apiVersion: apiserver.config.k8s.io/v1
+kind: AuthorizationConfiguration
+authorizers: []
+")
+               (is (equal allow (gr8s.apiserver::reload-authorization-configuration path allow)))
+               (is-true (gr8s.resources::service-account-authorized-p store ann "get" "" "pods" nil "default"))
+               ;; The decisions and reloads are counted as upstream names them.
+               (let ((text (metrics)))
+                 (is (search "apiserver_authorization_decisions_total{decision=\"allowed\",name=\"allow\",type=\"AlwaysAllow\"}" text))
+                 (is (search "apiserver_authorization_decisions_total{decision=\"denied\",name=\"deny\",type=\"AlwaysDeny\"}" text))
+                 (is (search "apiserver_authorization_config_controller_automatic_reloads_total{apiserver_id_hash=" text))
+                 (is (search "status=\"failure\"" text))
+                 (is (search "apiserver_authorization_config_controller_automatic_reload_last_timestamp_seconds" text)))))
+        (setf gr8s.resources::*authorizer-chain* saved)
+        (ignore-errors (delete-file path))))))

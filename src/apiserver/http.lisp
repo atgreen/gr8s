@@ -1649,6 +1649,7 @@ the request for drain diagnostics. Debug tunnels route without a lease."
                         (if store (scheduler-metrics-text store) "")
                         (runtime-network-metrics runtime) (gateway-metrics-text) (volume-reclaim-metrics-text)
                         (admission-webhook-fail-open-metrics-text)
+                        (authorization-metrics-text)
                         (if store (flowcontrol-metrics-text store) "")))
           ((string= path "/metrics/slis")
            (setf (hunchentoot:content-type*) "text/plain; version=0.0.4; charset=utf-8")
