@@ -536,3 +536,37 @@
                    (run-workload-passes reconciler 2))
           (dolist (node '("node-a" "node-b"))
             (is (equal '("busybox:updated") (mapcar #'image (pods-on node))))))))))
+
+;; ScheduleDaemonSetPods: a daemon Pod is pinned by node affinity, not nodeName, and the
+;; scheduler binds it, as upstream's DaemonSet controller and scheduler do.
+(test daemonset-pods-are-pinned-by-affinity-and-bound-by-the-scheduler
+  (with-temporary-store (store path)
+    (register-test-nodes store "node-a")
+    (let* ((reconciler (make-reconciler store (make-fake-runtime)))
+           (daemonset (daemonset-fixture "ds")))
+      (setf (gethash "affinity" (gethash "spec" (gethash "template" (gethash "spec" daemonset))))
+            (gr8s.resources::core-object
+             "nodeAffinity" (gr8s.resources::core-object
+                             "preferredDuringSchedulingIgnoredDuringExecution"
+                             (vector (gr8s.resources::core-object "weight" 1 "preference"
+                                                                  (gr8s.resources::core-object "matchExpressions" #()))))))
+      (gr8s.resources::create-core-resource store "daemonsets" daemonset "alpha")
+      ;; Created, before any scheduling pass: no nodeName, pinned by metadata.name.
+      (gr8s.controllers::reconcile-workloads reconciler)
+      (let* ((pod (first (live-pods store "alpha")))
+             (spec (gethash "spec" (gr8s.model:pod-to-object pod)))
+             (node-affinity (gethash "nodeAffinity" (gethash "affinity" spec)))
+             (term (aref (gethash "nodeSelectorTerms" (gethash "requiredDuringSchedulingIgnoredDuringExecution" node-affinity)) 0))
+             (field (aref (gethash "matchFields" term) 0)))
+        (is (null (gr8s.model:pod-node-name pod)))
+        (is (equal "metadata.name" (gethash "key" field)))
+        (is (equalp #("node-a") (gethash "values" field)))
+        ;; The template's preferred terms stay.
+        (is (= 1 (length (gethash "preferredDuringSchedulingIgnoredDuringExecution" node-affinity))))
+        ;; The controller counts it for its node already, so it makes no second one.
+        (is (equal "node-a" (gr8s.controllers::daemon-pod-target-node pod)))
+        (gr8s.controllers::reconcile-workloads reconciler)
+        (is (= 1 (length (live-pods store "alpha")))))
+      ;; The scheduler binds it to that node.
+      (run-workload-passes reconciler)
+      (is (equal '("node-a") (mapcar #'gr8s.model:pod-node-name (live-pods store "alpha")))))))

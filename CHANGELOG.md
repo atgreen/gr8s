@@ -9,6 +9,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- DaemonSet Pods are now placed by the scheduler, as upstream's are
+  (`ScheduleDaemonSetPods`). The DaemonSet controller creates each Pod pinned to its
+  node by a required node affinity on `metadata.name`, with the DaemonSet tolerations,
+  and the scheduler binds it. A daemon Pod that doesn't fit now waits Pending, and can
+  preempt, instead of failing with `OutOfcpu`. Scheduling gates, `schedulerName`,
+  volume topology and inter-Pod rules now apply to it. Previously the controller set
+  `nodeName` itself and the scheduler never saw these Pods.
 - A MutatingAdmissionPolicy's `ApplyConfiguration` now merges into the object with
   server-side apply's structural rules, as upstream does (KEP-3962): lists with keys,
   such as containers, env and Service ports, merge item by item. Previously it was
