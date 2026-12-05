@@ -34,16 +34,18 @@ or NIL when it names neither."
     (when (and host (plusp (length host)) (not (find #\/ host)) port (< 0 port 65536))
       (values host port))))
 
-(defun parse-tracing-configuration (object)
+(defun parse-tracing-configuration (object &key embedded)
   "A TRACING-CONFIGURATION from the decoded TracingConfiguration OBJECT, checked as upstream's
-ValidateTracingConfiguration checks it; signals an error naming what is wrong."
+ValidateTracingConfiguration checks it; signals an error naming what is wrong. EMBEDDED allows
+the kubelet's form, its configuration's tracing block, which has no apiVersion and kind."
   (unless (hash-table-p object) (error "tracing configuration must be a TracingConfiguration object"))
   (let ((version (gethash "apiVersion" object)) (kind (gethash "kind" object))
         (rate (gethash "samplingRatePerMillion" object 0))
         (endpoint (gethash "endpoint" object "localhost:4317")))
-    (unless (member version +tracing-api-versions+ :test #'equal)
+    (unless (or (and embedded (null version))
+                (member version +tracing-api-versions+ :test #'equal))
       (error "tracing configuration apiVersion ~S is not one of ~{~A~^, ~}" version +tracing-api-versions+))
-    (unless (equal kind "TracingConfiguration")
+    (unless (or (and embedded (null kind)) (equal kind "TracingConfiguration"))
       (error "tracing configuration kind ~S must be TracingConfiguration" kind))
     (unless (integerp rate)
       (error "samplingRatePerMillion: Invalid value: ~S: must be an integer" rate))
@@ -55,12 +57,13 @@ ValidateTracingConfiguration checks it; signals an error naming what is wrong."
       (unless host (error "endpoint: Invalid value: ~S: must be host:port" endpoint))
       (make-tracing-configuration :host host :port port :sampling-rate-per-million rate))))
 
-(defun load-tracing-configuration-file (path)
-  "The TRACING-CONFIGURATION in the YAML or JSON file at PATH."
+(defun load-tracing-configuration-file (path &key embedded)
+  "The TRACING-CONFIGURATION in the YAML or JSON file at PATH; EMBEDDED as PARSE-TRACING-CONFIGURATION."
   (parse-tracing-configuration
    (handler-case (gr8s.resources::parse-yaml (uiop:read-file-string path))
      (gr8s.model::kubernetes-error (condition)
-       (error "tracing configuration ~A: ~A" path (gr8s.model::kubernetes-error-message condition))))))
+       (error "tracing configuration ~A: ~A" path (gr8s.model::kubernetes-error-message condition))))
+   :embedded embedded))
 
 (defun tracing-ratio-sampled-p (trace-id rate)
   "Whether TraceIDRatioBased samples TRACE-ID at RATE per million: the trace ID's last eight
@@ -129,34 +132,49 @@ names, or NIL when the API server isn't traced."
                  :status (make-instance 'gr8s.otlp.trace.v1::status :code (span-status-code span)
                                                                     :message (or (span-status-message span) ""))))
 
+(defun otlp-trace-request (service-name host-name default-scope spans)
+  "The ExportTraceServiceRequest carrying SPANS from SERVICE-NAME on HOST-NAME, one ScopeSpans
+per instrumentation scope; a span without one is DEFAULT-SCOPE's."
+  (let ((scopes '()))
+    (dolist (span spans)
+      (let* ((scope (or (span-scope span) default-scope))
+             (cell (assoc scope scopes :test #'equal)))
+        (if cell (push span (cdr cell)) (push (list scope span) scopes))))
+    (make-instance
+     'gr8s.otlp.trace.v1::export-trace-service-request
+     :resource-spans
+     (list (make-instance
+            'gr8s.otlp.trace.v1::resource-spans
+            :resource (make-instance 'gr8s.otlp.trace.v1::resource
+                                     :attributes (otlp-key-values
+                                                  (list (cons "service.name" service-name)
+                                                        (cons "service.version" (gr8s.foundation::kubernetes-git-version))
+                                                        (cons "host.name" host-name))))
+            :scope-spans (loop for (scope . scoped) in (reverse scopes)
+                               collect (make-instance 'gr8s.otlp.trace.v1::scope-spans
+                                                      :scope (make-instance 'gr8s.otlp.trace.v1::instrumentation-scope
+                                                                            :name scope :version "")
+                                                      :spans (mapcar #'otlp-span (reverse scoped)))))))))
+
 (defun apiserver-trace-request (spans)
   "The ExportTraceServiceRequest carrying SPANS from the API server."
-  (make-instance
-   'gr8s.otlp.trace.v1::export-trace-service-request
-   :resource-spans
-   (list (make-instance
-          'gr8s.otlp.trace.v1::resource-spans
-          :resource (make-instance 'gr8s.otlp.trace.v1::resource
-                                   :attributes (otlp-key-values
-                                                (list (cons "service.name" "apiserver")
-                                                      (cons "service.version" (gr8s.foundation::kubernetes-git-version))
-                                                      (cons "host.name" (or (ignore-errors (machine-instance)) "unknown")))))
-          :scope-spans (list (make-instance 'gr8s.otlp.trace.v1::scope-spans
-                                            :scope (make-instance 'gr8s.otlp.trace.v1::instrumentation-scope
-                                                                  :name "k8s.io/apiserver" :version "")
-                                            :spans (mapcar #'otlp-span spans)))))))
+  (otlp-trace-request "apiserver" (or (ignore-errors (machine-instance)) "unknown") "k8s.io/apiserver" spans))
+
+(defun export-otlp-trace-request (configuration request)
+  "Send REQUEST to CONFIGURATION's collector over OTLP/gRPC; true when it took it."
+  (let ((channel (ag-grpc:make-channel (tracing-host configuration) (tracing-port configuration)
+                                       :timeout +otel-export-seconds+)))
+    (unwind-protect
+         (multiple-value-bind (response status)
+             (gr8s.otlp.trace.v1::trace-service-export
+              (gr8s.otlp.trace.v1::make-trace-service-stub channel) request
+              :timeout +otel-export-seconds+)
+           (declare (ignore response))
+           (eql status ag-grpc:+grpc-status-ok+))
+      (ag-grpc:channel-close channel))))
 
 (defun export-apiserver-spans (spans)
   "Send SPANS to the configured collector over OTLP/gRPC; true when it took them."
   (let ((configuration *apiserver-tracing*))
     (when configuration
-      (let ((channel (ag-grpc:make-channel (tracing-host configuration) (tracing-port configuration)
-                                           :timeout +otel-export-seconds+)))
-        (unwind-protect
-             (multiple-value-bind (response status)
-                 (gr8s.otlp.trace.v1::trace-service-export
-                  (gr8s.otlp.trace.v1::make-trace-service-stub channel) (apiserver-trace-request spans)
-                  :timeout +otel-export-seconds+)
-               (declare (ignore response))
-               (eql status ag-grpc:+grpc-status-ok+))
-          (ag-grpc:channel-close channel))))))
+      (export-otlp-trace-request configuration (apiserver-trace-request spans)))))

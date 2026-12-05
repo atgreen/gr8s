@@ -437,3 +437,144 @@
         (setf gr8s.otel::*apiserver-tracing* previous
               gr8s.otel::*apiserver-span-queue* previous-queue)
         (stop-server server)))))
+
+;;; Kubelet tracing (KEP-2831)
+
+(test kubelet-tracing-configuration-is-the-kubelet-tracing-block
+  ;; The kubelet configuration's tracing block has no apiVersion or kind.
+  (let ((configuration (gr8s.otel::parse-tracing-configuration
+                        (gr8s.resources::parse-yaml "endpoint: collector:4317
+samplingRatePerMillion: 250
+") :embedded t)))
+    (is (equal "collector" (gr8s.otel::tracing-host configuration)))
+    (is (= 4317 (gr8s.otel::tracing-port configuration)))
+    (is (= 250 (gr8s.otel::tracing-sampling-rate-per-million configuration))))
+  (is (= 0 (gr8s.otel::tracing-sampling-rate-per-million
+            (gr8s.otel::parse-tracing-configuration (gr8s.resources::parse-yaml "{}") :embedded t))))
+  (signals error (gr8s.otel::parse-tracing-configuration
+                  (gr8s.resources::parse-yaml "samplingRatePerMillion: 1000001") :embedded t))
+  (signals error (gr8s.otel::parse-tracing-configuration
+                  (gr8s.resources::parse-yaml "endpoint: nowhere") :embedded t))
+  ;; The API server's file still needs its apiVersion and kind.
+  (signals error (gr8s.otel::parse-tracing-configuration (gr8s.resources::parse-yaml "{}"))))
+
+(defmacro with-kubelet-test-tracing ((spans &key (rate 1000000)) &body body)
+  "Run BODY with the kubelet traced at RATE as node test-node, its finished spans
+collected in SPANS rather than exported."
+  `(let ((,spans '()) (queue-lock (bt:make-lock))
+         (previous-queue gr8s.otel::*kubelet-span-queue*))
+     (setf gr8s.otel::*kubelet-span-queue*
+           (gr8s.otel::make-otel-queue "test kubelet spans"
+                                       (lambda (batch) (bt:with-lock-held (queue-lock) (setf ,spans (append ,spans batch))) t)))
+     (gr8s.otel::configure-kubelet-tracing
+      (gr8s.otel::make-tracing-configuration :sampling-rate-per-million ,rate) "test-node")
+     (flet ((wait-for-spans (count)
+              (loop repeat 100 until (>= (bt:with-lock-held (queue-lock) (length ,spans)) count) do (sleep 0.1))
+              (bt:with-lock-held (queue-lock) ,spans)))
+       (declare (ignorable #'wait-for-spans))
+       (unwind-protect (progn ,@body)
+         (gr8s.otel::configure-kubelet-tracing nil nil)
+         (setf gr8s.otel::*kubelet-span-queue* previous-queue)))))
+
+(defun kubelet-test-span (spans name)
+  (find name spans :key #'gr8s.otel::span-name :test #'equal))
+
+(test cri-calls-are-client-spans-under-the-pod-sync-that-carry-its-trace
+  (let* ((server (ag-grpc:make-grpc-server 0 :host "127.0.0.1")) (thread nil)
+         (traceparents '()) (fail nil))
+    (ag-grpc:server-register-handler
+     server "/runtime.v1.RuntimeService/Version"
+     (lambda (request context)
+       (declare (ignore request))
+       (push (cdr (assoc "traceparent" (ag-grpc::context-request-headers context) :test #'equal)) traceparents)
+       (if fail
+           (error 'ag-grpc::grpc-status-error :code ag-grpc:+grpc-status-unavailable+ :message "down")
+           (make-instance 'gr8s.cri.v1::version-response :runtime-name "test")))
+     :request-type 'gr8s.cri.v1::version-request :response-type 'gr8s.cri.v1::version-response)
+    (with-kubelet-test-tracing (spans)
+      (unwind-protect
+           (progn
+             (setf thread (bt:make-thread (lambda () (ag-grpc:server-start server))))
+             (is-true (wait-until (lambda () (eq :running (ag-grpc::server-state server)))))
+             (flet ((version ()
+                      (let ((channel (ag-grpc:make-channel "127.0.0.1" (usocket:get-local-port (ag-grpc::server-socket server))
+                                                           :timeout 5)))
+                        ;; As make-unix-grpc-channel does for a CRI channel.
+                        (funcall gr8s.protocol::*cri-channel-hook* channel)
+                        (unwind-protect
+                             (nth-value 1 (gr8s.cri.v1::runtime-service-version
+                                           (gr8s.cri.v1::make-runtime-service-stub channel)
+                                           (make-instance 'gr8s.cri.v1::version-request)))
+                          (ag-grpc:channel-close channel)))))
+               (funcall gr8s.kubelet::*pod-sync-tracer* "syncPod" '(("k8s.pod.name" . "web"))
+                        (lambda () (version) (setf fail t) (ignore-errors (version)))))
+             (let* ((spans (wait-for-spans 3))
+                    (sync (kubelet-test-span spans "syncPod"))
+                    (calls (remove "syncPod" spans :key #'gr8s.otel::span-name :test #'equal)))
+               (is (= 2 (length calls)))
+               (is-true sync)
+               (when (and sync (= 2 (length calls)))
+                 (is (equal "web" (cdr (assoc "k8s.pod.name" (gr8s.otel::span-attributes sync) :test #'equal))))
+                 (dolist (call calls)
+                   (is (equal "runtime.v1.RuntimeService/Version" (gr8s.otel::span-name call)))
+                   (is (= 3 (gr8s.otel::span-kind call)))
+                   (is (equal (gr8s.otel::span-trace-id sync) (gr8s.otel::span-trace-id call)))
+                   (is (equal (gr8s.otel::span-span-id sync) (gr8s.otel::span-parent-span-id call)))
+                   (is (equal "runtime.v1.RuntimeService"
+                              (cdr (assoc "rpc.service" (gr8s.otel::span-attributes call) :test #'equal))))
+                   (is (equal "Version" (cdr (assoc "rpc.method" (gr8s.otel::span-attributes call) :test #'equal))))
+                   ;; containerd continues the trace from the call's own span.
+                   (is (member (gr8s.otel::span-traceparent call) traceparents :test #'equal)))
+                 (let ((statuses (mapcar (lambda (call)
+                                           (cdr (assoc "rpc.grpc.status_code" (gr8s.otel::span-attributes call)
+                                                       :test #'equal)))
+                                         calls)))
+                   (is (equal (list ag-grpc:+grpc-status-ok+ ag-grpc:+grpc-status-unavailable+)
+                              (sort (copy-list statuses) #'<))))
+                 (is (= 1 (count 2 calls :key #'gr8s.otel::span-status-code))))))
+        (ignore-errors (ag-grpc:server-stop server))
+        (when thread (ignore-errors (bt:join-thread thread)))))))
+
+(test pod-syncs-are-spans-only-when-the-kubelet-is-traced
+  (with-temporary-store (store directory)
+    (values directory)
+    (let* ((reconciler (make-reconciler store (make-fake-runtime)))
+           (pod (create-pod store (parse-pod *valid-pod-json*))))
+      ;; Untraced, nothing is hooked in.
+      (is (null gr8s.kubelet::*pod-sync-tracer*))
+      (is (null gr8s.protocol::*cri-channel-hook*))
+      (with-kubelet-test-tracing (spans)
+        (reconcile-pod reconciler "default" "hello")
+        (let ((sync (kubelet-test-span (wait-for-spans 1) "syncPod")))
+          (is-true sync)
+          (when sync
+            (is (null (gr8s.otel::span-parent-span-id sync)))
+            (is (equal (pod-uid pod) (cdr (assoc "k8s.pod.uid" (gr8s.otel::span-attributes sync) :test #'equal))))
+            (is (equal "default/hello" (cdr (assoc "k8s.pod" (gr8s.otel::span-attributes sync) :test #'equal))))
+            (is (equal "default" (cdr (assoc "k8s.namespace.name" (gr8s.otel::span-attributes sync) :test #'equal)))))))
+      (is (null gr8s.kubelet::*pod-sync-tracer*)))))
+
+(test kubelet-spans-are-sampled-by-rate-and-exported-as-the-kubelet
+  (with-kubelet-test-tracing (spans :rate 0)
+    ;; A rate of 0 samples no new trace, and a sync's calls follow it.
+    (gr8s.otel::call-with-kubelet-span "syncPod" '() (lambda () (gr8s.otel::end-kubelet-span (gr8s.otel::start-kubelet-span "child"))))
+    (sleep 0.3)
+    (is (null (bt:with-lock-held (queue-lock) spans))))
+  (let* ((gr8s.otel::*kubelet-tracing-node-name* "node-a")
+         (sync (gr8s.otel::%make-span :trace-id "0af7651916cd43dd8448eb211c80319c" :span-id "b7ad6b7169203331"
+                                      :name "syncPod" :kind 1 :start-ns 1 :end-ns 2))
+         (call (gr8s.otel::%make-span :trace-id "0af7651916cd43dd8448eb211c80319c" :span-id "c7ad6b7169203331"
+                                      :parent-span-id "b7ad6b7169203331" :name "runtime.v1.RuntimeService/Version"
+                                      :kind 3 :start-ns 1 :end-ns 2
+                                      :scope gr8s.otel::+otelgrpc-instrumentation-scope+))
+         (request (gr8s.otel::kubelet-trace-request (list sync call)))
+         (resource-spans (first (gr8s.otlp.trace.v1::resource-spans request)))
+         (attributes (mapcar (lambda (kv) (cons (gr8s.otlp.trace.v1::key kv)
+                                                (gr8s.otlp.trace.v1::string-value (gr8s.otlp.trace.v1::value kv))))
+                             (gr8s.otlp.trace.v1::attributes (gr8s.otlp.trace.v1::resource resource-spans))))
+         (scopes (gr8s.otlp.trace.v1::scope-spans resource-spans)))
+    (is (equal "kubelet" (cdr (assoc "service.name" attributes :test #'equal))))
+    (is (equal "node-a" (cdr (assoc "host.name" attributes :test #'equal))))
+    (is (equal (list "k8s.io/kubernetes/pkg/kubelet" gr8s.otel::+otelgrpc-instrumentation-scope+)
+               (mapcar (lambda (scope) (gr8s.otlp.trace.v1::name (gr8s.otlp.trace.v1::scope scope))) scopes)))
+    (is (equal '(1 1) (mapcar (lambda (scope) (length (gr8s.otlp.trace.v1::spans scope))) scopes)))))

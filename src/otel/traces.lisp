@@ -145,7 +145,8 @@ whether the caller recorded its span."
 
 (defstruct (span (:constructor %make-span))
   trace-id span-id parent-span-id tracestate sampled-p name (kind 2)
-  start-ns end-ns (attributes '()) (status-code 0) status-message)
+  start-ns end-ns (attributes '()) (status-code 0) status-message
+  scope)                                ; instrumentation scope name, or NIL: the exporter's default
 
 (defun otel-now-ns ()
   (multiple-value-bind (seconds microseconds) (sb-ext:get-time-of-day)

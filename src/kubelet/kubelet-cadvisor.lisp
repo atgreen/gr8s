@@ -131,7 +131,7 @@ The device comes from the mount table, not stat, because btrfs reports anonymous
 
 (defun cri-cadvisor-entries (socket-path &key (timeout 10))
   "List the cgroups cAdvisor would report for gr8s's running containers and ready sandboxes."
-  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout))
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t))
         (managed (list (cons +gr8s-managed-label+ "true")))
         (entries nil))
     (unwind-protect

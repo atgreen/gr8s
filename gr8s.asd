@@ -392,6 +392,7 @@
                               :components ((:file "package")
                                            (:file "traces")
                                            (:file "apiserver-tracing")
+                                           (:file "kubelet-tracing")
                                            (:file "logs")))
                              (:module "apiserver"
                               :serial t

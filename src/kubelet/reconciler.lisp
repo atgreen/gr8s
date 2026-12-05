@@ -821,6 +821,25 @@ terminal phase clients saw, even when a node rebuilt its acknowledgement from le
           (setf (gethash "reason" status) "Terminating")
           status))))
 
+(defvar *pod-sync-tracer* nil
+  "A function of a span name, its attributes and a thunk that calls the thunk inside that
+span, or NIL. Kubelet tracing (KEP-2831) sets it, so each pass over a Pod is a syncPod or
+syncTerminatingPod span and the CRI calls it makes are its children.")
+
+(defun call-with-pod-sync-span (reconciler pod thunk)
+  "Call THUNK, inside a syncPod span for POD (syncTerminatingPod while it is deleted) when the
+kubelet is traced and RECONCILER's runtime runs the containers itself."
+  (let ((tracer *pod-sync-tracer*))
+    (if (and tracer (runtime-runs-containers-p (reconciler-runtime reconciler)))
+        (funcall tracer
+                 (if (deletion-requested-p pod) "syncTerminatingPod" "syncPod")
+                 (list (cons "k8s.pod.uid" (pod-uid pod))
+                       (cons "k8s.pod" (format nil "~A/~A" (pod-namespace pod) (pod-name pod)))
+                       (cons "k8s.pod.name" (pod-name pod))
+                       (cons "k8s.namespace.name" (pod-namespace pod)))
+                 thunk)
+        (funcall thunk))))
+
 (defun reconcile-pod (reconciler namespace name)
   "Reconcile the Pod named NAMESPACE/NAME one pass under the reconciler lock and
    return the status produced, with its status conditions added. Converges a
@@ -843,9 +862,12 @@ terminal phase clients saw, even when a node rebuilt its acknowledgement from le
               (when down (error 'runtime-unavailable :message down)))
             (add-pod-status-conditions
              (reconciler-store reconciler) pod
-             (if (deletion-requested-p pod)
-                 (converge-deleting-pod reconciler pod)
-                 (converge-cancellable-running-pod reconciler pod))))
+             (call-with-pod-sync-span
+              reconciler pod
+              (lambda ()
+                (if (deletion-requested-p pod)
+                    (converge-deleting-pod reconciler pod)
+                    (converge-cancellable-running-pod reconciler pod))))))
         (runtime-unavailable (error)
           ;; Like kubelet with a dead runtime, skip synchronization and keep
           ;; reporting the last observation rather than a fabricated Pending.

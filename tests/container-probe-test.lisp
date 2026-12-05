@@ -511,8 +511,8 @@
            ;; Change only the socket address family; run the actual generated
            ;; CRI method and decode its real gRPC status/ExecSync response.
            (setf (symbol-function 'gr8s.protocol::make-unix-grpc-channel)
-                 (lambda (path &key timeout)
-                   (declare (ignore path))
+                 (lambda (path &key timeout cri)
+                   (declare (ignore path cri))
                    (ag-grpc:make-channel "127.0.0.1" (usocket:get-local-port (ag-grpc::server-socket server)) :timeout timeout)))
            (let ((probe (checked-probe "{\"exec\":{\"command\":[\"true\"]}}"))
                  (runtime (gr8s.runtime.containerd::make-containerd-runtime)))

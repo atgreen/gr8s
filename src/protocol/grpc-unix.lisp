@@ -7,9 +7,14 @@
 
 (in-package #:gr8s.protocol)
 
+(defvar *cri-channel-hook* nil
+  "A function of each new CRI channel, or NIL. Kubelet tracing (KEP-2831) sets it to add its
+interceptor, which gives each CRI call a span and passes its trace context to the runtime.")
+
 #+sbcl
-(defun make-unix-grpc-channel (path &key (timeout 30))
-  "Open an ag-gRPC channel over the filesystem Unix socket at PATH."
+(defun make-unix-grpc-channel (path &key (timeout 30) cri)
+  "Open an ag-gRPC channel over the filesystem Unix socket at PATH. CRI says the channel
+carries CRI calls, which *CRI-CHANNEL-HOOK* sees."
   (let ((native-socket
           (make-instance 'sb-bsd-sockets:local-socket
                          :type :stream :protocol 0))
@@ -41,6 +46,8 @@
                                           :connect nil
                                           :timeout timeout)
                     (ag-grpc:channel-connection channel) connection)))
+          (let ((hook *cri-channel-hook*))
+            (when (and cri hook) (funcall hook channel)))
           (setf ready t)
           channel)
       ;; A deadline or private cancellation condition need not be an ERROR.
@@ -51,7 +58,7 @@
             (ignore-errors (sb-bsd-sockets:socket-close native-socket :abort t)))))))
 
 #-sbcl
-(defun make-unix-grpc-channel (path &key (timeout 30))
+(defun make-unix-grpc-channel (path &key (timeout 30) cri)
   "Report the unsupported native Unix transport on other Lisp implementations."
-  (declare (ignore path timeout))
+  (declare (ignore path timeout cri))
   (error "gr8s's Unix gRPC transport currently requires SBCL"))
