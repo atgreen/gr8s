@@ -147,6 +147,26 @@
             (gr8s.ha::stop-ha-control-plane h3)
             (gr8s.ha::stop-ha-control-plane h2)))))))
 
+(test a-new-clusters-members-share-the-founders-front-proxy-ca
+  (with-founded-cluster (founder founder-pki)
+    (with-temporary-store (store path)
+      (let ((founder-store (gr8s.ha::ha-control-plane-store founder))
+            (joiner nil))
+        (unwind-protect
+             (progn
+               (gr8s.server::ensure-ha-pki-authority founder-store founder founder-pki)
+               (setf joiner (join-control-plane founder store path "cp2"))
+               ;; As serve does: extract the record, then start the aggregator.
+               (gr8s.server::ensure-ha-pki-authority store joiner (raft-tls-test-pki path))
+               (multiple-value-bind (ca certificate)
+                   (gr8s.apiserver::ensure-front-proxy-credentials (raft-tls-test-pki path))
+                 (is (string= (uiop:read-file-string
+                               (merge-pathnames "pki/front-proxy-ca.crt" (gr8s.store::pod-store-path founder-store)))
+                              (uiop:read-file-string ca))
+                     "the joiner made a front-proxy CA of its own")
+                 (is-true (gr8s.apiserver::front-proxy-client-signed-p certificate ca))))
+          (when joiner (gr8s.ha::stop-ha-control-plane joiner)))))))
+
 (test agents-keep-working-after-failing-over-to-another-control-plane
   (with-founded-cluster (founder node-pki)
     (with-temporary-store (store path)
