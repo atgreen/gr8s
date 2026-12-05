@@ -262,7 +262,8 @@ check("pod-ContainersReady-False", "Pod", [has("condition.ContainersReady", "Fal
                                            unless(has("status.phase", "Succeeded")), unless(has("status.phase", "Failed"))],
       "At least one container in the Pod is not ready.",
       "Check each container's state and its readiness check.").
-check("pod-PodReadyToStartContainers-False", "Pod", [has("condition.PodReadyToStartContainers", "False")],
+check("pod-PodReadyToStartContainers-False", "Pod", [has("condition.PodReadyToStartContainers", "False"),
+                                                    unless(has("status.phase", "Succeeded")), unless(has("status.phase", "Failed"))],
       "The Pod's sandbox and network are not set up yet, so no container can start.",
       "Inspect sandbox creation and network setup.").
 check("pod-DisruptionTarget-True", "Pod", [has("condition.DisruptionTarget", "True")],
