@@ -9,6 +9,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- Every HA control-plane member proxies to aggregated API servers under the one
+  front-proxy CA that `kube-system/extension-apiserver-authentication` publishes
+  (podster-g0bb). Each member made its own, so an aggregated server such as KubeVirt's
+  virt-api rejected every member but one with `unknown_ca`, and its APIService stayed
+  unavailable. The replicated PKI record now carries the CA; the leader of an existing
+  cluster adopts its own into the record, and the other members reissue their client
+  certificates under it.
 - API Priority and Fairness charges list requests by size, as upstream's work
   estimator does (KEP-1040): a list takes one seat per 100 objects it may return,
   from 1 to 10 and no more than its priority level's seats, so large lists can't

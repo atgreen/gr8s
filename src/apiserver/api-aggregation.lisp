@@ -58,8 +58,15 @@
       (write-private-text-exclusively key-path (pure-tls/acme::encode-ec-private-key-pem private))
       (write-public-text-exclusively certificate-path (pure-tls/acme::wrap-pem "CERTIFICATE" der)))))
 
+(defun front-proxy-client-signed-p (certificate ca)
+  "True when the client CERTIFICATE file was signed by the CA certificate file CA."
+  (ignore-errors
+   (pure-tls::verify-certificate-signature (first (pure-tls:load-certificate-chain certificate))
+                                           (first (pure-tls:load-certificate-chain ca)))))
+
 (defun ensure-front-proxy-credentials (pki)
-  "Return the front-proxy CA path, client certificate path and client key path, creating them once."
+  "Return the front-proxy CA path, client certificate path and client key path, creating them
+once and reissuing a client certificate the CA did not sign."
   (let* ((root (cluster-pki-root pki))
          (ca (merge-pathnames "front-proxy-ca.crt" root))
          (ca-key (merge-pathnames "front-proxy-ca.key" root))
@@ -70,6 +77,12 @@
         (when (or (probe-file ca) (probe-file ca-key))
           (pki-fail "incomplete-front-proxy" "Front-proxy CA certificate and key must both exist"))
         (write-front-proxy-ca ca ca-key))
+      ;; An HA member's own CA is replaced by the one the cluster replicates, which
+      ;; leaves the client certificate it signed untrusted by aggregated servers.
+      (when (and (probe-file certificate) (probe-file key)
+                 (not (front-proxy-client-signed-p certificate ca)))
+        (delete-file certificate)
+        (delete-file key))
       (unless (and (probe-file certificate) (probe-file key))
         (when (or (probe-file certificate) (probe-file key))
           (pki-fail "incomplete-front-proxy" "Front-proxy client certificate and key must both exist"))
