@@ -1651,6 +1651,14 @@ otherwise. Returns the updated Secret."
                  (error "Invalid device plugin capacity from node ~A" node-name))
                (setf (gethash (car entry) resources) (cdr entry)))
              (update-node-extended-resources (node-grpc-server-store server) node-name resources :merge t))))
+       (let ((entries (slot-value status 'gr8s.node.v1::device-plugin-capacity)))
+         (when entries
+           (let ((capacity (core-object)))
+             (dolist (entry entries)
+               (when (and (extended-resource-name-p (car entry))
+                          (plusp (length (cdr entry))) (every #'digit-char-p (cdr entry)))
+                 (setf (gethash (car entry) capacity) (cdr entry))))
+             (gr8s.controllers::note-node-device-capacity (node-grpc-server-store server) node-name capacity))))
        (record-authenticated-wireguard-observations
         server node-name
         (slot-value status 'gr8s.node.v1::wireguard-peer-observations))

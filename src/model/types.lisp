@@ -139,6 +139,10 @@
   ;; whether it implements supplementalGroupsPolicy (:unknown until the agent reports), from
   ;; the agent's last report. Transient: the next report gives them again.
   (runtime-handlers nil)
+  ;; Every device of each device-plugin resource, healthy or not, from the agent's last
+  ;; report: the Node's capacity for it, where extended-resources is the allocatable.
+  ;; Transient like the pressure signals.
+  (device-capacity nil)
   (supplemental-groups-policy :unknown)
   (disk-pressure nil)
   (pid-pressure nil)

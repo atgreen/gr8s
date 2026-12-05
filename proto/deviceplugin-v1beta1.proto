@@ -8,6 +8,7 @@ service DevicePlugin {
   rpc GetDevicePluginOptions(Empty) returns (DevicePluginOptions);
   rpc ListAndWatch(Empty) returns (stream ListAndWatchResponse);
   rpc Allocate(AllocateRequest) returns (AllocateResponse);
+  rpc GetPreferredAllocation(PreferredAllocationRequest) returns (PreferredAllocationResponse);
   rpc PreStartContainer(PreStartContainerRequest) returns (PreStartContainerResponse);
 }
 message Empty {}
@@ -40,3 +41,11 @@ message ContainerAllocateResponse {
 message AllocateResponse { repeated ContainerAllocateResponse container_responses = 1; }
 message PreStartContainerRequest { repeated string devices_ids = 1; }
 message PreStartContainerResponse {}
+message ContainerPreferredAllocationRequest {
+  repeated string available_device_ids = 1;
+  repeated string must_include_device_ids = 2;
+  int32 allocation_size = 3;
+}
+message PreferredAllocationRequest { repeated ContainerPreferredAllocationRequest container_requests = 1; }
+message ContainerPreferredAllocationResponse { repeated string device_ids = 1; }
+message PreferredAllocationResponse { repeated ContainerPreferredAllocationResponse container_responses = 1; }

@@ -677,7 +677,10 @@ api/discovery. Clients resolve `kubectl get ns` and `kubectl get all` through th
   "Return a fresh list of NODE's measured and advertised resources."
   (let ((list (core-object)))
     (dolist (source (list (if allocatable (or (node-record-allocatable node) (node-record-capacity node))
-                             (node-record-capacity node)) (node-record-extended-resources node)))
+                             (node-record-capacity node))
+                         (node-record-extended-resources node)
+                         ;; Capacity counts every device a plugin has, healthy or not (KEP-3573).
+                         (and (not allocatable) (node-record-device-capacity node))))
       (when source
         (maphash (lambda (name value) (setf (gethash name list) value)) source)))
     list))

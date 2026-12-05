@@ -132,6 +132,17 @@ kubelet's setters fill status.runtimeHandlers and status.features. Only a change
             (publish-node-change-unlocked store old node)))
         node))))
 
+(defun note-node-device-capacity (store name capacity)
+  "Record every device NAME's device plugins have, healthy or not (CAPACITY, a resource-to-count
+table), the Node's capacity for each, as the kubelet reports it. Only a change republishes."
+  (with-store-lock (store)
+    (let ((node (get-node-unlocked store name)))
+      (when (and node (not (equalp capacity (node-record-device-capacity node))))
+        (let ((old (node-api-object node)))
+          (setf (node-record-device-capacity node) capacity)
+          (publish-node-change-unlocked store old node)))
+      node)))
+
 (defun note-node-pressure (store name memory-pressure disk-pressure pid-pressure)
   "Record the node-pressure signals NAME's agent reported on its last heartbeat.
 These surface as the kubelet MemoryPressure/DiskPressure/PIDPressure Node

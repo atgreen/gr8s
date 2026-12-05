@@ -215,6 +215,13 @@ render node and NVIDIA-NODES, read-write."
       (loop for name being the hash-keys of (device-plugin-manager-plugins manager) using (hash-value plugin)
             collect (cons name (write-to-string (count "Healthy" (device-plugin-devices plugin) :key #'dp::health :test #'equal)))))))
 
+(defun device-plugin-capacity-entries (manager)
+  "Report every device of each resource, healthy or not, as the kubelet's capacity counts them."
+  (when manager
+    (bt:with-lock-held ((device-plugin-manager-lock manager))
+      (loop for name being the hash-keys of (device-plugin-manager-plugins manager) using (hash-value plugin)
+            collect (cons name (write-to-string (length (device-plugin-devices plugin))))))))
+
 (defun device-plugin-accept-loop (manager)
   "Serve root-only registrations with a bounded number of connection workers."
   (let ((slots (bt:make-semaphore :name "device plugin connections" :count 32)))
@@ -404,6 +411,31 @@ render node and NVIDIA-NODES, read-write."
                      when (and reservation (or (not (equal uid (pod-uid pod))) (device-container-conflicts-p pod name other)))
                        append (coerce (gethash "ids" reservation) 'list))))
 
+(defun preferred-plugin-devices (plugin candidates count)
+  "COUNT of CANDIDATES, the healthy, free and aligned device IDs, to allocate. As the kubelet's
+device manager does, a plugin offering GetPreferredAllocation chooses when it has a choice; its
+answer is taken within CANDIDATES, and any shortfall is filled from the rest in order."
+  (if (or (<= (length candidates) count)
+          (not (and (device-plugin-options plugin)
+                    (dp::get-preferred-allocation-available (device-plugin-options plugin)))))
+      (subseq candidates 0 count)
+      (let* ((reply (funcall *device-plugin-call* plugin "GetPreferredAllocation"
+                             (make-instance 'dp::preferred-allocation-request
+                                            :container-requests
+                                            (list (make-instance 'dp::container-preferred-allocation-request
+                                                                 :available-device-ids candidates
+                                                                 :allocation-size count)))
+                             'dp::preferred-allocation-response))
+             (response (first (dp::container-responses reply)))
+             (preferred (remove-duplicates
+                         (remove-if-not (lambda (id) (member id candidates :test #'equal))
+                                        (and response (dp::device-ids response)))
+                         :test #'equal :from-end t))
+             (chosen (subseq preferred 0 (min count (length preferred)))))
+        (append chosen
+                (subseq (remove-if (lambda (id) (member id chosen :test #'equal)) candidates)
+                        0 (- count (length chosen)))))))
+
 (defun reserve-pod-plugin-devices (manager pod node &optional selected-containers)
   "Checkpoint topology-aligned IDs atomically before making any plugin RPC."
   (bt:with-lock-held ((device-plugin-manager-allocation-lock manager))
@@ -440,7 +472,8 @@ render node and NVIDIA-NODES, read-write."
                                                            (not (member (dp::id device) used :test #'equal))
                                                            (device-on-numa-node-p device node)) collect (dp::id device)))))
                                (unless (>= (length ids) count) (device-plugin-error "Insufficient NUMA-aligned ~A devices" resource))
-                               (setf (gethash resource allocations) (core-object "ids" (coerce (subseq ids 0 count) 'vector)))))))))
+                               (setf (gethash resource allocations)
+                                     (core-object "ids" (coerce (preferred-plugin-devices plugin ids count) 'vector)))))))))
                  (gethash "limits" (gethash "resources" container (core-object)) (core-object)))))
             (save-device-plugin-checkpoint manager))
         (error (condition)

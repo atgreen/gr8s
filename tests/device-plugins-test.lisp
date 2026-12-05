@@ -165,3 +165,69 @@
                          '("nvidia-modeset" "nvidia-uvm" "nvidia0" "nvidia1" "nvidiactl"))
                  (gr8s.kubelet::nvidia-device-nodes dev)))
       (is (null (gr8s.kubelet::nvidia-device-nodes (namestring (merge-pathnames "none/" path))))))))
+
+;; KEP-3573: a plugin offering GetPreferredAllocation chooses among the free devices, and the
+;; Node's capacity counts every device while its allocatable counts the healthy ones.
+(test plugins-choose-their-preferred-devices-and-capacity-counts-every-device
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let* ((manager (gr8s.kubelet::make-device-plugin-manager path))
+           (preferred-requests nil)
+           (answer '("gpu3" "elsewhere" "gpu1"))
+           (gr8s.kubelet::*device-plugin-call*
+             (lambda (plugin method request type)
+               (declare (ignore plugin type))
+               (cond ((equal method "GetPreferredAllocation")
+                      (push (first (gr8s.deviceplugin.v1beta1::container-requests request)) preferred-requests)
+                      (plugin-wire "PREFERRED-ALLOCATION-RESPONSE"
+                                   :container-responses (list (plugin-wire "CONTAINER-PREFERRED-ALLOCATION-RESPONSE"
+                                                                           :device-ids answer))))
+                     (t (plugin-wire "ALLOCATE-RESPONSE"
+                                     :container-responses (list (plugin-wire "CONTAINER-ALLOCATE-RESPONSE")))))))
+           (container (lambda (count)
+                        (gr8s.resources::core-object "name" "compute" "resources"
+                                                     (gr8s.resources::core-object "limits" (gr8s.resources::core-object "devices.example.test/gpu" count))))))
+      (setf (gethash "devices.example.test/gpu" (gr8s.kubelet::device-plugin-manager-plugins manager))
+            (gr8s.kubelet::make-device-plugin
+             :resource "devices.example.test/gpu" :endpoint "/fixture.sock"
+             :options (plugin-wire "DEVICE-PLUGIN-OPTIONS" :get-preferred-allocation-available t)
+             :devices (list (plugin-wire "DEVICE" :id "gpu0" :health "Healthy")
+                            (plugin-wire "DEVICE" :id "gpu1" :health "Healthy")
+                            (plugin-wire "DEVICE" :id "gpu2" :health "Unhealthy")
+                            (plugin-wire "DEVICE" :id "gpu3" :health "Healthy"))))
+      (flet ((reserved (pod)
+               (coerce (gethash "ids" (gethash "devices.example.test/gpu"
+                                               (gethash "compute" (gethash (gr8s.model::pod-uid pod)
+                                                                           (gr8s.kubelet::device-plugin-manager-allocations manager)))))
+                       'list)))
+        ;; Two of three healthy devices: the plugin's choice, without the device it can't have.
+        (let ((pod (gr8s.model::make-pod :uid "one" :name "one")))
+          (gr8s.kubelet::allocate-plugin-devices manager pod (funcall container "2"))
+          (is (equal '("gpu3" "gpu1") (reserved pod)))
+          (let ((request (first preferred-requests)))
+            (is (equal '("gpu0" "gpu1" "gpu3") (gr8s.deviceplugin.v1beta1::available-device-ids request)))
+            (is (= 2 (gr8s.deviceplugin.v1beta1::allocation-size request))))
+          (gr8s.kubelet::release-plugin-devices manager pod))
+        ;; A short answer is filled from the rest.
+        (setf answer '("gpu3"))
+        (let ((pod (gr8s.model::make-pod :uid "two" :name "two")))
+          (gr8s.kubelet::allocate-plugin-devices manager pod (funcall container "2"))
+          (is (equal '("gpu3" "gpu0") (reserved pod)))
+          (gr8s.kubelet::release-plugin-devices manager pod))
+        ;; With no choice to make, the plugin isn't asked.
+        (setf preferred-requests nil)
+        (let ((pod (gr8s.model::make-pod :uid "three" :name "three")))
+          (gr8s.kubelet::allocate-plugin-devices manager pod (funcall container "3"))
+          (is (null preferred-requests))
+          (is (equal '("gpu0" "gpu1" "gpu3") (reserved pod)))))
+      (is (equal '(("devices.example.test/gpu" . "4")) (gr8s.kubelet::device-plugin-capacity-entries manager)))
+      (is (equal '(("devices.example.test/gpu" . "3")) (gr8s.kubelet::device-plugin-resource-entries manager)))))
+  ;; On the Node: capacity every device, allocatable the healthy ones.
+  (with-temporary-store (store path)
+    (values path)
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "n1-id" :name "n1" :pod-cidr "10.88.1.0/24"))
+    (gr8s.controllers::update-node-extended-resources store "n1" (gr8s.resources::core-object "devices.example.test/gpu" "3") :merge t)
+    (gr8s.controllers::note-node-device-capacity store "n1" (gr8s.resources::core-object "devices.example.test/gpu" "4"))
+    (let ((status (gethash "status" (gr8s.resources::node-api-object (gr8s.controllers::get-node store "n1")))))
+      (is (equal "4" (gethash "devices.example.test/gpu" (gethash "capacity" status))))
+      (is (equal "3" (gethash "devices.example.test/gpu" (gethash "allocatable" status)))))))
