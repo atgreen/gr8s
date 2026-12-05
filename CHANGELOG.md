@@ -22,6 +22,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8s serve --authorization-config` accepts an `AuthorizationConfiguration`: an ordered
+  chain of Node, RBAC, Webhook, AlwaysAllow and AlwaysDeny authorizers, where the first
+  to allow or deny decides (KEP-3221). Webhook authorizers ask an external policy
+  engine with a SubjectAccessReview and can deny what RBAC would allow. They support
+  CEL `matchConditions`, decision caching and `failurePolicy`. Previously the
+  authorizer chain was fixed, with no way to add a webhook.
 - `--authentication-config` now supports the `anonymous` section, reloads the file
   when it changes, and verifies PS256/PS384/PS512 and ES384 tokens (KEP-3331). With
   `anonymous` enabled, unauthenticated requests become `system:anonymous`, everywhere

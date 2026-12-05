@@ -156,6 +156,21 @@ Images are pulled one at a time, as upstream's kubelet does by default
 `--max-parallel-image-pulls N`, the kubelet's `maxParallelImagePulls`, to cap
 how many run at once; a pull waiting for its turn shows as still pulling.
 
+`gr8s serve --authorization-config FILE` takes an `AuthorizationConfiguration`
+(`apiserver.config.k8s.io/v1`), as kube-apiserver's flag does. It sets an ordered
+chain of `Node`, `RBAC`, `Webhook`, `AlwaysAllow` and `AlwaysDeny` authorizers, and the
+first to allow or deny decides. `system:masters` is always allowed first, as upstream.
+
+A `Webhook` authorizer:
+- asks its server with a SubjectAccessReview, through the kubeconfig file its
+  `connectionInfo` names;
+- may deny outright;
+- only sees the requests its CEL `matchConditions` select;
+- caches decisions for `authorizedTTL` and `unauthorizedTTL`;
+- follows its `failurePolicy` when it can't be reached.
+
+Without the file, gr8s uses its fixed chain: Node, then RBAC.
+
 `gr8s serve --authentication-config FILE` takes an `AuthenticationConfiguration`
 (`apiserver.config.k8s.io/v1`), as kube-apiserver's flag does, so bearer JWTs from
 external OIDC issuers authenticate. For each issuer:

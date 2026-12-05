@@ -29,7 +29,7 @@ each release's last patch.
 | [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
 | [v1.34](#v134) | 26 | 20 | 7 | 9 | 4 | 6 |
 | [v1.33](#v133) | 15 | 13 | 7 | 3 | 3 | 2 |
-| [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
+| [v1.32](#v132) | 11 | 9 | 4 | 5 | 0 | 2 |
 | [v1.31](#v131) | 11 | 9 | 5 | 4 | 0 | 2 |
 | [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
 | [v1.29](#v129) | 10 | 10 | 5 | 4 | 1 | 0 |
@@ -104,7 +104,9 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W28a | [3331](https://kep.k8s.io/3331) | `--authentication-config` JWT issuers: discovery, JWKS, signature, `iss`/`aud`/`exp`, `claimValidationRules` and claim `claimMappings` | `src/resources/jwt-authenticator.lisp` | M | done |
 | W28b | [3331](https://kep.k8s.io/3331) | CEL in JWT authentication: `expression` claim mappings and validation rules, `extra`, `userValidationRules` | `src/resources/jwt-authenticator.lisp` | M | done |
 | W28c | [3331](https://kep.k8s.io/3331) | `anonymous` authentication config, reloading the file when it changes, ES384 and PS* keys | `src/resources/jwt-authenticator.lisp` | M | done |
-| W29 | [3221](https://kep.k8s.io/3221) | Authorization webhooks with an ordered chain | `src/resources/service-account.lisp` | L | open |
+| W29 | [3221](https://kep.k8s.io/3221) | Authorization webhooks with an ordered chain | `src/resources/service-account.lisp` | L | split into W29a and W29b |
+| W29a | [3221](https://kep.k8s.io/3221) | `--authorization-config`: ordered Node, RBAC, Webhook, AlwaysAllow and AlwaysDeny authorizers; webhooks by kubeconfig with SubjectAccessReview, `failurePolicy`, caching and CEL `matchConditions` | `src/apiserver/authorization-config.lisp` | M | done |
+| W29b | [3221](https://kep.k8s.io/3221) | Authorization config reload when the file changes, `InClusterConfig` webhooks, and the authorization metrics | `src/apiserver/authorization-config.lisp` | M | open |
 
 ### Tier 2: Silent misbehaviour and wrong state
 
@@ -578,12 +580,11 @@ Not counted here:
 | [1769](https://kep.k8s.io/1769) | Memory manager | With `--topology-manager-policy single-numa-node`, `src/kubelet/resource-manager.lisp` `plan-node-pod-resources` places a Pod's memory and hugepages on one NUMA node with its CPUs and devices, sets CRI `cpuset_mems`, and refuses with `TopologyAffinityError` when nothing fits. Only Guaranteed Pods are pinned; others get a NUMA node only to align their plugin devices. **Tests:** `resource-manager-test.lisp` `numa-devices-cpus-memory-and-hugepages-share-one-affinity`, `only-guaranteed-pods-are-pinned-to-a-numa-node`. | No `--memory-manager-policy` or `--reserved-memory`; per-NUMA capacity ignores system reservations and the eviction threshold. A Pod too big for one NUMA node is refused, where upstream spreads it over a group. |
 | [1847](https://kep.k8s.io/1847) | StatefulSet PVC retention policy | **Code:** `src/resources/statefulset-resources.lisp` defaults and validates the policy; `statefulset-controller.lisp` `statefulset-claim-object` and `statefulset-scaled-claim-references` set claim owners. **Tests:** `statefulset-test.lisp` `statefulset-retention-keeps-or-deletes-claims-on-scale-down`, `statefulset-retention-collects-claims-with-the-set`. | Nothing found since owner references became reconciled on every sync (`statefulset-retention-changes-reach-existing-claims`). |
 | [1860](https://kep.k8s.io/1860) | LoadBalancer `ipMode` | The eBPF plan skips ingress entries with `ipMode: Proxy` (`service-lb-controller.lisp` `service-external-addresses`), and gr8s's own load balancer publishes `Proxy`. **Tests:** `service-lb-test.lisp` `service-lb-plan-serves-external-addresses-from-shared-slots`. | Nothing found since `normalize-service-load-balancer-status` validates and defaults `ipMode` (`networking-test.lisp` `service-status-subresource-owns-status-and-collection-delete-matches-labels`). |
+| [3221](https://kep.k8s.io/3221) | Structured authorization configuration | **Code:** `src/apiserver/authorization-config.lisp`: `gr8s serve --authorization-config` reads an `AuthorizationConfiguration`, checked as upstream checks it, into an ordered chain of Node, RBAC, Webhook, AlwaysAllow and AlwaysDeny authorizers in which the first decision wins (`authorizer-chain-decision`, after `system:masters` as upstream). A Webhook asks its server with a SubjectAccessReview through its kubeconfig, may deny, is skipped when its CEL `matchConditions` don't select the request, caches for `authorizedTTL`/`unauthorizedTTL` and follows its `failurePolicy` (`webhook-authorizer-decision`). Without the file the chain is gr8s's fixed one. **Tests:** `authorization-config-test.lisp`. | The file isn't reloaded when it changes; `InClusterConfig` webhooks are refused; no authorization metrics (W29b). |
 
 ### Missing
 
-| KEP | Title | Notes |
-|---|---|---|
-| [3221](https://kep.k8s.io/3221) | Structured authorization configuration | The authorizer chain is fixed (`src/resources/service-account.lisp` `service-account-authorized-p`: `system:masters`, default grants, the Node authorizer, RBAC). No `--authorization-config`, no webhook authorizers, so no external policy engine and nothing that can deny what RBAC allows (security). Not listed as a difference. |
+None.
 
 ### Not applicable
 
