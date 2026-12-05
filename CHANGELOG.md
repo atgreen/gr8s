@@ -22,6 +22,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `--authentication-config` now supports the `anonymous` section, reloads the file
+  when it changes, and verifies PS256/PS384/PS512 and ES384 tokens (KEP-3331). With
+  `anonymous` enabled, unauthenticated requests become `system:anonymous`, everywhere
+  or only on the paths its `conditions` list, and RBAC decides. An invalid change to
+  the file is logged and the running configuration kept, as kube-apiserver does.
 - JWT authentication configurations accept CEL, as upstream's do (KEP-3331): claim
   mappings by `expression` (username, groups, uid), `extra` fields from
   `valueExpression`, expression `claimValidationRules`, and `userValidationRules` over

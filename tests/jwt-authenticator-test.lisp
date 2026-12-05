@@ -193,3 +193,107 @@
       (is (null (token "sub" "system:admin")))
       ;; An expression that fails refuses the token rather than mapping nothing.
       (is (null (token "roles" 42))))))
+
+(defun jwt-test-pss-sign (private-key digest-name message)
+  "MESSAGE's RSASSA-PSS signature under PRIVATE-KEY, MGF1 and salt over DIGEST-NAME (RFC 8017 9.1.1)."
+  (destructuring-bind (&key d n &allow-other-keys) (ironclad:destructure-private-key private-key)
+    (let* ((em-bits (1- (integer-length n)))
+           (em-length (ceiling em-bits 8))
+           (h-length (ironclad:digest-length digest-name))
+           (salt (ironclad:random-data h-length))
+           (h (ironclad:digest-sequence digest-name (concatenate '(vector (unsigned-byte 8)) (make-array 8 :initial-element 0)
+                                                                 (ironclad:digest-sequence digest-name message) salt)))
+           (db (concatenate '(vector (unsigned-byte 8)) (make-array (- em-length h-length h-length 2) :initial-element 0) #(1) salt))
+           (masked (map '(vector (unsigned-byte 8)) #'logxor db (gr8s.resources::mgf1 digest-name h (length db)))))
+      (setf (aref masked 0) (logand (aref masked 0) (ash #xff (- (- (* 8 em-length) em-bits)))))
+      (ironclad:integer-to-octets
+       (ironclad:expt-mod (ironclad:octets-to-integer (concatenate '(vector (unsigned-byte 8)) masked h #(#xbc))) d n)
+       :n-bits (* 8 (ceiling (integer-length n) 8))))))
+
+(test pss-and-es384-signatures-verify
+  (multiple-value-bind (private public) (ironclad:generate-key-pair :rsa :num-bits 2048)
+    (destructuring-bind (&key e n) (ironclad:destructure-public-key public)
+      (let ((message (trivial-utf-8:string-to-utf-8-bytes "header.payload")))
+        (dolist (case '(("PS256" :sha256) ("PS384" :sha384) ("PS512" :sha512)))
+          (let ((signature (jwt-test-pss-sign private (second case) message)))
+            (is-true (gr8s.resources::jws-signature-valid-p (first case) (list :rsa n e) message signature))
+            (is-false (gr8s.resources::jws-signature-valid-p
+                       (first case) (list :rsa n e) (trivial-utf-8:string-to-utf-8-bytes "header.other") signature))))
+        ;; PS and RS don't verify each other's signatures.
+        (is-false (gr8s.resources::jws-signature-valid-p "RS256" (list :rsa n e) message
+                                                         (jwt-test-pss-sign private :sha256 message))))))
+  (multiple-value-bind (private public) (ironclad:generate-key-pair :secp384r1)
+    (let* ((point (getf (ironclad:destructure-public-key public) :y))
+           (key (gr8s.resources::jwk-public-key
+                 (gr8s.resources::core-object "kty" "EC" "crv" "P-384"
+                                              "x" (gr8s.resources::base64url-encode (subseq point 1 49))
+                                              "y" (gr8s.resources::base64url-encode (subseq point 49 97)))))
+           (message (trivial-utf-8:string-to-utf-8-bytes "header.payload"))
+           (signature (ironclad:sign-message private (ironclad:digest-sequence :sha384 message))))
+      (is (eq :ec384 (first key)))
+      (is-true (gr8s.resources::jws-signature-valid-p "ES384" key message signature))
+      (is-false (gr8s.resources::jws-signature-valid-p "ES256" key message signature)))))
+
+(test anonymous-requests-follow-the-authentication-configuration
+  (let ((saved gr8s.resources::*authentication-anonymous*))
+    (unwind-protect
+         (flet ((anonymous (section)
+                  (gr8s.resources::parse-authentication-anonymous section)))
+           (is (null (anonymous nil)))
+           (is (null (anonymous (gr8s.resources::core-object "enabled" nil))))
+           (is (eq :all (anonymous (gr8s.resources::core-object "enabled" t))))
+           (is (equal '("/livez" "/readyz")
+                      (anonymous (gr8s.resources::core-object "enabled" t "conditions"
+                                                              (vector (gr8s.resources::core-object "path" "/livez")
+                                                                      (gr8s.resources::core-object "path" "/readyz"))))))
+           (signals error (anonymous (gr8s.resources::core-object "enabled" nil "conditions"
+                                                                  (vector (gr8s.resources::core-object "path" "/livez")))))
+           (signals error (anonymous (gr8s.resources::core-object "enabled" t "conditions"
+                                                                  (vector (gr8s.resources::core-object "path" "/x")
+                                                                          (gr8s.resources::core-object "path" "/x")))))
+           ;; Unauthenticated requests become system:anonymous only where allowed.
+           (setf gr8s.resources::*authentication-anonymous* '("/livez"))
+           (let ((identity (gr8s.resources::anonymous-identity-for "/livez")))
+             (is (equal "system:anonymous" (gr8s.resources::api-user-identity-username identity)))
+             (is (equalp #("system:unauthenticated") (gr8s.resources::api-user-identity-groups identity))))
+           (is (null (gr8s.resources::anonymous-identity-for "/api/v1/secrets")))
+           (setf gr8s.resources::*authentication-anonymous* nil)
+           (is (null (gr8s.resources::anonymous-identity-for "/livez"))))
+      (setf gr8s.resources::*authentication-anonymous* saved))))
+
+(test authentication-configuration-reloads-when-valid
+  (let ((path (format nil "/tmp/gr8s-authn-~D.yaml" (random 1000000000)))
+        (saved (list gr8s.resources::*jwt-authenticators* gr8s.resources::*authentication-anonymous*)))
+    (flet ((write-config (text) (with-open-file (out path :direction :output :if-exists :supersede) (write-string text out))))
+      (unwind-protect
+           (let ((first "apiVersion: apiserver.config.k8s.io/v1
+kind: AuthenticationConfiguration
+jwt:
+- issuer: {url: https://one.example, audiences: [gr8s]}
+  claimMappings: {username: {claim: sub, prefix: ''}}
+"))
+             (write-config first)
+             (setf gr8s.resources::*jwt-authenticators* nil)
+             ;; Unchanged text: nothing to do.
+             (is (equal first (gr8s.resources::reload-authentication-configuration path first)))
+             (is (null gr8s.resources::*jwt-authenticators*))
+             ;; A valid change is installed.
+             (let ((second (concatenate 'string first "- issuer: {url: https://two.example, audiences: [gr8s]}
+  claimMappings: {username: {claim: sub, prefix: ''}}
+")))
+               (write-config second)
+               (is (equal second (gr8s.resources::reload-authentication-configuration path first)))
+               (is (equal '("https://one.example" "https://two.example")
+                          (mapcar #'gr8s.resources::jwt-issuer-url gr8s.resources::*jwt-authenticators*)))
+               ;; An invalid one is refused and the running configuration kept.
+               (write-config "apiVersion: apiserver.config.k8s.io/v1
+kind: AuthenticationConfiguration
+jwt:
+- issuer: {url: http://insecure.example, audiences: [gr8s]}
+  claimMappings: {username: {claim: sub, prefix: ''}}
+")
+               (is (equal second (gr8s.resources::reload-authentication-configuration path second)))
+               (is (= 2 (length gr8s.resources::*jwt-authenticators*)))))
+        (setf gr8s.resources::*jwt-authenticators* (first saved)
+              gr8s.resources::*authentication-anonymous* (second saved))
+        (ignore-errors (delete-file path))))))
