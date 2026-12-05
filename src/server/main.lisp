@@ -556,6 +556,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                      ((string= option "--registry-ca")
                       (setf (getf options :registry-cas)
                             (add-registry-ca (getf options :registry-cas) value)))
+                     ((string= option "--authorization-config")
+                      (setf (getf options :authorization-config) value))
                      ((string= option "--authentication-config")
                       (setf (getf options :authentication-config) value))
                      ((string= option "--tracing-config-file")
@@ -641,6 +643,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
     (unless (eq (null (getf options :image-credential-provider-config))
                 (null (getf options :image-credential-provider-bin-dir)))
       (error "image credential provider config and bin directory must be specified together"))
+    ;; KEP-3221: read and checked now, so a bad file stops the server from starting.
+    (when (getf options :authorization-config)
+      (setf (getf options :authorizers)
+            (gr8s.apiserver::load-authorization-configuration-file (getf options :authorization-config))))
     ;; KEP-3331: read and checked now, so a bad file stops the server from starting.
     (when (getf options :authentication-config)
       (setf (getf options :jwt-authenticators)
@@ -3699,6 +3705,8 @@ between later ones. An ordinary restart recovers within the first.")
   (require-serve-state-ownership options)
   ;; KEP-647: the API server traces requests only with a --tracing-config-file.
   (setf gr8s.otel::*apiserver-tracing* (getf options :tracing-configuration))
+  ;; KEP-3221: the authorizer chain --authorization-config orders, or gr8s's fixed one.
+  (gr8s.apiserver::install-authorization-configuration (getf options :authorizers))
   ;; KEP-3331: bearer JWTs from the issuers --authentication-config lists authenticate.
   (setf gr8s.resources::*jwt-authenticators* (getf options :jwt-authenticators))
   (when (getf options :authentication-config)

@@ -442,6 +442,7 @@
                                            (:file "flows-api")
                                            (:file "leader-relay")
                                            (:file "kubelet-server")
+                                           (:file "authorization-config")
                                            ))
                              (:module "controllers"
                               :serial t
@@ -734,6 +735,7 @@
                              (:file "gateway-proxy-test")
                              (:file "otel-test")
                              (:file "jwt-authenticator-test")
+                             (:file "authorization-config-test")
                              (:file "gateway-l4-test")
                              (:file "egress-proxy-test")
                              (:file "egress-process-test")

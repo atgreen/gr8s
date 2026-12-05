@@ -275,16 +275,26 @@ non-resource URLs, as RBAC's nonResourceURLs are: a request for a RESOURCE under
                     (and (equal group "authentication.k8s.io") (equal resource "selfsubjectreviews")))))
        t))
 
+(defvar *authorizer-chain* nil
+  "The authorization chain --authorization-config configures, a function of the store and request
+returning :allow, :deny or NIL, or NIL for gr8s's fixed chain (KEP-3221).")
+
 (defun service-account-authorized-p (store identity verb group resource name namespace &optional url)
-  "Honor the verified system:masters group and the grants every authenticated user has, then
-evaluate applicable live RoleBindings and ClusterRoleBindings."
+  "Honor the verified system:masters group, as upstream's privileged-group authorizer always does
+first, then ask the configured authorizer chain, or by default the Node authorizer and RBAC."
   (when (find "system:masters" (api-identity-groups identity) :test #'equal)
     (return-from service-account-authorized-p t))
-  (when (authenticated-default-grant-p identity verb group resource url)
-    (return-from service-account-authorized-p t))
-  (when (node-authorizer-allows-p store identity verb group resource name namespace)
-    (return-from service-account-authorized-p t))
+  (when *authorizer-chain*
+    (return-from service-account-authorized-p
+      (eq :allow (funcall *authorizer-chain* store identity verb group resource name namespace url))))
+  (or (node-authorizer-allows-p store identity verb group resource name namespace)
+      (rbac-authorized-p store identity verb group resource name namespace url)))
 
+(defun rbac-authorized-p (store identity verb group resource name namespace &optional url)
+  "The RBAC authorizer: the grants every authenticated user has, then the applicable live
+RoleBindings and ClusterRoleBindings."
+  (when (authenticated-default-grant-p identity verb group resource url)
+    (return-from rbac-authorized-p t))
   (let ((bindings (append (list-core-resources store "clusterrolebindings")
                           (when namespace (list-core-resources store "rolebindings" namespace)))))
     (some
