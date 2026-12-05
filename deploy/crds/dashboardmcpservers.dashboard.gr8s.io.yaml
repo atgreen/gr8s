@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Anthony Green
+# SPDX-License-Identifier: Apache-2.0
+#
+# An MCP server of the cluster's own, such as Grafana's, for the agents `gr8s dashboard`
+# starts (podster-giew). It is cluster-scoped: whoever may create dashboardmcpservers
+# decides what tools every reader's agents get. The dashboard reaches the Service through
+# the cluster API's services/proxy, as the reader, and hands each agent a loopback URL for
+# it beside gr8s mcp. The Service must speak MCP's streamable HTTP transport.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: dashboardmcpservers.dashboard.gr8s.io
+spec:
+  group: dashboard.gr8s.io
+  scope: Cluster
+  names:
+    kind: DashboardMCPServer
+    listKind: DashboardMCPServerList
+    plural: dashboardmcpservers
+    singular: dashboardmcpserver
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - {name: Namespace, type: string, jsonPath: .spec.service.namespace}
+        - {name: Service, type: string, jsonPath: .spec.service.name}
+        - {name: Port, type: string, jsonPath: .spec.service.port}
+        - {name: Path, type: string, jsonPath: .spec.path}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            metadata:
+              type: object
+              properties:
+                name:
+                  type: string
+                  # The server's name in each agent's configuration.
+                  pattern: '^[a-z0-9][a-z0-9-]{0,39}$'
+            spec:
+              type: object
+              required: [service]
+              properties:
+                service:
+                  type: object
+                  required: [namespace, name, port]
+                  properties:
+                    namespace: {type: string}
+                    name: {type: string}
+                    port:
+                      description: The Service port, by number or name.
+                      x-kubernetes-int-or-string: true
+                path:
+                  type: string
+                  pattern: '^/'
+                  description: The server's MCP endpoint; /mcp by default.

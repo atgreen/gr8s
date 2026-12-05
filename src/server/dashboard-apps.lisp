@@ -230,38 +230,44 @@ cluster CA's check before the token is sent."
                                                      (and (= status 200) body)))))
   "The (name src title) tabs of the cluster's DashboardTabs now, starting a server for
 each new one and stopping those whose DashboardTab is gone."
-  (let* ((list (ignore-errors (funcall list-tabs (dashboard-apps-config apps))))
-         (wanted (remove nil (map 'list #'dashboard-tab-object-app (and list (gethash "items" list #()))))))
-    (bt:with-lock-held ((dashboard-apps-lock apps))
-      (let ((table (dashboard-apps-table apps)))
-        (loop for name being the hash-keys of table using (hash-value app)
-              unless (find name wanted :key #'dashboard-app-name :test #'equal)
-                do (ignore-errors (hunchentoot:stop (dashboard-app-acceptor app)))
-                   (remhash name table))
-        (loop for app in (sort wanted #'string< :key #'dashboard-app-title)
-              for running = (gethash (dashboard-app-name app) table)
-              collect (let ((app (cond ((null running)
-                                        (start-dashboard-app (dashboard-apps-config apps) app))
-                                       (t
-                                        ;; An edited DashboardTab changes where the same server goes.
-                                        (setf (dashboard-app-acceptor app) (dashboard-app-acceptor running)
-                                              (dashboard-app-secret app) (dashboard-app-secret running)
-                                              (dashboard-app-acceptor-app (dashboard-app-acceptor running)) app)
-                                        app))))
-                        (setf (gethash (dashboard-app-name app) table) app)
-                        (list (concatenate 'string "app-" (dashboard-app-name app))
-                              (format nil "http://127.0.0.1:~D~A~A"
-                                      (hunchentoot:acceptor-port (dashboard-app-acceptor app))
-                                      +dashboard-app-bootstrap+ (dashboard-app-secret app))
-                              (dashboard-app-title app)
-                              (dashboard-app-traces app))))))))
+  (let ((list (ignore-errors (funcall list-tabs (dashboard-apps-config apps)))))
+    (loop for app in (sync-dashboard-apps
+                      apps (remove nil (map 'list #'dashboard-tab-object-app (and list (gethash "items" list #()))))
+                      'dashboard-app-acceptor)
+          collect (list (concatenate 'string "app-" (dashboard-app-name app))
+                        (format nil "http://127.0.0.1:~D~A~A"
+                                (hunchentoot:acceptor-port (dashboard-app-acceptor app))
+                                +dashboard-app-bootstrap+ (dashboard-app-secret app))
+                        (dashboard-app-title app)
+                        (dashboard-app-traces app)))))
 
-(defun start-dashboard-app (config app)
-  "Serve APP on a loopback port of its own, with a fresh secret."
+(defun sync-dashboard-apps (apps wanted acceptor-class)
+  "WANTED, the apps APPS should serve now, each by a server of ACCEPTOR-CLASS: one is
+started for each new app, and those no longer wanted are stopped. Sorted by title."
+  (bt:with-lock-held ((dashboard-apps-lock apps))
+    (let ((table (dashboard-apps-table apps)))
+      (loop for name being the hash-keys of table using (hash-value app)
+            unless (find name wanted :key #'dashboard-app-name :test #'equal)
+              do (ignore-errors (hunchentoot:stop (dashboard-app-acceptor app)))
+                 (remhash name table))
+      (loop for app in (sort wanted #'string< :key #'dashboard-app-title)
+            for running = (gethash (dashboard-app-name app) table)
+            collect (setf (gethash (dashboard-app-name app) table)
+                          (cond ((null running)
+                                 (start-dashboard-app (dashboard-apps-config apps) app acceptor-class))
+                                (t
+                                 ;; An edited object changes where the same server goes.
+                                 (setf (dashboard-app-acceptor app) (dashboard-app-acceptor running)
+                                       (dashboard-app-secret app) (dashboard-app-secret running)
+                                       (dashboard-app-acceptor-app (dashboard-app-acceptor running)) app)
+                                 app)))))))
+
+(defun start-dashboard-app (config app &optional (acceptor-class 'dashboard-app-acceptor))
+  "Serve APP on a loopback port of its own, by a server of ACCEPTOR-CLASS, with a fresh secret."
   (setf (dashboard-app-secret app) (dashboard-session-token)
         (dashboard-app-acceptor app)
-        (hunchentoot:start (make-instance 'dashboard-app-acceptor :address "127.0.0.1" :port 0
-                                                                   :app app :config config)))
+        (hunchentoot:start (make-instance acceptor-class :address "127.0.0.1" :port 0
+                                                         :app app :config config)))
   app)
 
 (defun stop-dashboard-apps (apps)
@@ -271,3 +277,65 @@ each new one and stopping those whose DashboardTab is gone."
                (ignore-errors (hunchentoot:stop (dashboard-app-acceptor app))))
              (dashboard-apps-table apps))
     (clrhash (dashboard-apps-table apps))))
+
+;;; The cluster's own MCP servers, for the Agent tab's agents (podster-giew). A
+;;; cluster-scoped DashboardMCPServer names a Service speaking MCP's streamable HTTP, and
+;;; every agent the tab starts gets it beside gr8s mcp. An agent can't present the reader's
+;;; kubeconfig, so each server is reached as an app tab is: on a loopback port of its own,
+;;; through the cluster API's services/proxy. The secret is in the URL's path, which the
+;;; agent's MCP configuration holds; no page loads it.
+
+(defparameter +dashboard-mcp-server-resource+ "/apis/dashboard.gr8s.io/v1/dashboardmcpservers"
+  "Where the cluster lists its DashboardMCPServers.")
+
+(defun dashboard-mcp-server-object-app (object)
+  "The MCP server a DashboardMCPServer OBJECT describes, as an app whose path is its MCP
+endpoint (/mcp by default), or NIL when it names no Service. Its name names it in each
+agent's configuration, so it is a short slug, and never gr8s."
+  (let ((app (dashboard-tab-object-app object)))
+    (when (and app (cl-ppcre:scan "^[a-z0-9][a-z0-9-]{0,39}$" (dashboard-app-name app))
+               (not (equal "gr8s" (dashboard-app-name app))))
+      (setf (dashboard-app-path app)
+            (or (dashboard-app-local-path (gethash "path" (gethash "spec" object (core-object)) "/mcp")) "/mcp")
+            (dashboard-app-traces app) nil)
+      app)))
+
+(defclass dashboard-mcp-acceptor (dashboard-app-acceptor) ()
+  (:documentation "One MCP server's own loopback origin, for the dashboard's agents."))
+
+(defmethod hunchentoot:acceptor-dispatch-request ((acceptor dashboard-mcp-acceptor) request)
+  (let* ((app (dashboard-app-acceptor-app acceptor))
+         (prefix (concatenate 'string "/" (dashboard-app-secret app)))
+         (uri (hunchentoot:request-uri request))
+         (rest (and (uiop:string-prefix-p prefix uri) (subseq uri (length prefix)))))
+    (flet ((refuse (code text)
+             (setf (hunchentoot:return-code*) code (hunchentoot:content-type*) "text/plain")
+             text))
+      (cond
+        ((not (and rest (or (zerop (length rest)) (find (char rest 0) "/?"))))
+         (refuse hunchentoot:+http-forbidden+ "gr8s dashboard: this MCP server is for the dashboard's agents"))
+        ;; An agent sends no Origin; a page in the reader's browser would.
+        ((hunchentoot:header-in :origin request)
+         (refuse hunchentoot:+http-forbidden+ "gr8s dashboard: this MCP server is for the dashboard's agents"))
+        ;; A GET opens a stream for the server's own messages, which never ends, and this
+        ;; proxy answers with whole bodies. MCP lets a server decline it.
+        ((eq (hunchentoot:request-method request) :get)
+         (setf (hunchentoot:header-out :allow) "POST, DELETE")
+         (refuse hunchentoot:+http-method-not-allowed+ "gr8s dashboard: send MCP messages by POST"))
+        (t (dashboard-app-forward (dashboard-app-acceptor-config acceptor) app request
+                                  :target (concatenate 'string (dashboard-app-proxy-prefix app) rest)))))))
+
+(defun dashboard-mcp-servers (apps &key (list-servers (lambda (config)
+                                                        (multiple-value-bind (body status)
+                                                            (debug-api-request-json config "GET" +dashboard-mcp-server-resource+)
+                                                          (and (= status 200) body)))))
+  "The (name url) of the cluster's DashboardMCPServers now, an agent's to use, starting a
+server for each new one and stopping those whose DashboardMCPServer is gone."
+  (let ((list (ignore-errors (funcall list-servers (dashboard-apps-config apps)))))
+    (loop for app in (sync-dashboard-apps
+                      apps (remove nil (map 'list #'dashboard-mcp-server-object-app (and list (gethash "items" list #()))))
+                      'dashboard-mcp-acceptor)
+          collect (list (dashboard-app-name app)
+                        (format nil "http://127.0.0.1:~D/~A~A"
+                                (hunchentoot:acceptor-port (dashboard-app-acceptor app))
+                                (dashboard-app-secret app) (dashboard-app-path app))))))

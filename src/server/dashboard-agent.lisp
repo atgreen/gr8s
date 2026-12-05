@@ -62,33 +62,39 @@ A shell is offered as well, and the agents the reader defines in the tab's setti
         runtime
         (dashboard-find-program "gr8s"))))
 
-(defun gr8s-mcp-config (gr8s kubeconfig)
-  "The JSON that names `gr8s mcp' for KUBECONFIG, run by GR8S, as an agent's tool server, in
-the mcpServers form Claude Code, Gemini CLI and most other agents read; no servers without GR8S."
-  (com.inuoe.jzon:stringify
-   (gr8s-diagnose::object
-    "mcpServers" (if gr8s
-                     (gr8s-diagnose::object
-                      "gr8s" (gr8s-diagnose::object "type" "stdio" "command" gr8s
-                                                    "args" (vector "mcp" "--kubeconfig" kubeconfig)))
-                     (make-hash-table :test #'equal)))))
+(defun gr8s-mcp-config (gr8s kubeconfig &optional servers)
+  "The JSON that names an agent's tool servers, in the mcpServers form Claude Code, Gemini CLI
+and most other agents read: `gr8s mcp' for KUBECONFIG, run by GR8S when there is one, and
+SERVERS, the cluster's own, each (name url) speaking MCP's streamable HTTP."
+  (let ((table (make-hash-table :test #'equal)))
+    (when gr8s
+      (setf (gethash "gr8s" table)
+            (gr8s-diagnose::object "type" "stdio" "command" gr8s
+                                   "args" (vector "mcp" "--kubeconfig" kubeconfig))))
+    (loop for (name url) in servers
+          do (setf (gethash name table) (gr8s-diagnose::object "type" "http" "url" url)))
+    (com.inuoe.jzon:stringify (gr8s-diagnose::object "mcpServers" table))))
 
-(defun agent-arguments (id gr8s kubeconfig)
+(defun agent-arguments (id gr8s kubeconfig &optional servers)
   "The arguments that start agent ID knowing gr8s: the guide `gr8s skill' prints, in its
-context from the start, and `gr8s mcp' for KUBECONFIG, run by GR8S when there is one, as a
-tool server. NIL for an agent that takes neither on its command line (Gemini CLI)."
+context from the start, and as tool servers `gr8s mcp' for KUBECONFIG, run by GR8S when there
+is one, and SERVERS, the cluster's own, each (name url). NIL for an agent that takes neither on
+its command line (Gemini CLI)."
   (let ((guide (with-output-to-string (out) (print-skill out))))
     (cond ((equal id "claude")
            ;; --mcp-config takes several values, so it comes last.
            (list* "--append-system-prompt" guide
-                  (when gr8s (list "--mcp-config" (gr8s-mcp-config gr8s kubeconfig)))))
+                  (when (or gr8s servers) (list "--mcp-config" (gr8s-mcp-config gr8s kubeconfig servers)))))
           ;; Codex reads each -c value as TOML; a JSON string or array of strings is one.
           ((equal id "codex")
            (list* "-c" (format nil "developer_instructions=~A" (com.inuoe.jzon:stringify guide))
-                  (when gr8s
-                    (list "-c" (format nil "mcp_servers.gr8s.command=~A" (com.inuoe.jzon:stringify gr8s))
-                          "-c" (format nil "mcp_servers.gr8s.args=~A"
-                                       (com.inuoe.jzon:stringify (vector "mcp" "--kubeconfig" kubeconfig))))))))))
+                  (append
+                   (when gr8s
+                     (list "-c" (format nil "mcp_servers.gr8s.command=~A" (com.inuoe.jzon:stringify gr8s))
+                           "-c" (format nil "mcp_servers.gr8s.args=~A"
+                                        (com.inuoe.jzon:stringify (vector "mcp" "--kubeconfig" kubeconfig)))))
+                   (loop for (name url) in servers
+                         append (list "-c" (format nil "mcp_servers.~A.url=~A" name (com.inuoe.jzon:stringify url))))))))))
 
 ;;; The reader's own agents: a name and a command line, kept in a file of theirs. A page of
 ;;; this dashboard defines them, and so names commands it runs; it could run anything already,
@@ -101,8 +107,8 @@ tool server. NIL for an agent that takes neither on its command line (Gemini CLI
 (defparameter +agent-command-placeholders+
   '("{guide}" "{guide-file}" "{mcp-config}" "{mcp-config-file}" "{kubeconfig}" "{gr8s}")
   "What a command line of the reader's may name, replaced when the agent starts: the gr8s
-guide, as text or a file holding it; `gr8s mcp' as an agent's tool server, as JSON or a file
-holding it; the dashboard's kubeconfig; and gr8s itself.")
+guide, as text or a file holding it; the tool servers, `gr8s mcp' and the cluster's own
+DashboardMCPServers, as JSON or a file holding it; the dashboard's kubeconfig; and gr8s itself.")
 
 (defun custom-agent-problem (id label command &optional taken)
   "Why an agent of the reader's, ID called LABEL running COMMAND (a list of strings), can't be
@@ -177,11 +183,15 @@ VALUES, a function of the placeholder: called only for those ARGUMENT names."
 (defstruct (dashboard-agent (:constructor make-dashboard-agent
                                 (kubeconfig &key (agents-file (dashboard-agents-file))
                                                  (gr8s (let ((program (gr8s-program))) (and program (namestring program))))
-                                                 (choices-function nil))))
+                                                 (choices-function nil)
+                                                 (mcp-servers-function nil))))
   "The Agent tab: the agents it offers and the sessions running."
   kubeconfig agents-file gr8s
   ;; () -> the agents offered, as DASHBOARD-AGENT-CHOICES returns them; NIL for those.
   choices-function
+  ;; () -> the cluster's own MCP servers, each (name url), as DASHBOARD-MCP-SERVERS returns
+  ;; them; NIL for none.
+  mcp-servers-function
   ;; A private directory for the files a command line of the reader's names, made when first needed.
   (context-directory nil)
   (sessions nil)
@@ -218,13 +228,15 @@ and :builtin."
 
 (defun choice-argv (agent choice)
   "The command line that starts CHOICE, a plist DASHBOARD-AGENT-CHOICES returns."
-  (let ((gr8s (dashboard-agent-gr8s agent)) (kubeconfig (dashboard-agent-kubeconfig agent))
-        (id (getf choice :id)))
+  (let* ((gr8s (dashboard-agent-gr8s agent)) (kubeconfig (dashboard-agent-kubeconfig agent))
+         (id (getf choice :id))
+         (servers (and (not (equal id "shell")) (dashboard-agent-mcp-servers-function agent)
+                       (funcall (dashboard-agent-mcp-servers-function agent)))))
     (cond ((equal id "shell") (getf choice :command))
-          ((getf choice :builtin) (list* (getf choice :program) (agent-arguments id gr8s kubeconfig)))
+          ((getf choice :builtin) (list* (getf choice :program) (agent-arguments id gr8s kubeconfig servers)))
           (t (let ((guide nil) (mcp nil))
                (flet ((guide () (or guide (setf guide (with-output-to-string (out) (print-skill out)))))
-                      (mcp () (or mcp (setf mcp (gr8s-mcp-config gr8s kubeconfig)))))
+                      (mcp () (or mcp (setf mcp (gr8s-mcp-config gr8s kubeconfig servers)))))
                  (list* (getf choice :program)
                         (mapcar (lambda (argument)
                                   (expand-agent-placeholders

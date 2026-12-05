@@ -134,3 +134,32 @@
              (is (notany (lambda (argument) (search "mcp_servers" argument)) codex))))
       (setf (uiop:getenv "PATH") saved)
       (uiop:delete-directory-tree directory :validate t)))))
+
+(test the-agent-tab-gives-each-agent-the-clusters-own-mcp-servers
+  ;; podster-giew: a DashboardMCPServer's loopback URL goes to each agent beside gr8s mcp.
+  (let ((servers '(("grafana" "http://127.0.0.1:4100/s3cret/mcp"))))
+    (let ((config (com.inuoe.jzon:parse (gr8s.server::gr8s-mcp-config "/opt/gr8s" "/home/u/kc.yaml" servers))))
+      (is (equal "/opt/gr8s" (gethash "command" (gethash "gr8s" (gethash "mcpServers" config)))))
+      (let ((grafana (gethash "grafana" (gethash "mcpServers" config))))
+        (is (equal "http" (gethash "type" grafana)))
+        (is (equal "http://127.0.0.1:4100/s3cret/mcp" (gethash "url" grafana)))))
+    (let ((claude (gr8s.server::agent-arguments "claude" nil "/home/u/kc.yaml" servers)))
+      ;; Without a gr8s to run, the cluster's servers still go.
+      (is (equal "--mcp-config" (third claude)))
+      (is (equal '("grafana")
+                 (alexandria:hash-table-keys (gethash "mcpServers" (com.inuoe.jzon:parse (fourth claude)))))))
+    (is (equal (list "-c" "mcp_servers.grafana.url=\"http://127.0.0.1:4100/s3cret/mcp\"")
+               (last (gr8s.server::agent-arguments "codex" "/opt/gr8s" "/home/u/kc.yaml" servers) 2)))
+    ;; The tab asks for them as each agent starts; a shell gets none.
+    (let* ((asked 0)
+           (agent (gr8s.server::make-dashboard-agent "/home/u/kc.yaml" :gr8s "/opt/gr8s"
+                                                     :mcp-servers-function (lambda () (incf asked) servers)
+                                                     :choices-function (constantly nil))))
+      (is (search "s3cret" (fifth (gr8s.server::choice-argv
+                                   agent (list :id "claude" :program "/bin/claude" :builtin t)))))
+      (is (equal '("/bin/sh" "-l") (gr8s.server::choice-argv
+                                    agent (list :id "shell" :program "/bin/sh" :command '("/bin/sh" "-l") :builtin t))))
+      (is (= 1 asked))
+      ;; A command line of the reader's gets them through {mcp-config}.
+      (is (search "s3cret" (second (gr8s.server::choice-argv
+                                    agent (list :id "mine" :program "/bin/mine" :command '("mine" "{mcp-config}")))))))))

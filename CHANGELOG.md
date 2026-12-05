@@ -58,6 +58,12 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- The agents `gr8s dashboard`'s Agent tab starts get the cluster's own MCP servers
+  beside `gr8s mcp` (podster-giew). A cluster-scoped `DashboardMCPServer`
+  (`deploy/crds/dashboardmcpservers.dashboard.gr8s.io.yaml`) names a Service speaking
+  MCP's streamable HTTP, such as Grafana's mcp-grafana; the dashboard reaches it
+  through `services/proxy` as the reader and serves it on a loopback port of its own,
+  behind a secret path, for Claude Code, Codex and the `{mcp-config}` placeholder.
 - A Pod can request an extended resource that DRA devices provide (KEP-5004). A
   DeviceClass names one in `extendedResourceName`, and every class also provides
   `deviceclass.resource.kubernetes.io/<class>`. When no node advertises the resource

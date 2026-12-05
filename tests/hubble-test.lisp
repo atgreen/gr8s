@@ -516,6 +516,88 @@
       (gr8s.server::stop-dashboard-apps apps)
       (hunchentoot:stop upstream))))
 
+;;; DashboardMCPServers: the cluster's MCP servers for the Agent tab's agents (podster-giew).
+
+(defvar *dashboard-mcp-upstream-seen* nil)
+
+(defclass dashboard-mcp-upstream (hunchentoot:acceptor) ()
+  (:default-initargs :access-log-destination nil :message-log-destination nil))
+
+(defmethod hunchentoot:acceptor-dispatch-request ((acceptor dashboard-mcp-upstream) request)
+  ;; Plays services/proxy before an MCP server: answers a POST as a stream of events, chunked.
+  (push (list (hunchentoot:request-method request) (hunchentoot:request-uri request)
+              (hunchentoot:header-in :authorization request) (hunchentoot:header-in "Mcp-Session-Id" request)
+              (hunchentoot:raw-post-data :force-text t :request request))
+        *dashboard-mcp-upstream-seen*)
+  (setf (hunchentoot:content-type*) "text/event-stream"
+        (hunchentoot:header-out "Mcp-Session-Id") "s1")
+  (let ((stream (flexi-streams:make-flexi-stream (hunchentoot:send-headers) :external-format :utf-8)))
+    (write-string "event: message" stream) (write-char #\Newline stream)
+    (finish-output stream)
+    (write-string "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}" stream)
+    (write-char #\Newline stream) (write-char #\Newline stream)
+    (finish-output stream))
+  nil)
+
+(test dashboard-mcp-servers-come-from-the-clusters-dashboardmcpservers
+  (flet ((server (json) (gr8s.server::dashboard-mcp-server-object-app (com.inuoe.jzon:parse json))))
+    (let ((app (server "{\"metadata\":{\"name\":\"grafana\"},\"spec\":{\"service\":{\"namespace\":\"monitoring\",\"name\":\"mcp-grafana\",\"port\":8000}}}")))
+      (is (equal '("grafana" "monitoring" "mcp-grafana" 8000 "/mcp")
+                 (list (gr8s.server::dashboard-app-name app) (gr8s.server::dashboard-app-namespace app)
+                       (gr8s.server::dashboard-app-service app) (gr8s.server::dashboard-app-port app)
+                       (gr8s.server::dashboard-app-path app)))))
+    (is (equal "/v1/mcp" (gr8s.server::dashboard-app-path
+                          (server "{\"metadata\":{\"name\":\"g\"},\"spec\":{\"path\":\"/v1/mcp\",\"service\":{\"namespace\":\"m\",\"name\":\"g\",\"port\":80}}}"))))
+    ;; Its name names it in an agent's configuration, beside gr8s's own.
+    (is (null (server "{\"metadata\":{\"name\":\"gr8s\"},\"spec\":{\"service\":{\"namespace\":\"m\",\"name\":\"g\",\"port\":80}}}")))
+    (is (null (server "{\"metadata\":{\"name\":\"a.b\"},\"spec\":{\"service\":{\"namespace\":\"m\",\"name\":\"g\",\"port\":80}}}")))
+    (is (null (server "{\"metadata\":{\"name\":\"x\"},\"spec\":{}}")))))
+
+(test a-dashboard-mcp-server-is-proxied-for-its-agents-alone
+  (let* ((upstream (hunchentoot:start (make-instance 'dashboard-mcp-upstream :address "127.0.0.1" :port 0)))
+         (config (list :server (format nil "http://127.0.0.1:~D" (hunchentoot:acceptor-port upstream))
+                       :token "reader"))
+         (servers (gr8s.server::make-dashboard-apps config))
+         (listed (com.inuoe.jzon:parse "{\"items\":[{\"metadata\":{\"name\":\"grafana\"},\"spec\":{\"service\":{\"namespace\":\"monitoring\",\"name\":\"mcp-grafana\",\"port\":8000}}}]}")))
+    (setf *dashboard-mcp-upstream-seen* nil)
+    (unwind-protect
+         (destructuring-bind ((name url)) (gr8s.server::dashboard-mcp-servers servers :list-servers (constantly listed))
+           (let ((origin (subseq url 0 (position #\/ url :start (length "http://"))))
+                 (message "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"))
+             (is (equal "grafana" name))
+             (is (uiop:string-suffix-p url "/mcp"))
+             ;; The same server answers the next listing, at the same URL.
+             (is (equal url (second (first (gr8s.server::dashboard-mcp-servers servers :list-servers (constantly listed))))))
+             ;; Without the secret, or from a page, nothing is proxied.
+             (is (= 403 (nth-value 1 (drakma:http-request (concatenate 'string origin "/mcp") :method :post
+                                                                                              :content message :proxy nil))))
+             (is (= 403 (nth-value 1 (drakma:http-request url :method :post :content message :proxy nil
+                                                              :additional-headers (list (cons "Origin" origin))))))
+             ;; The stream a GET would open is declined, as MCP allows.
+             (is (= 405 (nth-value 1 (drakma:http-request url :proxy nil))))
+             (is (null *dashboard-mcp-upstream-seen*))
+             (multiple-value-bind (body status headers)
+                 (drakma:http-request url :method :post :content message :content-type "application/json"
+                                          :proxy nil
+                                          :additional-headers '(("Accept" . "application/json, text/event-stream")
+                                                                ("Mcp-Session-Id" . "s1")
+                                                                ("Authorization" . "Bearer agent")))
+               (is (= 200 status))
+               (is (equal "s1" (cdr (assoc :mcp-session-id headers))))
+               (is (search "\"result\":{}" (if (stringp body) body (flexi-streams:octets-to-string body :external-format :utf-8)))))
+             (destructuring-bind (method uri authorization session body) (first *dashboard-mcp-upstream-seen*)
+               (is (eq :post method))
+               (is (equal "/api/v1/namespaces/monitoring/services/mcp-grafana:8000/proxy/mcp" uri))
+               ;; The reader's credential goes to the cluster API, the agent's nowhere.
+               (is (equal "Bearer reader" authorization))
+               (is (equal "s1" session))
+               (is (equal message body)))
+             ;; A DashboardMCPServer that's gone takes its server with it.
+             (is (null (gr8s.server::dashboard-mcp-servers servers :list-servers (constantly (com.inuoe.jzon:parse "{\"items\":[]}")))))
+             (signals error (drakma:http-request url :method :post :content message :proxy nil :connection-timeout 2))))
+      (gr8s.server::stop-dashboard-apps servers)
+      (hunchentoot:stop upstream))))
+
 (defun agent-test-websocket (port path &key (origin (format nil "http://127.0.0.1:~D" port)))
   "Open a WebSocket to PATH on the loopback PORT, returning (values stream status)."
   (let* ((socket (usocket:socket-connect "127.0.0.1" port :element-type '(unsigned-byte 8)))
