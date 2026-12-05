@@ -1820,3 +1820,48 @@
              (status (gethash "status" claim)))
         (is (= 2 (length (gethash "results" (gethash "devices" (gethash "allocation" status))))))
         (is (equal "trainer" (gethash "name" (aref (gethash "reservedFor" status) 0))))))))
+
+;; KEP-5004 on the node: the extended-resource claim goes to the node with its Pod, which
+;; prepares it and gives each container the devices its requestMappings name.
+(test nodes-give-containers-their-dra-extended-resource-devices
+  (with-temporary-store (store path)
+    (let* ((pod (create-pod store
+                            (parse-pod
+                             (gr8s.resources::core-object
+                              "apiVersion" "v1" "kind" "Pod"
+                              "metadata" (gr8s.resources::core-object "name" "two" "namespace" "default")
+                              "spec" (gr8s.resources::core-object
+                                      "containers" (vector (gr8s.resources::core-object "name" "a" "image" "busybox")
+                                                           (gr8s.resources::core-object "name" "b" "image" "busybox")))))))
+           (status (gr8s.resources::core-object
+                    "resourceClaimName" "two-extended-resources-x"
+                    "requestMappings" (vector (gr8s.resources::core-object "containerName" "a" "resourceName" "example.com/gpu"
+                                                                           "requestName" "container-0-request-0")
+                                              (gr8s.resources::core-object "containerName" "b" "resourceName" "example.com/gpu"
+                                                                           "requestName" "container-1-request-0")))))
+      (gr8s.apiserver::update-pod-client-status
+       store pod (lambda (checkpoint) (setf (gethash "extendedResourceClaimStatus" checkpoint) status) checkpoint))
+      ;; What the node is sent carries the claim status, so it resolves the claim.
+      (let* ((sent (gr8s.controllers::pod-with-controller-status pod store))
+             (object (gr8s.model:pod-to-object sent)))
+        (is (equal "two-extended-resources-x"
+                   (gethash "resourceClaimName" (gethash "extendedResourceClaimStatus" (gethash "status" object)))))
+        (is (member "two-extended-resources-x" (gr8s.kubelet::pod-assigned-resource-claim-names sent) :test #'equal))
+        (is (equal '((nil . "two-extended-resources-x")) (gr8s.kubelet::pod-resource-claim-pairs sent)))
+        ;; The stored Pod itself is untouched.
+        (is (null (gethash "status" (gr8s.model:pod-to-object pod))))
+        ;; Prepared, each container gets only its own request's devices.
+        (let ((manager (gr8s.kubelet::make-dra-manager store path))
+              (prepared (gr8s.kubelet::make-dra-prepared-claim :namespace "default" :name "two-extended-resources-x" :uid "u")))
+          (setf (gethash "gpu.example.com" (gr8s.kubelet::dra-prepared-claim-driver-devices prepared))
+                (list (make-instance 'gr8s.dra.v1::device :request-names '("container-0-request-0") :cdi-device-ids '("example.com/gpu=0"))
+                      (make-instance 'gr8s.dra.v1::device :request-names '("container-1-request-0") :cdi-device-ids '("example.com/gpu=1"))))
+          (setf (gethash (gr8s.resources::core-resource-key "resourceclaims" "default" "two-extended-resources-x")
+                         (gr8s.kubelet::dra-manager-claims manager))
+                prepared)
+          (flet ((devices (container-name)
+                   (gr8s.kubelet::container-dra-cdi-device-ids
+                    manager sent (find container-name (gethash "containers" (gethash "spec" object))
+                                       :key (lambda (c) (gethash "name" c)) :test #'equal))))
+            (is (equal '("example.com/gpu=0") (devices "a")))
+            (is (equal '("example.com/gpu=1") (devices "b")))))))))

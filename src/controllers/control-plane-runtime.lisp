@@ -37,11 +37,30 @@
   (find uid (list-pods (control-plane-runtime-store runtime))
         :key #'pod-uid :test #'string=))
 
+(defparameter +node-visible-controller-status-fields+ '("resourceClaimStatuses" "extendedResourceClaimStatus")
+  "Controller-owned Pod status fields the node needs: which ResourceClaims its Pod uses.")
+
+(defun pod-with-controller-status (pod store)
+  "POD, or a copy whose object's status carries the controller-owned claim fields STORE checkpoints
+for it apart from the object, so the node, and what is shipped to it, can resolve its claims."
+  (let ((client (and store (gethash (pod-uid pod) (pod-store-pod-client-statuses store)))))
+    (if (and client (some (lambda (field) (gethash field client)) +node-visible-controller-status-fields+))
+        (let* ((object (copy-core-object (pod-to-object pod)))
+               (status (or (gethash "status" object) (setf (gethash "status" object) (core-object))))
+               (copy (gr8s.model::copy-pod pod)))
+          (dolist (field +node-visible-controller-status-fields+)
+            (when (gethash field client)
+              (setf (gethash field status) (copy-core-object (gethash field client)))))
+          (setf (gr8s.model::pod-object copy) object)
+          copy)
+        pod)))
+
 (defun pod-assignment (pod &optional store)
   "Build the node-protocol POD-ASSIGNMENT for POD: its namespace, name, uid and
    resource version, the Pod serialized as JSON, its deleting flag, and -- only
    when STORE is given and the Pod is not being deleted -- the JSON of the
    resources it references."
+  (setf pod (pod-with-controller-status pod store))
   (make-instance
    'gr8s.node.v1::pod-assignment
    :namespace (pod-namespace pod)

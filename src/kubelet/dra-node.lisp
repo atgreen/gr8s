@@ -220,11 +220,15 @@
         (and entry (gethash "resourceClaimName" entry)))))
 
 (defun pod-resource-claim-pairs (pod)
-  "Return (logical-name . ResourceClaim-name) pairs resolved for POD."
-  (loop for pod-claim across (gethash "resourceClaims" (gethash "spec" (pod-to-object pod)) #())
-        for claim-name = (pod-resource-claim-name pod pod-claim)
-        when claim-name
-          collect (cons (gethash "name" pod-claim) claim-name)))
+  "Return (logical-name . ResourceClaim-name) pairs resolved for POD; the claim made for its DRA
+extended resources, which no spec entry names, has the logical name NIL."
+  (append
+   (loop for pod-claim across (gethash "resourceClaims" (gethash "spec" (pod-to-object pod)) #())
+         for claim-name = (pod-resource-claim-name pod pod-claim)
+         when claim-name
+           collect (cons (gethash "name" pod-claim) claim-name))
+   (let ((extended (pod-extended-resource-claim-name pod)))
+     (and extended (list (cons nil extended))))))
 
 (defun dra-claim-reserved-for-pod-p (claim pod)
   "Return whether CLAIM's status reserves it for POD's exact UID."
@@ -389,4 +393,23 @@
                                           requests))
                             (setf result (append result
                                                  (gr8s.dra.v1::cdi-device-ids device))))))))
+    ;; KEP-5004: the devices of the extended-resource claim requests mapped to this container.
+    (let* ((status (gethash "extendedResourceClaimStatus" (gethash "status" (pod-to-object pod) (core-object))))
+           (claim-name (and (hash-table-p status) (gethash "resourceClaimName" status)))
+           (requests (and claim-name
+                          (loop for mapping across (gethash "requestMappings" status #())
+                                when (equal (gethash "containerName" mapping) (gethash "name" container))
+                                  collect (gethash "requestName" mapping)))))
+      (when requests
+        (let ((prepared (bt:with-lock-held ((dra-manager-lock manager))
+                          (gethash (core-resource-key "resourceclaims" (pod-namespace pod) claim-name)
+                                   (dra-manager-claims manager)))))
+          (unless prepared
+            (error 'runtime-error :message (format nil "ResourceClaim ~A is not prepared" claim-name)))
+          (loop for devices being the hash-values of (dra-prepared-claim-driver-devices prepared)
+                do (dolist (device devices)
+                     (when (some (lambda (name)
+                                   (some (lambda (request) (dra-request-matches-p request name)) requests))
+                                 (gr8s.dra.v1::request-names device))
+                       (setf result (append result (gr8s.dra.v1::cdi-device-ids device)))))))))
     (remove-duplicates result :test #'equal)))

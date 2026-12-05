@@ -9,6 +9,13 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- The Pods sent to nodes now carry their `resourceClaimStatuses` and
+  `extendedResourceClaimStatus`, which the control plane keeps apart from the stored
+  Pod. Previously nodes couldn't resolve, receive or prepare ResourceClaims generated
+  from a ResourceClaimTemplate.
+- Containers now get the DRA devices for their extended resource requests (KEP-5004):
+  the node prepares the Pod's extended-resource claim and gives each container the
+  devices of the requests its `requestMappings` name.
 - DaemonSet Pods are now placed by the scheduler, as upstream's are
   (`ScheduleDaemonSetPods`). The DaemonSet controller creates each Pod pinned to its
   node by a required node affinity on `metadata.name`, with the DaemonSet tolerations,

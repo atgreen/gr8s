@@ -92,17 +92,25 @@ the SecurityProfiles selecting it inject credentials from."
           (unless (= 404 (kubernetes-error-status-code condition)) (error condition)))))
     (remove-duplicates (append result (pod-persistent-resource-objects store pod)) :test #'equalp)))
 
+(defun pod-extended-resource-claim-name (pod)
+  "The ResourceClaim made for POD's DRA extended resources (KEP-5004), or NIL."
+  (let ((status (gethash "extendedResourceClaimStatus" (gethash "status" (pod-to-object pod) (core-object)))))
+    (and (hash-table-p status) (gethash "resourceClaimName" status))))
+
 (defun pod-assigned-resource-claim-names (pod)
-  "Return the direct and template-generated ResourceClaim names assigned to POD."
+  "Return the direct, template-generated and extended-resource ResourceClaim names assigned to POD."
   (let* ((object (pod-to-object pod))
-         (statuses (gethash "resourceClaimStatuses" (gethash "status" object (core-object)) #())))
-    (loop for reference across (gethash "resourceClaims" (gethash "spec" object) #())
-          for logical-name = (gethash "name" reference)
-          for status = (find logical-name statuses :test #'equal
-                             :key (lambda (entry) (gethash "name" entry)))
-          for claim-name = (or (gethash "resourceClaimName" reference)
-                               (and status (gethash "resourceClaimName" status)))
-          when claim-name collect claim-name)))
+         (statuses (gethash "resourceClaimStatuses" (gethash "status" object (core-object)) #()))
+         (extended (pod-extended-resource-claim-name pod)))
+    (append
+     (loop for reference across (gethash "resourceClaims" (gethash "spec" object) #())
+           for logical-name = (gethash "name" reference)
+           for status = (find logical-name statuses :test #'equal
+                              :key (lambda (entry) (gethash "name" entry)))
+           for claim-name = (or (gethash "resourceClaimName" reference)
+                                (and status (gethash "resourceClaimName" status)))
+           when claim-name collect claim-name)
+     (and extended (list extended)))))
 
 (defun resource-claim-assigned-to-pod-p (claim pod)
   "Return whether CLAIM is a referenced same-namespace claim reserved for POD."
