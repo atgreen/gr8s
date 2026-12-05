@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- MutatingAdmissionPolicies with `reinvocationPolicy: IfNeeded` run again when a
+  mutating webhook or a later policy changed the object after them, as upstream's
+  admission chain reinvokes them (KEP-3962). Previously the field was stored but never
+  acted on, so a webhook could silently undo a policy's mutation. IfNeeded webhooks
+  are also reinvoked when a reinvoked policy changes the object.
+
 ### Added
 
 - Every node now serves kube-proxy's node-wide health endpoints on port 10256
