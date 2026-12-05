@@ -2171,13 +2171,27 @@ TARGET, on the running cluster's API, as a text message, until either side ends 
       (error "usage: gr8s dashboard [--kubeconfig PATH] [--port N] [--browser CMD] [--no-launch] [--verbose]"))
     options))
 
+(defparameter +dashboard-exit-seconds+ 5
+  "How long a stopping dashboard gives its parts to stop before it exits anyway.")
+
+(defun exit-dashboard-after (seconds)
+  "Exit the process in SECONDS, whatever is still stopping: one part that never stops
+(a thread waiting on the cluster, say) must not keep a stopped dashboard running, deaf
+to Ctrl-C and SIGTERM (podster-y013)."
+  (bt:make-thread (lambda ()
+                    (sleep seconds)
+                    (ignore-errors (finish-output))
+                    (sb-ext:exit :code 0 :abort t))
+                  :name "gr8s dashboard exit"))
+
 (defun run-dashboard-command (options)
   "Serve the embedded dashboards and open them in a browser, like `icl -b'. A
 foreground process: it starts a loopback web server with a page of tabs -- the
 Kubernetes dashboard (Headlamp), the Network view, Nodes, an Agent terminal and a REPL --
 reverse-proxies Headlamp's Kubernetes calls over mTLS to the running cluster
 (authenticating with the kubeconfig, as `gr8s debug slynk' does), draws the Network
-view from the cluster's flow events, opens the browser, and runs until Ctrl-C. Everything lives
+view from the cluster's flow events, opens the browser, and runs until Ctrl-C or the page's Stop
+button. Everything lives
 under an unguessable per-session token so other local processes cannot reach it.
 OPTIONS' :tab, a tab's name such as \"network\", opens on that tab. Only with :verbose does it log
 each request and each worker error."
@@ -2214,6 +2228,7 @@ each request and each worker error."
                                   :nodes config :nodes-base nodes-base
                                   :network network :network-base network-base
                                   :apps apps
+                                  :stop-fn (lambda () (setf *shutdown-requested* t))
                                   :proxy-fn (lambda (method target request)
                                               (dashboard-proxy-forward config method target request))
                                   :multiplexer-fn (lambda (request)
@@ -2233,7 +2248,7 @@ each request and each worker error."
            (format t "gr8s dashboard: ~A~%  cluster API ~A (via ~A)~%"
                    url (getf config :server) kubeconfig)
            (if (getf options :no-launch)
-               (format t "Open the URL above. Press Ctrl-C to stop.~%")
+               (format t "Open the URL above. Press Ctrl-C, or the page's Stop button, to stop.~%")
                (progn
                  (handler-case
                      (uiop:launch-program
@@ -2241,9 +2256,10 @@ each request and each worker error."
                       :output :interactive :error-output :interactive)
                    (error (condition)
                      (format t "could not launch a browser (~A); open the URL above.~%" condition)))
-                 (format t "Serving the dashboard. Press Ctrl-C to stop.~%")))
+                 (format t "Serving the dashboard. Press Ctrl-C, or the page's Stop button, to stop.~%")))
            (finish-output)
            (loop until *shutdown-requested* do (sleep 0.2)))
+      (exit-dashboard-after +dashboard-exit-seconds+)
       (ignore-errors (hunchentoot:stop acceptor))
       (ignore-errors (forget-dashboard-session port))
       (stop-dashboard-agents agent)
@@ -5051,7 +5067,7 @@ reject from every member but the one whose CA kube-system publishes."
              :options '(("--kubeconfig PATH" "Cluster kubeconfig (default $KUBECONFIG or ~/.kube/config)")
                         ("--help, -h" "show help"))))
       ((equal path '("dashboard"))
-       (page "Serve the dashboards, Headlamp, the Network view, Nodes, an agent terminal and a REPL, and open them in a browser; runs until Ctrl-C"
+       (page "Serve the dashboards, Headlamp, the Network view, Nodes, an agent terminal and a REPL, and open them in a browser; runs until Ctrl-C or the page's Stop button"
              "[OPTIONS]"
              :options '(("--kubeconfig PATH" "Cluster kubeconfig (default $KUBECONFIG or ~/.kube/config)")
                         ("--port N" "Loopback port to serve on (default 8080)")
