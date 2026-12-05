@@ -1211,3 +1211,40 @@ FIRST-OCTET, when given, is the request line's already-read first byte."
     (let ((created (check-core-status 201 "/api/v1/namespaces/alpha/configmaps" :method :post
                      :object (admission-test-configmap "ordered" "k" "v"))))
       (is (equal "first" (gethash "owner" (gethash "data" created)))))))
+
+;; KEP-3962: an ApplyConfiguration merges as server-side apply does, so a policy adding a port
+;; keeps the Service's own; a JSON merge patch would have replaced the list.
+(test apply-configurations-merge-lists-by-their-keys
+  (with-admission-api (store)
+    (values store)
+    (check-core-status 201 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicies" :method :post
+      :object (gr8s.resources::core-object
+               "apiVersion" "admissionregistration.k8s.io/v1" "kind" "MutatingAdmissionPolicy"
+               "metadata" (gr8s.resources::core-object "name" "metrics-port")
+               "spec" (gr8s.resources::core-object
+                       "matchConstraints" (gr8s.resources::core-object
+                                           "resourceRules" (vector (gr8s.resources::core-object
+                                                                    "apiGroups" #("") "apiVersions" #("v1")
+                                                                    "operations" #("CREATE") "resources" #("services"))))
+                       "mutations" (vector (gr8s.resources::core-object
+                                            "patchType" "ApplyConfiguration"
+                                            "applyConfiguration"
+                                            (gr8s.resources::core-object
+                                             "expression" "Object{spec: Object.spec{ports: [Object.spec.ports{name: 'metrics', port: 9090, protocol: 'TCP'}]}}"))))))
+    (check-core-status 201 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicybindings" :method :post
+      :object (gr8s.resources::core-object
+               "apiVersion" "admissionregistration.k8s.io/v1" "kind" "MutatingAdmissionPolicyBinding"
+               "metadata" (gr8s.resources::core-object "name" "metrics-port")
+               "spec" (gr8s.resources::core-object "policyName" "metrics-port")))
+    (let* ((created (check-core-status 201 "/api/v1/namespaces/alpha/services" :method :post
+                      :object (gr8s.resources::core-object
+                               "apiVersion" "v1" "kind" "Service"
+                               "metadata" (gr8s.resources::core-object "name" "web")
+                               "spec" (gr8s.resources::core-object
+                                       "selector" (gr8s.resources::core-object "app" "web")
+                                       "ports" (vector (gr8s.resources::core-object "name" "http" "port" 80 "protocol" "TCP"))))))
+           (ports (gethash "ports" (gethash "spec" created))))
+      (is (equal '(80 9090) (sort (map 'list (lambda (port) (gethash "port" port)) ports) #'<)))
+      (is (find "http" ports :key (lambda (port) (gethash "name" port)) :test #'equal))
+      ;; The policy's ports merged with the Service's, other fields untouched.
+      (is (equal "web" (gethash "app" (gethash "selector" (gethash "spec" created))))))))
