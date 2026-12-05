@@ -30,7 +30,7 @@ each release's last patch.
 | [v1.34](#v134) | 26 | 20 | 6 | 9 | 5 | 6 |
 | [v1.33](#v133) | 15 | 13 | 7 | 3 | 3 | 2 |
 | [v1.32](#v132) | 11 | 9 | 4 | 4 | 1 | 2 |
-| [v1.31](#v131) | 11 | 9 | 4 | 4 | 1 | 2 |
+| [v1.31](#v131) | 11 | 9 | 5 | 4 | 0 | 2 |
 | [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
 | [v1.29](#v129) | 10 | 10 | 5 | 4 | 1 | 0 |
 | [v1.28](#v128) | 15 | 9 | 8 | 1 | 0 | 6 |
@@ -180,7 +180,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W87 | [4817](https://kep.k8s.io/4817) | ResourceClaim `status.devices` checks and authorization | `src/resources/typed-apis.lisp` | S | done: validation; per-driver authorization still missing |
 | W88 | [3352](https://kep.k8s.io/3352) | Discovery `freshness: Stale` and ETags | `src/apiserver/aggregated-discovery.lisp` | S | done |
 | W89 | [2799](https://kep.k8s.io/2799) | Track and invalidate legacy token Secrets, or drop the path | `src/resources/service-account.lisp` | M | done: implemented as upstream (maintainer's decision) |
-| W90 | [3836](https://kep.k8s.io/3836) | Node-wide proxy health endpoint | `src/network/pod-host-ports.lisp` | M | open: agents don't see their Node, so a node can't tell it is being deleted or tainted for removal; needs that reported to it |
+| W90 | [3836](https://kep.k8s.io/3836) | Node-wide proxy health endpoint | `src/network/pod-host-ports.lisp` | M | done |
 | W91 | [2258](https://kep.k8s.io/2258) | Node log query | `src/apiserver/kubelet-server.lisp` | M | done |
 | W92 | [5328](https://kep.k8s.io/5328) | Node declared features | `src/apiserver/node-session.lisp` | M | open |
 | W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | done: partial; API server spans over OTLP/gRPC, kubelet tracing is W99 |
@@ -608,6 +608,7 @@ count here.
 | [3715](https://kep.k8s.io/3715) | Elastic Indexed Jobs | **Code:** `batch-resources.lisp` `validate-job-completions-update`; `job-controller.lisp` `job-surplus-indexed-pods` removes Pods beyond the new completions. **Test:** `batch-resources-test.lisp` `indexed-jobs-scale-completions-only-in-tandem-with-parallelism` (validation only). |
 | [4009](https://kep.k8s.io/4009) | CDI devices from device plugins | `src/kubelet/device-plugins.lisp` `device-plugin-container-config` collects the CDI names from `Allocate` (checkpointed with it); `src/runtime/containerd/cri.lisp` passes them in CRI `cdi_devices`. **Test:** `cri-test.lisp` `cri-container-config-carries-dra-cdi-devices` covers the CRI message; the device plugin path is untested. |
 | [3762](https://kep.k8s.io/3762) | PV `lastPhaseTransitionTime` | Stamped at creation and when a `/status` write changes the phase without giving a new time (`src/resources/storage-api.lisp` `stamp-persistent-volume-phase-transition`), and on the controller's phase changes (`storage-controller.lisp` `storage-status`). **Test:** `storage-api-test.lisp` `persistent-volume-phase-transitions-are-timestamped`. |
+| [3836](https://kep.k8s.io/3836) | Ingress connectivity reliability | **Code:** `src/network/pod-host-ports.lisp` `start-proxy-health-server`, `proxy-health-response`: each node serves kube-proxy's `:10256` `/healthz` and `/livez` once it has applied its Service state; `/healthz` fails, with `nodeEligible: false`, while the control plane says the node is tainted `ToBeDeletedByClusterAutoscaler` (`control-plane-runtime.lisp` `node-proxy-ineligible-p`, a snapshot field). Per-Service health check node ports for `externalTrafficPolicy: Local` as before. **Tests:** `networking-test.lisp` `node-wide-proxy-health-follows-the-nodes-eligibility`; `node-session-test.lisp` `snapshots-tell-a-node-it-is-being-removed`. Nodes have no `deletionTimestamp` in gr8s, so the taint is the only signal. |
 
 ### Partial
 
@@ -619,9 +620,7 @@ count here.
 
 ### Missing
 
-| KEP | Title | Notes |
-|---|---|---|
-| [3836](https://kep.k8s.io/3836) | Ingress connectivity reliability | Per-Service health check node ports exist for `externalTrafficPolicy: Local` (`src/network/pod-host-ports.lisp` `health-check-response`), but there is no node-wide proxy health endpoint (kube-proxy's `:10256/healthz`, `/livez`) that fails while a node is being deleted or tainted `ToBeDeletedByClusterAutoscaler`. Matters only for external load balancers in front of nodes. |
+None.
 
 ### Not applicable
 

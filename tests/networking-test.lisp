@@ -676,14 +676,14 @@ A fixed or random port in the ephemeral range can already be taken on a shared h
     (is (null (funcall chooser #(198 51 100 4))))
     (is (equal '("10.0.1.1" . 80) (funcall chooser #(127 0 0 1))))))
 
-(defun http-get-status-line (port)
-  "Send a GET to 127.0.0.1:PORT and return the response's first line and its body."
+(defun http-get-status-line (port &optional (path "/healthz"))
+  "Send a GET for PATH to 127.0.0.1:PORT and return the response's first line and its body."
   (let ((socket (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
     (unwind-protect
          (progn
            (sb-bsd-sockets:socket-connect socket #(127 0 0 1) port)
            (let ((request (trivial-utf-8:string-to-utf-8-bytes
-                           (format nil "GET /healthz HTTP/1.1~C~CHost: x~C~C~C~C" #\Return #\Newline #\Return #\Newline #\Return #\Newline))))
+                           (format nil "GET ~A HTTP/1.1~C~CHost: x~C~C~C~C" path #\Return #\Newline #\Return #\Newline #\Return #\Newline))))
              (sb-bsd-sockets:socket-send socket request (length request)))
            (let ((buffer (make-array 4096 :element-type '(unsigned-byte 8))) (seen 0))
              (loop (multiple-value-bind (data length) (sb-bsd-sockets:socket-receive socket buffer (- 4096 seen))
@@ -1110,3 +1110,35 @@ A fixed or random port in the ephemeral range can already be taken on a shared h
     (gr8s.controllers::ensure-native-api-service store "192.0.2.10" 6443)
     (is (gr8s.controllers::native-api-service-labelled-p
          (gr8s.resources::get-core-resource store "services" "default" "kubernetes")))))
+
+;; KEP-3836: kube-proxy's node-wide health server. /healthz fails while the node is being
+;; taken out of service, so load balancers drain it; /livez says only that the proxy runs.
+(test node-wide-proxy-health-follows-the-nodes-eligibility
+  (is (equal "/livez" (gr8s.network::http-request-path
+                       (trivial-utf-8:string-to-utf-8-bytes (format nil "GET /livez?verbose HTTP/1.1~C~CHost: x~C~C" #\Return #\Newline #\Return #\Newline)))))
+  (let ((saved (list gr8s.network::*proxy-last-updated* gr8s.network::*node-proxy-eligible*))
+        (server (gr8s.network::start-proxy-health-server 0)))
+    (unwind-protect
+         (let ((port (nth-value 1 (sb-bsd-sockets:socket-name (gr8s.network::health-check-server-listener server)))))
+           ;; Not synced yet: neither answers healthy.
+           (setf gr8s.network::*proxy-last-updated* nil gr8s.network::*node-proxy-eligible* t)
+           (is (equal "HTTP/1.1 503 Service Unavailable" (http-get-status-line port "/healthz")))
+           (is (equal "HTTP/1.1 503 Service Unavailable" (http-get-status-line port "/livez")))
+           (setf gr8s.network::*proxy-last-updated* (get-universal-time))
+           (multiple-value-bind (status body) (http-get-status-line port "/healthz")
+             (is (equal "HTTP/1.1 200 OK" status))
+             (let ((json (com.inuoe.jzon:parse body)))
+               (is (eq t (gethash "nodeEligible" json)))
+               (is (search "+0000 UTC" (gethash "lastUpdated" json)))))
+           ;; Being removed: /healthz fails, /livez doesn't.
+           (setf gr8s.network::*node-proxy-eligible* nil)
+           (multiple-value-bind (status body) (http-get-status-line port "/healthz")
+             (is (equal "HTTP/1.1 503 Service Unavailable" status))
+             (is (null (gethash "nodeEligible" (com.inuoe.jzon:parse body)))))
+           (multiple-value-bind (status body) (http-get-status-line port "/livez")
+             (is (equal "HTTP/1.1 200 OK" status))
+             (is (null (nth-value 1 (gethash "nodeEligible" (com.inuoe.jzon:parse body))))))
+           (is (equal "HTTP/1.1 404 Not Found" (http-get-status-line port "/metrics"))))
+      (gr8s.network::stop-health-check-server server)
+      (setf gr8s.network::*proxy-last-updated* (first saved)
+            gr8s.network::*node-proxy-eligible* (second saved)))))

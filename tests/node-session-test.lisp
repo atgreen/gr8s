@@ -4612,3 +4612,19 @@ Returns the server's next message."
     (unwind-protect
          (is-true (tcp-nodelay-p (ag-grpc::server-socket (gr8s.raft.transport::raft-member-grpc-server member))))
       (gr8s.raft.transport::stop-raft-member member))))
+
+;; KEP-3836: the control plane tells a node it is being taken out of service.
+(test snapshots-tell-a-node-it-is-being-removed
+  (with-temporary-store (store path)
+    (values path)
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "n1-id" :name "n1" :pod-cidr "10.88.1.0/24"))
+    (is-false (gr8s.controllers::node-proxy-ineligible-p store "n1"))
+    (let ((before (gr8s.controllers::node-desired-state-snapshot store "n1")))
+      (is-false (slot-value before 'gr8s.node.v1::node-proxy-ineligible))
+      (setf (gr8s.model::node-record-taints (gr8s.controllers::get-node store "n1"))
+            (vector (gr8s.resources::core-object "key" "ToBeDeletedByClusterAutoscaler" "value" "1700000000" "effect" "NoSchedule")))
+      (let ((after (gr8s.controllers::node-desired-state-snapshot store "n1")))
+        (is-true (slot-value after 'gr8s.node.v1::node-proxy-ineligible))
+        ;; Not deduplicated away, and carried by a delta.
+        (is-false (gr8s.apiserver::same-node-non-discovery-content-p before after))
+        (is-true (slot-value (gr8s.apiserver::node-snapshot-delta before after) 'gr8s.node.v1::node-proxy-ineligible))))))

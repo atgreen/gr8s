@@ -229,6 +229,7 @@ complete snapshot to the next one."
                    'gr8s.node.v1::desired-state-snapshot
                    :revision (slot-value snapshot 'gr8s.node.v1::revision)
                    :gateway-dependency-revision (slot-value snapshot 'gr8s.node.v1::gateway-dependency-revision)
+                   :node-proxy-ineligible (slot-value snapshot 'gr8s.node.v1::node-proxy-ineligible)
                    :network (slot-value snapshot 'gr8s.node.v1::network)
                    :routes (slot-value snapshot 'gr8s.node.v1::routes)
                    :service-risk-grant-digest

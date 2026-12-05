@@ -59,6 +59,18 @@
                (gr8s.resources:stringify-to-utf-8-bytes object))
              (pod-referenced-resource-objects store pod)))))
 
+(defparameter +to-be-deleted-taint-key+ "ToBeDeletedByClusterAutoscaler"
+  "The taint the cluster autoscaler gives a node it is about to remove.")
+
+(defun node-proxy-ineligible-p (store node-name)
+  "True while NODE-NAME is being taken out of service, so that kube-proxy's /healthz on it
+fails and load balancers drain it (KEP-3836): it carries the cluster autoscaler's
+ToBeDeletedByClusterAutoscaler taint."
+  (let ((node (with-store-lock (store) (get-node-unlocked store node-name))))
+    (and node (some (lambda (taint) (equal +to-be-deleted-taint-key+ (gethash "key" taint)))
+                    (or (gr8s.model::node-record-taints node) #()))
+         t)))
+
 (defun node-desired-state-snapshot (store node-name &key excluded-uid)
   "Build NODE-NAME's desired-state snapshot from STORE: the service-discovery
    projection and a POD-ASSIGNMENT for each admitted Pod assigned to NODE-NAME,
@@ -68,6 +80,7 @@
    'gr8s.node.v1::desired-state-snapshot
    :service-discovery-objects-json discovery
    :gateway-dependency-revision dependency-revision
+   :node-proxy-ineligible (node-proxy-ineligible-p store node-name)
    :pods
    (mapcar
     (lambda (pod) (pod-assignment pod store))

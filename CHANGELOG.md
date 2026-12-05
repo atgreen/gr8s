@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- Every node now serves kube-proxy's node-wide health endpoints on port 10256
+  (KEP-3836). `/livez` reports whether the node's Service proxying has synced.
+  `/healthz` also returns 503, with `nodeEligible: false`, while the Node is tainted
+  `ToBeDeletedByClusterAutoscaler`, so external load balancers stop sending it
+  traffic before it goes. Previously nothing listened on that port.
+
 ## [v1.37.2-gr8s.27] — 2026-12-04
 
 ### Added
