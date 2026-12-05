@@ -64,10 +64,11 @@
              (setf (gethash key spec) (copy-core-object (gethash key (gethash "spec" object))))))
          (setf (gethash "spec" result) spec)
          ;; kube-proxy ignores a Service either label is on, and serves load balancer
-         ;; addresses; gr8s.io/registry marks the cluster's registry (podster-zouh).
+         ;; addresses; gr8s.io/registry marks the cluster's registry (podster-zouh),
+         ;; gr8s.io/s3 its S3 service (podster-0z5p).
          (let ((labels (gethash "labels" source)) (kept (core-object)))
            (dolist (key '("service.kubernetes.io/service-proxy-name" "service.kubernetes.io/headless"
-                          "gr8s.io/registry"))
+                          "gr8s.io/registry" "gr8s.io/s3"))
              (multiple-value-bind (value present) (and (hash-table-p labels) (gethash key labels))
                (when present (setf (gethash key kept) value))))
            (when (plusp (hash-table-count kept)) (setf (gethash "labels" metadata) kept)))

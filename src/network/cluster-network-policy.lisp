@@ -365,11 +365,20 @@ the node answers itself, never a resolver.")
   "The annotation on the registry Service naming what its certificate is verified as;
 by default the Service's own name, NAME.NAMESPACE.svc.")
 
-(defun cluster-registry-service (services)
-  "The Service among SERVICES labelled +REGISTRY-SERVICE-LABEL+ \"true\" with a
-ClusterIP, when it is the only one; else NIL. Anyone who may edit a Service in some
-namespace may label it, so a second labelled Service makes the name answer nothing
-rather than choose between them: it can break the name, never take it over."
+(defparameter +gr8-run-s3-host+ "s3.gr8s.internal"
+  "The name a gr8 run's fenced Pod reaches the cluster's S3 service by (podster-0z5p),
+as +GR8-RUN-REGISTRY-HOST+ the registry: the ClusterIP of the Service the
+administrator labels +S3-SERVICE-LABEL+, at its own ports. Plain HTTP only: a TLS
+connection to the name gets no upstream trust, so the proxy refuses it.")
+
+(defparameter +s3-service-label+ "gr8s.io/s3"
+  "The label, valued \"true\", that marks a Service as the cluster's S3 service.")
+
+(defun cluster-labelled-service (services label)
+  "The Service among SERVICES labelled LABEL \"true\" with a ClusterIP, when it is
+the only one; else NIL. Anyone who may edit a Service in some namespace may label
+it, so a second labelled Service makes the name answer nothing rather than choose
+between them: it can break the name, never take it over."
   (let ((labelled (remove-if-not
                    (lambda (service)
                      (let* ((metadata (gethash "metadata" service))
@@ -377,10 +386,20 @@ rather than choose between them: it can break the name, never take it over."
                             (spec (gethash "spec" service))
                             (address (and (hash-table-p spec) (gethash "clusterIP" spec))))
                        (and (hash-table-p labels)
-                            (equal "true" (gethash +registry-service-label+ labels))
+                            (equal "true" (gethash label labels))
                             (stringp address) (ignore-errors (ipv4-network-octets address)) t)))
                    services)))
     (and (= 1 (length labelled)) (first labelled))))
+
+(defun cluster-registry-service (services)
+  "The registry Service among SERVICES (podster-zouh): CLUSTER-LABELLED-SERVICE by
++REGISTRY-SERVICE-LABEL+."
+  (cluster-labelled-service services +registry-service-label+))
+
+(defun cluster-s3-service (services)
+  "The S3 Service among SERVICES (podster-0z5p): CLUSTER-LABELLED-SERVICE by
++S3-SERVICE-LABEL+."
+  (cluster-labelled-service services +s3-service-label+))
 
 (defun cluster-registry-address (service)
   "The address +GR8-RUN-REGISTRY-HOST+ stands at for registry SERVICE: its ClusterIP."

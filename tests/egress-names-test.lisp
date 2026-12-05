@@ -338,3 +338,50 @@ registry when LABELLED, annotated with SERVER-NAME when given."
       (is (equal "registry.lab.labdroid.net" (gethash "gr8s.io/registry-server-name" (gethash "annotations" public))))
       (is (= 1 (hash-table-count (gethash "labels" public))))
       (is (= 1 (hash-table-count (gethash "annotations" public)))))))
+
+;;; s3.gr8s.internal (podster-0z5p): the cluster's S3 service, by the administrator's
+;;; label as the registry is, for multigr8's buckets; plain HTTP only.
+
+(defun s3-test-service (name namespace address &key (labelled t))
+  (let ((service (registry-test-service name namespace address :labelled nil)))
+    (when labelled
+      (setf (gethash "labels" (gethash "metadata" service)) (gr8s.resources::core-object "gr8s.io/s3" "true")))
+    service))
+
+(test s3-gr8s-internal-follows-the-labelled-service-and-fails-closed
+  (with-temporary-store (store path)
+    (declare (ignorable path))
+    (gr8s.resources::ensure-default-service-cidr store)
+    (let* ((now 1000)
+           (resolved '())
+           (runtime (gr8s.agent::%make-node-runtime :runtime t :store store))
+           (table (gr8s.network::make-egress-name-table
+                   :clock (lambda () now)
+                   :fixed (lambda (name) (gr8s.agent::node-runtime-fixed-name runtime name))
+                   :resolve (lambda (name) (push name resolved) (values '("93.184.216.34") 30 0)))))
+      (is (equal '(nil 3) (multiple-value-list (gr8s.network::egress-name-answer table "s3.gr8s.internal"))))
+      ;; The registry's label doesn't make an S3 service, nor the reverse.
+      (gr8s.resources::create-core-resource store "services" (registry-test-service "zot" "registry" "10.96.0.20") "registry")
+      (incf now 31)
+      (is (equal '(nil 3) (multiple-value-list (gr8s.network::egress-name-answer table "s3.gr8s.internal"))))
+      (gr8s.resources::create-core-resource store "services" (s3-test-service "rustfs" "rustfs" "10.96.0.15") "rustfs")
+      (incf now 31)
+      (multiple-value-bind (address ttl) (gr8s.network::egress-name-answer table "S3.gr8s.internal.")
+        (is (gr8s.network::egress-synthetic-address-p address))
+        (is (plusp ttl))
+        (multiple-value-bind (name addresses) (gr8s.network::egress-name-for-connect table address)
+          (is (equal "s3.gr8s.internal" name))
+          (is (equal '("10.96.0.15") addresses))))
+      ;; A second labelled Service: no answer, rather than either.
+      (gr8s.resources::create-core-resource store "services" (s3-test-service "minio" "tools" "10.96.0.16") "tools")
+      (incf now 31)
+      (is (equal '(nil 3) (multiple-value-list (gr8s.network::egress-name-answer table "s3.gr8s.internal"))))
+      (is (null resolved))
+      ;; Over TLS it has no upstream trust, so the proxy refuses it.
+      (is (equal '("s3.gr8s.internal" nil)
+                 (multiple-value-list (gr8s.agent::node-runtime-cluster-upstream runtime "10.80.0.5" "s3.gr8s.internal")))))))
+
+(test a-nodes-copy-of-a-service-keeps-the-s3-label
+  (let ((public (gr8s.kubelet::service-discovery-public-object (s3-test-service "rustfs" "rustfs" "10.96.0.15"))))
+    (is (equal "true" (gethash "gr8s.io/s3" (gethash "labels" (gethash "metadata" public)))))
+    (is (eq public (gr8s.network::cluster-s3-service (list public))))))
