@@ -287,16 +287,31 @@ can't create the ring still runs; it just has no flow events."
   (trivial-utf-8:string-to-utf-8-bytes (format nil "{\"replayDone\":true}~%"))
   "The line a followed flow stream sends once the recent events are out (podster-83u4).")
 
-(defun send-flow-records (collector follow send finished-p &key replay-marker)
+(defun flow-line-selector (namespace addresses)
+  "A predicate keeping the flow lines that could be NAMESPACE's once the control plane has
+named their peers: those of its Pods, or with a Pod or peer address in ADDRESSES. NIL,
+keeping every line, without NAMESPACE."
+  (when (plusp (length namespace))
+    (let ((known (make-hash-table :test #'equal)))
+      (dolist (address addresses) (setf (gethash address known) t))
+      (lambda (line)
+        (let ((flow (ignore-errors (com.inuoe.jzon:parse line))))
+          ;; A line this node can't read is the control plane's to judge.
+          (or (not (hash-table-p flow))
+              (equal namespace (gethash "namespace" flow))
+              (gethash (gethash "podAddress" flow) known)
+              (gethash (gethash "peerAddress" flow) known)))))))
+
+(defun send-flow-records (collector follow send finished-p &key replay-marker keep)
   "Call SEND with the recent events' lines, then with FOLLOW the new ones, until
 FINISHED-P is true or the collector stops; with REPLAY-MARKER, +FLOW-REPLAY-DONE-LINE+
 between the two. Each call carries one or more whole lines. SEND returns NIL to stop
-early."
+early. KEEP, when given, chooses the lines sent."
   (let ((next 0) (replayed nil))
     (loop
       (multiple-value-bind (lines count) (flow-records-since collector next)
         (setf next count)
-        (dolist (batch (flow-record-batches lines))
+        (dolist (batch (flow-record-batches (if keep (remove-if-not keep lines) lines)))
           (unless (funcall send batch)
             (return-from send-flow-records))))
       (unless follow (return))
@@ -313,8 +328,8 @@ early."
         (return))
       (sleep +flow-follow-linger-seconds+))))
 
-(defun run-node-flows-operation (operation collector follow)
-  "Send the recent flow events, then with FOLLOW new ones, until the operation ends."
+(defun run-node-flows-operation (operation collector follow &optional keep)
+  "Send the recent flow events KEEP chooses, then with FOLLOW new ones, until the operation ends."
   (handler-case
       (progn
         (send-flow-records
@@ -325,7 +340,7 @@ early."
              t))
          (lambda () (node-exec-operation-finished-p operation))
          ;; The control plane passes it on only to a reader that asks.
-         :replay-marker t)
+         :replay-marker t :keep keep)
         (finish-node-exec-operation operation))
     (error (condition)
       (finish-node-exec-operation operation :error (princ-to-string condition)))))
@@ -341,8 +356,13 @@ early."
       (setf (node-exec-operation-thread operation)
             (bt:make-thread
              (lambda ()
-               (run-node-flows-operation operation collector
-                                         (slot-value request 'gr8s.node.v1::flows-follow)))
+               (let ((follow (slot-value request 'gr8s.node.v1::flows-follow)))
+                 (run-node-flows-operation
+                  operation collector follow
+                  ;; A follower's namespace gains Pods whose addresses it wasn't given.
+                  (unless follow
+                    (flow-line-selector (slot-value request 'gr8s.node.v1::namespace)
+                                        (slot-value request 'gr8s.node.v1::flows-addresses))))))
              :name "gr8s flow stream"))
       operation)))
 

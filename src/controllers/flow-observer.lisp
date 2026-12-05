@@ -127,7 +127,7 @@ their times in one fixed form, so the strings order as the times do."
     (or (null since) (not (stringp time)) (string> time since))))
 
 (defun observe-cluster-flows (runtime function &key follow nodes (stop-p (constantly nil))
-                                                    (resume-seconds 2) replay-markers)
+                                                    (resume-seconds 2) replay-markers namespace)
   "Call FUNCTION with each flow event, as a JSON object, from every node in NODES (by default
 every node that runs workloads): their recent events, then with FOLLOW new ones until STOP-P
 answers true. FUNCTION is never called from two threads at once. A node that can't stream
@@ -137,13 +137,19 @@ RESUME-SECONDS, its events resuming after the last one delivered (podster-v7sj):
 keep the stream open, so its reader would otherwise never see that node again. With
 REPLAY-MARKERS, FUNCTION also gets {\"node\": NAME, \"replayDone\": true} once a followed
 node has sent its recent events (podster-83u4): a reader can't otherwise tell them from
-new ones. A node from before markers sends none."
+new ones. A node from before markers sends none. Without FOLLOW, NAMESPACE has the nodes
+send only the events that could be its (podster-qw3h); FUNCTION may still get others,
+from a node from before that, so a reader filters as before."
   (let* ((store (control-plane-runtime-store runtime))
          (names (or nodes (loop for node in (list-nodes store)
                                 unless (node-record-api-only node) collect (node-record-name node))))
          (lock (bt:make-lock "gr8s flow observer"))
          (context (make-flow-context store))
-         (context-time (get-internal-real-time)))
+         (context-time (get-internal-real-time))
+         (addresses (when (and namespace (not follow))
+                      (loop for pod in (append (flow-context-pods context) (flow-context-host-pods context))
+                            when (equal namespace (gr8s.network::np-pod-namespace pod))
+                              append (gr8s.network::np-pod-addresses pod)))))
     (flet ((deliver (object)
              (bt:with-lock-held (lock)
                ;; Pods and policies change while a follower watches; look again now and then.
@@ -164,7 +170,10 @@ new ones. A node from before markers sends none."
                                      (let ((session nil))
                                        (handler-case
                                            (progn
-                                             (setf session (start-control-plane-flows-session runtime name :follow follow))
+                                             (setf session (start-control-plane-flows-session
+                                                                          runtime name :follow follow
+                                                                          :namespace (unless follow namespace)
+                                                                          :addresses addresses))
                                              (flow-session-lines
                                               runtime session
                                               (lambda (line)

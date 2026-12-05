@@ -393,9 +393,10 @@ client holds the node back instead of its output piling up here."
        :stdin stdin :stdout stdout :stderr stderr :tty tty
        :acknowledges-output t)))))
 
-(defun start-control-plane-flows-session (runtime node-name &key follow)
+(defun start-control-plane-flows-session (runtime node-name &key follow namespace addresses)
   "Ask NODE-NAME for its recent flow events, and with FOLLOW its new ones, returning an exec
-session whose STDOUT carries one JSON object per line."
+session whose STDOUT carries one JSON object per line. Without FOLLOW, NAMESPACE and its
+Pods' ADDRESSES let the node send only the events that could be that namespace's."
   (make-control-plane-exec-session
    (queue-node-operation
     (control-plane-runtime-node-server runtime)
@@ -405,6 +406,8 @@ session whose STDOUT carries one JSON object per line."
      :operation-id (generate-uid)
      :kind gr8s.node.v1::+operationkind-operation_kind_flows+
      :flows-follow follow
+     :namespace (or namespace "")
+     :flows-addresses addresses
      :acknowledges-output t))))
 
 (defmethod runtime-start-exec-session

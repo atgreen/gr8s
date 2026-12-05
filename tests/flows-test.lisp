@@ -46,6 +46,28 @@
                batches))
     (is (null (gr8s.agent::flow-record-batches nil)))))
 
+(test a-node-sends-only-the-flows-that-could-be-a-namespaces
+  (flet ((line (&rest fields)
+           (gr8s.resources:stringify-to-utf-8-bytes (apply #'gr8s.resources::core-object fields))))
+    (let ((keep (gr8s.agent::flow-line-selector "shop" '("10.88.7.4"))))
+      (is-true (funcall keep (line "namespace" "shop" "pod" "cart-0")))
+      (is-true (funcall keep (line "podAddress" "10.88.7.4"))
+               "a flow whose Pod the node couldn't name, at one of the namespace's addresses")
+      (is-true (funcall keep (line "namespace" "data" "peerAddress" "10.88.7.4"))
+               "a flow whose peer the control plane will name as the namespace's")
+      (is-false (funcall keep (line "namespace" "data" "podAddress" "10.88.9.3" "peerAddress" "192.0.2.1")))
+      (is-true (funcall keep (trivial-utf-8:string-to-utf-8-bytes "not json"))
+               "a line the node can't read is left to the control plane"))
+    (is (null (gr8s.agent::flow-line-selector "" '("10.88.7.4"))) "without a namespace, every line goes")
+    (let ((collector (gr8s.agent::%make-flow-collector nil "worker" (constantly nil)))
+          (sent nil))
+      (dolist (namespace '("shop" "data" "shop"))
+        (gr8s.agent::note-flow-object collector (gr8s.resources::core-object "namespace" namespace "time" "t")))
+      (gr8s.agent::send-flow-records collector nil (lambda (batch) (push batch sent) t) (constantly t)
+                                     :keep (gr8s.agent::flow-line-selector "shop" nil))
+      (is (= 2 (count #\Newline (trivial-utf-8:utf-8-bytes-to-string
+                                 (apply #'concatenate '(vector (unsigned-byte 8)) sent))))))))
+
 (test an-agent-flow-names-its-local-pod
   (let ((object (gr8s.agent::flow-record-object
                  (test-flow-record) "worker-a"
@@ -184,6 +206,26 @@
                                                :nodes '("worker-forward"))
       (is (= 1 (length seen)))
       (is (search "doesn't collect flow events" (gethash "error" (first seen)))))))
+
+(test a-namespaces-flows-are-chosen-on-the-node
+  (with-forwarding-agent (runtime pod listener node-runtime)
+    (values pod listener)
+    (let ((collector (gr8s.agent::%make-flow-collector nil "worker-forward" (constantly nil)))
+          (seen nil))
+      (setf (gr8s.agent::node-runtime-flow-collector node-runtime) collector)
+      (loop for namespace in '("shop" "data" "shop" "data")
+            for second from 1
+            do (gr8s.agent::note-flow-object
+                collector (gr8s.resources::core-object "namespace" namespace
+                                                       "time" (format nil "2026-12-05T00:00:0~DZ" second))))
+      ;; The observer doesn't filter; whatever arrives is what the node chose to send.
+      (gr8s.controllers::observe-cluster-flows runtime (lambda (flow) (push flow seen))
+                                               :nodes '("worker-forward") :namespace "shop")
+      (is (equal '("shop" "shop") (mapcar (lambda (flow) (gethash "namespace" flow)) seen)))
+      (setf seen nil)
+      (gr8s.controllers::observe-cluster-flows runtime (lambda (flow) (push flow seen))
+                                               :nodes '("worker-forward"))
+      (is (= 4 (length seen)) "without a namespace the node sends every event"))))
 
 (test a-follower-asking-for-markers-learns-when-each-nodes-replay-is-done
   ;; A follower gets a node's recent events before its new ones, and couldn't tell

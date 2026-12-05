@@ -601,6 +601,10 @@ message OperationRequest {
   uint64 log_start_offset = 26;
   // UPGRADE: the signed release artifact, REGISTRY/REPOSITORY:TAG or @sha256:DIGEST.
   string upgrade_reference = 27;
+  // FLOWS without flows_follow, with namespace set: send only the events of that
+  // namespace's Pods, or whose Pod or peer address is one of these, the namespace's
+  // Pods' addresses. An older node ignores them and sends every event.
+  repeated string flows_addresses = 28;
 }
 
 message OperationInput {
