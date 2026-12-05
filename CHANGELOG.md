@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.27] — 2026-12-04
+
 ### Added
 
 - A node can be added by pasting one command. Create a `NodeJoin`
@@ -2687,7 +2689,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.26...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.27...HEAD
+[v1.37.2-gr8s.27]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.26...v1.37.2-gr8s.27
 [v1.37.2-gr8s.26]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.25...v1.37.2-gr8s.26
 [v1.37.2-gr8s.25]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.24...v1.37.2-gr8s.25
 [v1.37.2-gr8s.24]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.23...v1.37.2-gr8s.24
