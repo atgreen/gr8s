@@ -501,7 +501,10 @@ so a client's affinity survives unrelated changes."
 (defstruct health-check-server
   "A healthCheckNodePort listener answering, as kube-proxy does, whether this node has ready
 endpoints for one externalTrafficPolicy Local LoadBalancer Service."
-  listener thread (stopping nil) (namespace "") (name "") (count 0))
+  listener thread (stopping nil) (namespace "") (name "") (count 0)
+  ;; When set, a function of the request's path returning the response octets, which
+  ;; answers instead of the Service's count (the node-wide proxy health server).
+  respond)
 
 (defun health-check-response (namespace name count)
   "The HTTP response kube-proxy's service health server writes for a Service with COUNT local ready endpoints."
@@ -528,17 +531,81 @@ endpoints for one externalTrafficPolicy Local LoadBalancer Service."
                         (when (or (null length) (zerop length)) (return))
                         (incf seen length)
                         (when (search #(13 10 13 10) buffer :end2 seen) (return))))
-             (let ((response (health-check-response (health-check-server-namespace server)
-                                                    (health-check-server-name server)
-                                                    (health-check-server-count server)))
+             (let ((response (if (health-check-server-respond server)
+                                 (funcall (health-check-server-respond server)
+                                          (http-request-path (subseq buffer 0 seen)))
+                                 (health-check-response (health-check-server-namespace server)
+                                                        (health-check-server-name server)
+                                                        (health-check-server-count server))))
                    (sent 0))
                (loop while (< sent (length response))
                      do (incf sent (sb-bsd-sockets:socket-send client (subseq response sent) (- (length response) sent))))))
          (error () nil))
     (ignore-errors (sb-bsd-sockets:socket-close client))))
 
-(defun start-health-check-server (port)
-  "Listen for health checks on every address at PORT."
+(defun http-request-path (octets)
+  "The path of the HTTP request whose head is OCTETS, without its query, or \"/\"."
+  (let* ((head (map 'string #'code-char octets))
+         (line (subseq head 0 (or (position #\Return head) (length head))))
+         (parts (uiop:split-string line :separator " "))
+         (target (or (second parts) "/")))
+    (subseq target 0 (or (position #\? target) (length target)))))
+
+;;; Node-wide proxy health (KEP-3836): kube-proxy's healthz server, by default on port
+;;; 10256. /healthz is 503 while the node is being taken out of service, which external
+;;; load balancers check to stop sending it traffic; /livez says only whether the proxy runs.
+
+(defparameter *proxy-healthz-port* 10256
+  "Where the node-wide proxy health server listens, as kube-proxy's healthzBindAddress.")
+
+(defvar *proxy-last-updated* nil
+  "When the node last applied its desired Service state, or NIL before it first has.")
+
+(defvar *node-proxy-eligible* t
+  "NIL while the control plane says this node is being removed (tainted ToBeDeletedByClusterAutoscaler).")
+
+(defun proxy-health-time (universal-time)
+  "UNIVERSAL-TIME as Go prints a UTC time.Time, as kube-proxy's response quotes it."
+  (multiple-value-bind (second minute hour day month year) (decode-universal-time universal-time 0)
+    (format nil "~4,'0D-~2,'0D-~2,'0D ~2,'0D:~2,'0D:~2,'0D +0000 UTC" year month day hour minute second)))
+
+(defun proxy-health-response (path &key (now (get-universal-time)))
+  "kube-proxy's answer to PATH: /healthz healthy only while the proxy has synced and the node
+is eligible, /livez while the proxy has synced, anything else 404."
+  (let* ((updated *proxy-last-updated*)
+         (synced (not (null updated)))
+         (livez (equal path "/livez")))
+    (flet ((reply (status body &optional (type "application/json"))
+             (trivial-utf-8:string-to-utf-8-bytes
+              (format nil "HTTP/1.1 ~A~C~CContent-Type: ~A~C~CX-Content-Type-Options: nosniff~C~CContent-Length: ~D~C~CConnection: close~C~C~C~C~A"
+                      status #\Return #\Newline type #\Return #\Newline #\Return #\Newline
+                      (length (trivial-utf-8:string-to-utf-8-bytes body)) #\Return #\Newline
+                      #\Return #\Newline #\Return #\Newline body))))
+      (cond
+        ((not (member path '("/healthz" "/livez") :test #'equal))
+         (reply "404 Not Found" (format nil "404 page not found~%") "text/plain; charset=utf-8"))
+        (t
+         (let* ((healthy (and synced (or livez *node-proxy-eligible*)))
+                ;; As kube-proxy: a healthy answer gives the current time as lastUpdated.
+                (last (proxy-health-time (if (or healthy (null updated)) now updated)))
+                (current (proxy-health-time now)))
+           (reply (if healthy "200 OK" "503 Service Unavailable")
+                  (if livez
+                      (format nil "{\"lastUpdated\": ~S,\"currentTime\": ~S}" last current)
+                      (format nil "{\"lastUpdated\": ~S,\"currentTime\": ~S, \"nodeEligible\": ~:[false~;true~]}"
+                              last current *node-proxy-eligible*)))))))))
+
+(defun start-proxy-health-server (&optional (port *proxy-healthz-port*))
+  "Serve kube-proxy's node-wide /healthz and /livez on PORT, or return NIL, saying why, when
+it can't listen there."
+  (handler-case (start-health-check-server port :respond #'proxy-health-response)
+    (error (condition)
+      (format *error-output* "gr8s proxy health server on port ~D is off: ~A~%" port condition)
+      nil)))
+
+(defun start-health-check-server (port &key respond)
+  "Listen for health checks on every address at PORT, answered by RESPOND, a function of the
+request path, when given."
   (let ((listener (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp)))
     (handler-case
         (progn
@@ -549,7 +616,7 @@ endpoints for one externalTrafficPolicy Local LoadBalancer Service."
       (error (condition)
         (ignore-errors (sb-bsd-sockets:socket-close listener))
         (error condition)))
-    (let ((server (make-health-check-server :listener listener)))
+    (let ((server (make-health-check-server :listener listener :respond respond)))
       (setf (health-check-server-thread server)
             (bt:make-thread
              (lambda ()

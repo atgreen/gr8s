@@ -105,6 +105,9 @@
   ;; Listening Service node ports by (protocol ip . port), likewise.
   (node-port-forwarders (make-hash-table :test #'equal))
   (health-check-servers (make-hash-table))
+  ;; kube-proxy's node-wide /healthz and /livez (KEP-3836), started with the first
+  ;; convergence; :off when its port couldn't be had.
+  (proxy-health-server nil)
   ;; Gateway API L7 proxy listeners, reconciled from stored Gateway/HTTPRoute
   ;; objects. NIL until the first reconcile creates it.
   gateway-controller
@@ -1686,6 +1689,9 @@ health-check servers and runtime deletions."
     (stop-host-port-forwarders (node-runtime-host-port-forwarders node-runtime))
     (stop-host-port-forwarders (node-runtime-node-port-forwarders node-runtime))
     (stop-health-check-servers (node-runtime-health-check-servers node-runtime))
+    (let ((proxy-health (node-runtime-proxy-health-server node-runtime)))
+      (when (gr8s.network::health-check-server-p proxy-health) (gr8s.network::stop-health-check-server proxy-health))
+      (setf (node-runtime-proxy-health-server node-runtime) nil))
     (when (node-runtime-wireguard-path-telemetry node-runtime)
       (stop-wireguard-path-telemetry-dataplane
        (node-runtime-wireguard-path-telemetry node-runtime))
@@ -2911,7 +2917,14 @@ or Gateway listeners did not converge, so the revision is retried."
                                                                  (node-runtime-runtime node-runtime))))
                   (converge-health-check-servers (node-runtime-health-check-servers node-runtime)
                                                  (node-runtime-store node-runtime)
-                                                 :node-name (node-runtime-node-name node-runtime)))
+                                                 :node-name (node-runtime-node-name node-runtime))
+                  ;; The proxy has synced: kube-proxy's health server says so from now on, and
+                  ;; whether the control plane is taking this node out of service.
+                  (setf gr8s.network::*node-proxy-eligible* (not (slot-value snapshot 'gr8s.node.v1::node-proxy-ineligible))
+                        gr8s.network::*proxy-last-updated* (get-universal-time))
+                  (unless (node-runtime-proxy-health-server node-runtime)
+                    (setf (node-runtime-proxy-health-server node-runtime)
+                          (or (gr8s.network::start-proxy-health-server) :off))))
               (error (condition)
                 (setf convergence-ready nil)
                 (format *error-output* "gr8s: node port convergence failed: ~A~%" condition)))

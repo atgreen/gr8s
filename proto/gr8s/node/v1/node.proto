@@ -460,6 +460,10 @@ message DesiredStateSnapshot {
   // Process-local control-plane dependency fence for Gateway delta delivery.
   // This does not replace node revision or Service risk acknowledgements.
   uint64 gateway_dependency_revision = 11;
+  // True while this node is being taken out of service (tainted
+  // ToBeDeletedByClusterAutoscaler), so its node-wide proxy /healthz fails, as
+  // kube-proxy's does (KEP-3836). Always complete, deltas included.
+  bool node_proxy_ineligible = 12;
 }
 
 message PodAssignment {
