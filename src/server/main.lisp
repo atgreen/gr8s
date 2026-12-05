@@ -3701,6 +3701,8 @@ between later ones. An ordinary restart recovers within the first.")
   (setf gr8s.otel::*apiserver-tracing* (getf options :tracing-configuration))
   ;; KEP-3331: bearer JWTs from the issuers --authentication-config lists authenticate.
   (setf gr8s.resources::*jwt-authenticators* (getf options :jwt-authenticators))
+  (when (getf options :authentication-config)
+    (gr8s.resources::start-authentication-config-reloader (getf options :authentication-config)))
   (let* ((address (getf options :listen))
          (port (getf options :port))
          ;; The admin API (ADDRESS:PORT above, e.g. a loopback port reached over

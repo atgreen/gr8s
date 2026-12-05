@@ -168,6 +168,12 @@ external OIDC issuers authenticate. For each issuer:
 - CEL can also add `extra` fields, check claims (`claimValidationRules`) and check
   the mapped `user` (`userValidationRules`).
 
+Its `anonymous` section lets unauthenticated requests through as `system:anonymous`,
+either everywhere or to the paths its `conditions` name; RBAC still decides what they
+may do. Without that section gr8s refuses unauthenticated requests, which is stricter
+than upstream's default. The file is checked every minute and reloaded when it
+changes; an invalid change is logged and the running configuration kept.
+
 `gr8s serve --tracing-config-file FILE` turns on API server tracing, as
 kube-apiserver's flag does. FILE is a `TracingConfiguration`
 (`apiserver.config.k8s.io/v1`) naming an OTLP/gRPC collector `endpoint` (default

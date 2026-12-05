@@ -97,6 +97,40 @@ claim and expression exclusive, a prefix required with a claim and refused with 
       (write-string pem out))
     path))
 
+(defvar *authentication-anonymous* nil
+  "What --authentication-config allows unauthenticated requests: NIL, the default here, refuses
+them; :all lets every path through as system:anonymous; a list of paths lets just those.")
+
+(defun parse-authentication-anonymous (anonymous)
+  "The anonymous section, checked as upstream checks it: conditions only when enabled, each a
+unique non-empty path."
+  (cond
+    ((null anonymous) nil)
+    ((not (hash-table-p anonymous)) (authentication-config-error "anonymous: must be an object"))
+    (t
+     (let ((enabled (eq t (gethash "enabled" anonymous)))
+           (conditions (let ((value (gethash "conditions" anonymous))) (if (vectorp value) (coerce value 'list) nil))))
+       (when (and conditions (not enabled))
+         (authentication-config-error "anonymous.conditions: Invalid value: enabled should be set to true when conditions are defined"))
+       (let ((paths (loop for condition in conditions
+                          for index from 0
+                          for path = (and (hash-table-p condition) (gethash "path" condition))
+                          do (unless (and (stringp path) (plusp (length path)))
+                               (authentication-config-error "anonymous.conditions[~D].path: Required value" index))
+                          collect path)))
+         (when (/= (length paths) (length (remove-duplicates paths :test #'string=)))
+           (authentication-config-error "anonymous.conditions: Duplicate value"))
+         (cond ((not enabled) nil)
+               (paths paths)
+               (t :all)))))))
+
+(defun anonymous-identity-for (path)
+  "The system:anonymous identity when --authentication-config allows unauthenticated requests to
+PATH, as upstream's anonymous authenticator gives it; NIL otherwise."
+  (let ((allowed *authentication-anonymous*))
+    (when (or (eq allowed :all) (and (listp allowed) (member path allowed :test #'string=)))
+      (make-api-user-identity :username "system:anonymous" :groups (vector "system:unauthenticated")))))
+
 (defun parse-authentication-configuration (object)
   "The JWT-ISSUER list in the decoded AuthenticationConfiguration OBJECT, checked as upstream's
 ValidateAuthenticationConfiguration checks it, CEL expressions compiled; signals an error naming
@@ -107,8 +141,7 @@ what is wrong."
                                  +authentication-config-api-versions+))
   (unless (equal "AuthenticationConfiguration" (gethash "kind" object))
     (authentication-config-error "kind ~S must be AuthenticationConfiguration" (gethash "kind" object)))
-  (when (gethash "anonymous" object)
-    (authentication-config-error "anonymous: not supported yet"))
+  (setf *authentication-anonymous* (parse-authentication-anonymous (gethash "anonymous" object)))
   (flet ((array-of (value) (if (vectorp value) value #())))
     (let ((seen '()))
       (loop for entry across (array-of (gethash "jwt" object))
@@ -191,7 +224,8 @@ what is wrong."
                                                  (gethash "message" rule))))))))))
 
 (defun load-authentication-configuration-file (path)
-  "The JWT issuers in the YAML or JSON AuthenticationConfiguration at PATH."
+  "The JWT issuers in the YAML or JSON AuthenticationConfiguration at PATH; its anonymous section
+goes to *AUTHENTICATION-ANONYMOUS*."
   (parse-authentication-configuration
    (handler-case (parse-yaml (uiop:read-file-string path))
      (kubernetes-error (condition)
@@ -216,10 +250,11 @@ what is wrong."
       ((equal "RSA" (gethash "kty" jwk))
        (let ((n (integer "n")) (e (integer "e")))
          (and n e (list :rsa n e))))
-      ((and (equal "EC" (gethash "kty" jwk)) (equal "P-256" (gethash "crv" jwk)))
-       (let ((x (base64url-decode (gethash "x" jwk ""))) (y (base64url-decode (gethash "y" jwk ""))))
-         (and (= 32 (length x)) (= 32 (length y))
-              (list :ec256 (concatenate '(vector (unsigned-byte 8)) #(4) x y))))))))
+      ((and (equal "EC" (gethash "kty" jwk)) (member (gethash "crv" jwk) '("P-256" "P-384") :test #'equal))
+       (let ((x (base64url-decode (gethash "x" jwk ""))) (y (base64url-decode (gethash "y" jwk "")))
+             (size (if (equal "P-256" (gethash "crv" jwk)) 32 48)))
+         (and (= size (length x)) (= size (length y))
+              (list (if (= size 32) :ec256 :ec384) (concatenate '(vector (unsigned-byte 8)) #(4) x y))))))))
 
 (defun fetch-jwt-issuer-keys (issuer)
   "ISSUER's keys by ID, from its discovery document's jwks_uri."
@@ -277,6 +312,45 @@ what is wrong."
                 (ironclad:constant-time-equal (coerce (subseq encoded (+ 3 padding)) '(simple-array (unsigned-byte 8) (*)))
                                               (coerce expected '(simple-array (unsigned-byte 8) (*)))))))))
 
+(defun mgf1 (digest-name seed length)
+  "LENGTH octets of the MGF1 mask of SEED with DIGEST-NAME (RFC 8017 B.2.1)."
+  (let ((output (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+    (loop for counter from 0
+          while (< (length output) length)
+          do (loop for octet across (ironclad:digest-sequence
+                                     digest-name (concatenate '(vector (unsigned-byte 8)) seed
+                                                              (ironclad:integer-to-octets counter :n-bits 32)))
+                   do (vector-push-extend octet output)))
+    (subseq output 0 length)))
+
+(defun rsa-pss-verify-p (n e digest-name message signature)
+  "True when SIGNATURE is MESSAGE's RSASSA-PSS signature under (N, E), with MGF1 over DIGEST-NAME
+and a salt as long as the digest, as JWA's PS256, PS384 and PS512 use (RFC 8017 9.1.2)."
+  (let* ((mod-bits (integer-length n))
+         (em-bits (1- mod-bits))
+         (em-length (ceiling em-bits 8))
+         (h-length (ironclad:digest-length digest-name)))
+    (and (= (length signature) (ceiling mod-bits 8))
+         (>= em-length (+ h-length h-length 2))
+         (let* ((em (ironclad:integer-to-octets
+                     (ironclad:expt-mod (ironclad:octets-to-integer signature) e n) :n-bits (* 8 em-length)))
+                (masked (subseq em 0 (- em-length h-length 1)))
+                (h (subseq em (- em-length h-length 1) (1- em-length)))
+                (db (map '(vector (unsigned-byte 8)) #'logxor masked (mgf1 digest-name h (length masked))))
+                (zeros (- em-length h-length h-length 2))
+                (top-bits (- (* 8 em-length) em-bits)))
+           (and (= #xbc (aref em (1- em-length)))
+                (zerop (ash (aref masked 0) (- (- 8 top-bits))))
+                (progn (setf (aref db 0) (logand (aref db 0) (ash #xff (- top-bits)))) t)
+                (every #'zerop (subseq db 0 zeros))
+                (= 1 (aref db zeros))
+                (let ((salt (subseq db (1+ zeros))))
+                  (ironclad:constant-time-equal
+                   (coerce h '(simple-array (unsigned-byte 8) (*)))
+                   (ironclad:digest-sequence
+                    digest-name (concatenate '(vector (unsigned-byte 8)) (make-array 8 :initial-element 0)
+                                             (ironclad:digest-sequence digest-name message) salt)))))))))
+
 (defun jws-signature-valid-p (alg key message signature)
   "True when SIGNATURE is MESSAGE's ALG signature under KEY, an entry of JWK-PUBLIC-KEY."
   (let ((message (coerce message '(simple-array (unsigned-byte 8) (*))))
@@ -287,9 +361,16 @@ what is wrong."
         (rsa-pkcs1-verify-p (second key) (third key)
                             (cdr (assoc alg '(("RS256" . :sha256) ("RS384" . :sha384) ("RS512" . :sha512)) :test #'equal))
                             message signature))
+       ((and (eq :rsa (first key)) (member alg '("PS256" "PS384" "PS512") :test #'equal))
+        (rsa-pss-verify-p (second key) (third key)
+                          (cdr (assoc alg '(("PS256" . :sha256) ("PS384" . :sha384) ("PS512" . :sha512)) :test #'equal))
+                          message signature))
        ((and (eq :ec256 (first key)) (equal alg "ES256") (= 64 (length signature)))
         (ironclad:verify-signature (ironclad:make-public-key :secp256r1 :y (coerce (second key) '(simple-array (unsigned-byte 8) (*))))
-                                   (ironclad:digest-sequence :sha256 message) signature))))))
+                                   (ironclad:digest-sequence :sha256 message) signature))
+       ((and (eq :ec384 (first key)) (equal alg "ES384") (= 96 (length signature)))
+        (ironclad:verify-signature (ironclad:make-public-key :secp384r1 :y (coerce (second key) '(simple-array (unsigned-byte 8) (*))))
+                                   (ironclad:digest-sequence :sha384 message) signature))))))
 
 ;;; Tokens
 
@@ -383,6 +464,39 @@ does, or NIL."
                          (realp exp) (< now exp)
                          (or (null nbf) (and (realp nbf) (>= now nbf))))
                 (jwt-issuer-identity issuer claims)))))))))
+
+(defparameter +authentication-config-reload-seconds+ 60
+  "How often --authentication-config is checked for changes, as kube-apiserver reloads it.")
+
+(defun reload-authentication-configuration (path last-text)
+  "Read PATH again and, when its text changed from LAST-TEXT and it is valid, install it as the
+running configuration. Returns the text now in force; an invalid change is reported and the
+configuration already running kept, as kube-apiserver keeps it."
+  (let ((text (ignore-errors (uiop:read-file-string path))))
+    (if (or (null text) (equal text last-text))
+        last-text
+        (let ((anonymous *authentication-anonymous*))
+          (handler-case
+              (let ((issuers (parse-authentication-configuration
+                              (handler-case (parse-yaml text)
+                                (kubernetes-error (condition)
+                                  (authentication-config-error "~A: ~A" path (kubernetes-error-message condition)))))))
+                (setf *jwt-authenticators* issuers)
+                (format *error-output* "gr8s: reloaded authentication configuration ~A~%" path)
+                text)
+            (error (condition)
+              (setf *authentication-anonymous* anonymous)
+              (format *error-output* "gr8s: keeping the running authentication configuration; ~A~%" condition)
+              last-text))))))
+
+(defun start-authentication-config-reloader (path)
+  "Watch the --authentication-config file at PATH, reloading it when it changes, in a thread
+that runs as long as the server."
+  (let ((text (ignore-errors (uiop:read-file-string path))))
+    (bt:make-thread (lambda ()
+                      (loop (sleep +authentication-config-reload-seconds+)
+                            (setf text (reload-authentication-configuration path text))))
+                    :name "gr8s authentication config reloader")))
 
 (defun authenticate-bearer-token (store token &optional audiences)
   "The identity a bearer TOKEN authenticates: one of the cluster's ServiceAccount credentials,
