@@ -37,13 +37,28 @@ applies the limit to each Pod's cgroup; gr8s leaves the cgroup layout to the
 runtime, so the limit applies to each container. Without it, one workload can
 exhaust the node's process IDs.
 
-Topology policy defaults to `none`. The supported strict policy is
-`single-numa-node`, with Pod scope: requested exclusive CPUs, ordinary memory, hugepages
-and topology-aware device-plugin allocations must fit the same NUMA node.
-Unhinted devices impose no NUMA restriction. Admission fails with
-`TopologyAffinityError` if providers cannot agree. Other policy and scope names
-are rejected. NUMA memory entries represent request reservations; they are not
-RSS measurements or pre-faulted physical memory.
+Topology policy defaults to `none`. The other policies are upstream's, and they work
+the same way. The CPU manager (exclusive CPUs), the memory manager (memory and
+hugepages of Guaranteed Pods) and the device manager (topology-aware device plugins)
+each name the sets of NUMA nodes that could serve a request. Each prefers the
+narrowest set that could hold the request on an empty node. Their sets are combined,
+and the best result is kept.
+
+- `best-effort` admits every Pod, aligned as well as it can be.
+- `restricted` admits a Pod only when every manager's preferred placement agrees, which
+  may span several NUMA nodes.
+- `single-numa-node` admits a Pod only when that placement is one NUMA node.
+
+A Pod that isn't admitted fails with `TopologyAffinityError`. Exclusive CPUs and
+devices are taken from the chosen NUMA nodes first, and from the others only under
+`best-effort`. Devices without a NUMA node impose no restriction.
+
+Memory may be pinned to one NUMA node or to a group of them. As in upstream's static
+memory manager, a group isn't shared with Pods pinned to other nodes or other groups.
+A Guaranteed Pod's containers are confined to the CPUs and memory of its NUMA nodes.
+The scope is the Pod, so one placement covers all its containers;
+`--topology-manager-scope` accepts only `pod`. NUMA memory entries represent request
+reservations; they are not RSS measurements or pre-faulted physical memory.
 
 Regular init containers reuse the Pod's exclusive CPU pool; restartable init
 sidecars retain their slice while later containers run. Pod-level CPU budgets

@@ -426,3 +426,114 @@
         ;; What reservations do depend on still refuses to start.
         (signals error (restore :second-node-cpus #(3)))
         (signals error (restore :memory (* 16 1024 1024)))))))
+
+;;; KEP-693: topology hints merged as upstream's policies merge them.
+
+(defun tm-hint (mask preferred) (gr8s.kubelet::make-topology-hint mask preferred))
+
+(defun tm-merge (policy ids &rest provider-hints)
+  "(values MASK PREFERRED ADMIT) for POLICY over IDS and PROVIDER-HINTS, (resource . hints) pairs."
+  (multiple-value-bind (hint admit) (gr8s.kubelet::merge-topology-hints policy ids provider-hints)
+    (values (gr8s.kubelet::topology-hint-mask hint) (gr8s.kubelet::topology-hint-preferred hint) admit)))
+
+(test topology-hints-merge-as-upstreams-policies
+  (is (equal '((0) (1) (2) (0 1) (0 2) (1 2) (0 1 2)) (gr8s.kubelet::numa-masks '(2 0 1))))
+  ;; The narrowest preferred mask both providers share.
+  (let ((cpu (cons "cpu" (list (tm-hint '(0) t) (tm-hint '(1) t) (tm-hint '(0 1) nil))))
+        (device (cons "gpu" (list (tm-hint '(1) t) (tm-hint '(0 1) nil)))))
+    (dolist (policy '("best-effort" "restricted" "single-numa-node"))
+      (is (equal '((1) t t) (multiple-value-list (tm-merge policy '(0 1) cpu device))))))
+  ;; A request that needs both NUMA nodes: preferred at two, which single-numa-node refuses.
+  (let ((cpu (cons "cpu" (list (tm-hint '(0 1) t)))))
+    (is (equal '((0 1) t t) (multiple-value-list (tm-merge "best-effort" '(0 1) cpu))))
+    (is (equal '((0 1) t t) (multiple-value-list (tm-merge "restricted" '(0 1) cpu))))
+    (is (equal '(nil nil nil) (multiple-value-list (tm-merge "single-numa-node" '(0 1) cpu)))))
+  ;; No common NUMA node: best-effort admits with every node, the others refuse.
+  (let ((cpu (cons "cpu" (list (tm-hint '(0) t)))) (device (cons "gpu" (list (tm-hint '(1) t)))))
+    (is (equal '((0 1) nil t) (multiple-value-list (tm-merge "best-effort" '(0 1) cpu device))))
+    (is (equal '((0 1) nil nil) (multiple-value-list (tm-merge "restricted" '(0 1) cpu device)))))
+  ;; No preference anywhere is preferred; single-numa-node then names no node.
+  (is (equal '((0 1) t t) (multiple-value-list (tm-merge "restricted" '(0 1) (cons "gpu" :any)))))
+  (is (equal '(nil t t) (multiple-value-list (tm-merge "single-numa-node" '(0 1) (cons "gpu" :any)))))
+  ;; A resource that fits nowhere is no possible alignment.
+  (is (equal '((0 1) nil nil) (multiple-value-list (tm-merge "restricted" '(0 1) (cons "cpu" '())))))
+  ;; Preferred hints that differ make an unpreferred merge.
+  (is (equal '((0) nil t) (multiple-value-list (tm-merge "best-effort" '(0 1)
+                                                         (cons "cpu" (list (tm-hint '(0 1) t)))
+                                                         (cons "memory" (list (tm-hint '(0) t)))))))
+  ;; Of unpreferred merges, the one as wide as the widest provider's narrowest hint.
+  (is (equal '((0 1) nil t)
+             (multiple-value-list
+              (tm-merge "best-effort" '(0 1 2 3)
+                        (cons "cpu" (list (tm-hint '(0 1) t) (tm-hint '(0 1 2 3) nil)))
+                        (cons "gpu" (list (tm-hint '(2 3) t) (tm-hint '(0 1 2 3) nil))))))))
+
+(defun rm-two-socket-topology (&key (memory (* 1024 1024 1024)))
+  "Two NUMA nodes of four CPUs each: node 0 has CPUs 0-3 and node 1 has 4-7."
+  (gr8s.resources::core-object
+   "online" #(0 1 2 3 4 5 6 7) "cpus" (gr8s.resources::core-object)
+   "nodes" (vector (gr8s.resources::core-object "id" 0 "cpus" #(0 1 2 3) "memory" memory
+                                                "hugepages" (gr8s.resources::core-object))
+                   (gr8s.resources::core-object "id" 1 "cpus" #(4 5 6 7) "memory" memory
+                                                "hugepages" (gr8s.resources::core-object)))))
+
+(defun rm-admission-reason (manager pod)
+  "The reason MANAGER refuses POD, or NIL when it admits it."
+  (handler-case (progn (gr8s.kubelet::prepare-node-pod-resources manager pod) nil)
+    (gr8s.runtime:resource-admission-error (condition) (gr8s.runtime:resource-admission-error-reason condition))))
+
+(test best-effort-spans-numa-nodes-that-restricted-refuses
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (flet ((manager (policy)
+             (gr8s.kubelet::make-node-resource-manager
+              (ensure-directories-exist (merge-pathnames (format nil "~A/" policy) path))
+              :policy "static" :topology-policy policy :topology (rm-two-socket-topology) :reserved-cpus "0")))
+      ;; Five CPUs need both NUMA nodes, while the memory would fit on one: no hint is
+      ;; preferred by every manager.
+      (let ((container (rm-test-container "main" "5" "32Mi")))
+        (is (equal "TopologyAffinityError" (rm-admission-reason (manager "restricted") (rm-test-pod "wide" (list container)))))
+        (let* ((manager (manager "best-effort")) (pod (rm-test-pod "wide" (list container))))
+          (is (null (rm-admission-reason manager pod)))
+          (let ((plan (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager)))
+                (config (gr8s.kubelet::node-container-resources manager pod container)))
+            (is (equalp #(0 1) (gethash "nodes" plan)))
+            (is (null (gethash "node" plan)))
+            (is (= 5 (length (gr8s.kubelet::parse-cpu-set (gr8s.cri.v1::cpuset-cpus config)))))
+            (is (equal "0-1" (gr8s.cri.v1::cpuset-mems config)))))))))
+
+(test restricted-pins-memory-to-a-group-of-numa-nodes-that-others-cannot-share
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let ((manager (gr8s.kubelet::make-node-resource-manager
+                    path :policy "static" :topology-policy "restricted"
+                         :topology (rm-two-socket-topology) :reserved-cpus "0")))
+      ;; 1.5Gi and five CPUs both need both nodes, so that is every manager's preferred hint.
+      (let* ((container (rm-test-container "main" "5" "1536Mi")) (pod (rm-test-pod "group" (list container))))
+        (is (null (rm-admission-reason manager pod)))
+        (let ((plan (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager))))
+          (is (equalp #(0 1) (gethash "nodes" plan)))
+          (is (= (* 1536 1024 1024) (gethash "memory" (gethash "memory" plan))))
+          (is (equal "0-1" (gr8s.cri.v1::cpuset-mems (gr8s.kubelet::node-container-resources manager pod container))))))
+      ;; A small Pod could have one node's memory, but both nodes are now one memory group, so
+      ;; its memory can only join that group: not its preferred placement.
+      (is (equal "TopologyAffinityError"
+                 (rm-admission-reason manager (rm-test-pod "small" (list (rm-test-container "main" "1" "32Mi"))))))
+      (is (= 1 (hash-table-count (gr8s.kubelet::node-resource-manager-allocations manager))))
+      ;; The group survives a restart, and a checkpoint from before plans spanned nodes reads as one node.
+      (let ((restored (gr8s.kubelet::make-node-resource-manager
+                       path :policy "static" :topology-policy "restricted"
+                            :topology (rm-two-socket-topology) :reserved-cpus "0")))
+        (is (equal '((0 1)) (mapcar #'car (gr8s.kubelet::resource-memory-groups restored)))))
+      (is (equal '(1) (gr8s.kubelet::resource-plan-nodes (gr8s.resources::core-object "node" 1))))
+      (is (null (gr8s.kubelet::resource-plan-nodes (gr8s.resources::core-object "node" nil)))))))
+
+(test memory-groups-must-not-overlap
+  (let ((groups (list (cons '(0 1) nil) (cons '(2) nil))))
+    (is-true (gr8s.kubelet::memory-mask-usable-p groups '(0 1)))
+    (is-true (gr8s.kubelet::memory-mask-usable-p groups '(2)))
+    (is-true (gr8s.kubelet::memory-mask-usable-p groups '(3)))
+    (is-false (gr8s.kubelet::memory-mask-usable-p groups '(0)))
+    (is-false (gr8s.kubelet::memory-mask-usable-p groups '(1 2)))
+    (is-false (gr8s.kubelet::memory-mask-usable-p groups '(2 3)))
+    (is-false (gr8s.kubelet::memory-mask-usable-p groups '(0 1 2)))))

@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+Topology manager `best-effort` and `restricted` policies (KEP-693). The CPU, memory and device managers give NUMA hints, which are merged as upstream merges them. Placements may span NUMA nodes: memory can be pinned to a group of nodes that no other Pod shares, and CPUs and devices are taken from the chosen nodes first. `single-numa-node` now uses the same hints.
+
 ## [v1.37.2-gr8s.30] — 2026-12-05
 
 ### Fixed

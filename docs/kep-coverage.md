@@ -63,7 +63,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 
 ### Record as deliberate (documentation)
 
-- **R1.** Record in [the gaps inventory](k3s-gap-inventory.md) or [security deviations](security-deviations.md), as deliberate: no KubeletConfiguration (3983); cgroup driver left to the runtime (4033); topology manager single-node only (3545, 4622); `externalIPs` need a permission (2200); `certificates.k8s.io/v1beta1` served by default (3136), or gate it; no Windows nodes; agents refuse to start on cgroup v1 (4569), or make them.
+- **R1.** Record in [the gaps inventory](k3s-gap-inventory.md) or [security deviations](security-deviations.md), as deliberate: no KubeletConfiguration (3983); cgroup driver left to the runtime (4033); `externalIPs` need a permission (2200); `certificates.k8s.io/v1beta1` served by default (3136), or gate it; no Windows nodes; agents refuse to start on cgroup v1 (4569), or make them.
 - **R2.** Correct the gaps inventory and certificate management: external KMS is supported.
 - **R3.** Correct [the API reference](kubernetes-surface.md) on SCTP host ports.
 
@@ -166,7 +166,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W103 | [1040](https://kep.k8s.io/1040) | API Priority and Fairness: watch initialization and mutating-request width, virtual-time dispatch, seat reallocation from measured demand, lending by Exempt levels | `src/apiserver/flowcontrol.lisp` | M | open |
 | W70 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `src/kubelet/resource-manager.lisp` | S | done |
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | split into W71a, W71b and W71c |
-| W71a | [693](https://kep.k8s.io/693) | Topology hints from the CPU, memory and device managers, merged as upstream's policies merge them; `best-effort` and `restricted` at Pod scope, with placements that span NUMA nodes (memory in NUMA groups, CPUs and devices aligned first) | `src/kubelet/topology-manager.lisp`, `src/kubelet/resource-manager.lisp`, `src/kubelet/device-plugins.lisp` | M | open |
+| W71a | [693](https://kep.k8s.io/693) | Topology hints from the CPU, memory and device managers, merged as upstream's policies merge them; `best-effort` and `restricted` at Pod scope, with placements that span NUMA nodes (memory in NUMA groups, CPUs and devices aligned first) | `src/kubelet/topology-manager.lisp`, `src/kubelet/resource-manager.lisp`, `src/kubelet/device-plugins.lisp` | M | done |
 | W71b | [693](https://kep.k8s.io/693) | Container scope, upstream's default: each container's own hint, CPUs, memory and devices, reusing init containers' CPUs | `src/kubelet/resource-manager.lisp` | M | open |
 | W71c | [3545](https://kep.k8s.io/3545), [4622](https://kep.k8s.io/4622) | Topology manager options `prefer-closest-numa-nodes` (NUMA distances) and `max-allowable-numa-nodes` (8 by default): once placements span NUMA nodes, these are no longer replaced on purpose | `src/kubelet/topology-manager.lisp`, `src/kubelet/resource-topology.lisp` | S | open |
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
@@ -819,7 +819,7 @@ workload conditions) were planned GA in v1.27, but their gates never reached it.
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [693](https://kep.k8s.io/693) | Topology manager | `none` and `single-numa-node` at Pod scope (`src/kubelet/resource-manager.lisp`), refusing with `TopologyAffinityError`. **Tests:** `resource-manager-test.lisp` `disjoint-provider-hints-are-rejected-without-reservations`. | No `best-effort` or `restricted` policy and no `container` scope, upstream's default; `--topology-manager-scope` is checked but not stored. Not listed as a difference. |
+| [693](https://kep.k8s.io/693) | Topology manager | `none`, `best-effort`, `restricted` and `single-numa-node` at Pod scope. `src/kubelet/topology-manager.lisp` has the hints and `merge-topology-hints`, the policies' Merge with upstream's HintMerger comparison. The CPU, memory and device managers' hints are `cpu-topology-hints`, `memory-topology-hints` (NUMA groups that don't overlap) and `device-topology-hints` in `src/kubelet/resource-manager.lisp`. Placement is `plan-node-pod-resources`: CPUs and devices come from the hint's NUMA nodes first, and memory is extended as upstream's static memory manager extends it. A refused Pod gets `TopologyAffinityError`. **Tests:** `resource-manager-test.lisp` `topology-hints-merge-as-upstreams-policies`, `best-effort-spans-numa-nodes-that-restricted-refuses`, `restricted-pins-memory-to-a-group-of-numa-nodes-that-others-cannot-share`, `memory-groups-must-not-overlap`, `disjoint-provider-hints-are-rejected-without-reservations`. | No `container` scope, upstream's default (W71b). `--topology-manager-scope` accepts only `pod`. |
 
 ### Missing
 

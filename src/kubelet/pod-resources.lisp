@@ -6,11 +6,12 @@
 (defun podresources-topology (nodes)
   (when nodes (make-instance 'pr::topology-info :nodes (mapcar (lambda (id) (make-instance 'pr::numa-node :id id)) nodes))))
 
-(defun podresources-memory (amounts node)
-  (when node
+(defun podresources-memory (amounts nodes)
+  "AMOUNTS of memory and hugepages pinned to the NUMA NODES, a list or one node."
+  (when nodes
     (loop for name being the hash-keys of amounts using (hash-value bytes)
           when (plusp bytes) collect (make-instance 'pr::container-memory :memory-type name :size (ceiling bytes)
-                                                                          :topology (podresources-topology (list node))))))
+                                                                          :topology (podresources-topology (if (listp nodes) nodes (list nodes)))))))
 
 (defun podresources-devices (manager uid name &key allocatable)
   "Preserve device-to-NUMA associations, including different affinities in one resource."
@@ -65,7 +66,7 @@
 (defun podresources-pod (manager dra pod)
   "Called under the resource-manager lock so a response has coherent CPU reservations."
   (let* ((plan (gethash (pod-uid pod) (node-resource-manager-allocations manager)))
-         (node (and plan (gethash "node" plan)))
+         (node (and plan (resource-plan-nodes plan)))
          (pod-level (and plan (eq t (gethash "podLevel" plan)))))
     (make-instance 'pr::pod-resources :name (pod-name pod) :namespace (pod-namespace pod)
       :cpu-ids (when pod-level (coerce (gethash "cpus" plan) 'list))
@@ -109,7 +110,7 @@
         :devices (podresources-devices (node-resource-manager-devices manager) nil nil :allocatable t)
         :cpu-ids (when (equal "static" (node-resource-manager-policy manager))
                    (sort (set-difference (coerce (gethash "online" topology) 'list) (node-resource-manager-reserved manager)) #'<))
-        :memory (when (equal "single-numa-node" (node-resource-manager-topology-policy manager))
+        :memory (when (resource-topology-aligns-p manager)
                   (loop for node in (topology-node-ids topology)
                         append (let ((amounts (core-object "memory" (topology-node-memory topology node "memory"))))
                                  (maphash (lambda (resource bytes) (declare (ignore bytes))

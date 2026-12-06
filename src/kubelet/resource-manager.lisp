@@ -167,7 +167,7 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
     (unless (member option '("full-pcpus-only" "strict-cpu-reservation") :test #'equal)
       (error "Unsupported CPU manager policy option ~A" option))
     (unless (equal policy "static") (error "CPU manager policy option ~A requires the static policy" option)))
-  (unless (member topology-policy '("none" "single-numa-node") :test #'equal) (error "Unsupported topology manager policy ~A" topology-policy))
+  (unless (member topology-policy +topology-manager-policies+ :test #'equal) (error "Unsupported topology manager policy ~A" topology-policy))
   (let* ((topology (or topology (discover-resource-topology)))
          (online (coerce (gethash "online" topology) 'list)) (reserved (parse-cpu-set (or reserved-cpus "")))
          (manager (%make-node-resource-manager
@@ -191,36 +191,217 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
     (validate-resource-checkpoint manager)
     manager))
 
-(defun resource-node-memory-fits-p (manager node requests)
-  (loop for resource being the hash-keys of requests using (hash-value requested)
-        always (or (not (or (equal resource "memory") (hugepage-size resource)))
-                   (<= (+ requested
-                          (loop for plan being the hash-values of (node-resource-manager-allocations manager)
-                                when (eql node (gethash "node" plan)) sum (gethash resource (gethash "memory" plan) 0)))
-                       (topology-node-memory (node-resource-manager-topology manager) node resource)))))
+(defun resource-topology-aligns-p (manager)
+  "Whether MANAGER's topology manager aligns resources to NUMA nodes: any policy but none."
+  (not (equal "none" (node-resource-manager-topology-policy manager))))
 
-(defun resource-device-node-fits-p (manager pod node)
-  "Check concurrent stage demand against healthy, topology-compatible device IDs."
+(defun resource-topology-strict-p (manager)
+  "Whether MANAGER's policy admits only a preferred hint, which every aligned resource then honours."
+  (member (node-resource-manager-topology-policy manager) '("restricted" "single-numa-node") :test #'equal))
+
+(defun resource-plan-nodes (plan)
+  "The NUMA nodes PLAN is aligned to, ascending, or NIL. Checkpoints from before plans could
+span NUMA nodes name one node."
+  (let ((nodes (gethash "nodes" plan)))
+    (cond ((vectorp nodes) (coerce nodes 'list))
+          ((integerp (gethash "node" plan)) (list (gethash "node" plan))))))
+
+(defun resource-nodes-cpus (manager nodes)
+  "The logical CPUs local to the NUMA NODES."
+  (numa-mask-union (mapcar (lambda (node) (topology-node-cpus (node-resource-manager-topology manager) node)) nodes)))
+
+;;; Topology hints (KEP-693): what each manager could serve on which NUMA nodes.
+
+(defun cpu-topology-hints (manager available reusable request)
+  "The CPU manager's hints for REQUEST exclusive CPUs from AVAILABLE, keeping REUSABLE (CPUs
+this Pod already holds and may reuse) within the mask, as upstream's generateCPUTopologyHints."
+  (let ((ids (remove-if-not (lambda (node) (topology-node-cpus (node-resource-manager-topology manager) node))
+                            (topology-node-ids (node-resource-manager-topology manager)))))
+    (capacity-topology-hints
+     ids request
+     (lambda (mask) (length (resource-nodes-cpus manager mask)))
+     (lambda (mask) (let ((local (resource-nodes-cpus manager mask)))
+                      (+ (length reusable) (count-if (lambda (cpu) (member cpu local)) available))))
+     :fits (lambda (mask) (subsetp reusable (resource-nodes-cpus manager mask))))))
+
+(defun resource-memory-groups (manager &optional except-uid)
+  "((NODES . PLAN) ...) for each reservation that pins memory to NUMA NODES, but EXCEPT-UID's."
+  (loop for uid being the hash-keys of (node-resource-manager-allocations manager) using (hash-value plan)
+        for nodes = (resource-plan-nodes plan)
+        when (and nodes (not (equal uid except-uid)) (resource-plan-pinned-p plan)
+                  (hash-table-p (gethash "memory" plan)) (plusp (hash-table-count (gethash "memory" plan))))
+          collect (cons nodes plan)))
+
+(defun memory-mask-usable-p (groups mask)
+  "Whether memory may be pinned to MASK beside GROUPS, as upstream's memory manager allows: a
+single NUMA node not grouped with others, or a group of nodes that no other group and no
+single-node reservation shares."
+  (if (= 1 (length mask))
+      (notany (lambda (group) (and (member (first mask) (car group)) (> (length (car group)) 1))) groups)
+      (every (lambda (node)
+               (every (lambda (group) (or (not (member node (car group))) (equal (car group) mask))) groups))
+             mask)))
+
+(defun memory-mask-free (manager groups mask resource)
+  "RESOURCE's memory or hugepages on MASK not pinned by GROUPS."
+  (- (loop for node in mask sum (topology-node-memory (node-resource-manager-topology manager) node resource))
+     (loop for (nodes . plan) in groups
+           when (subsetp nodes mask) sum (gethash resource (gethash "memory" plan) 0))))
+
+(defun memory-topology-hint-list (manager groups requests)
+  "The memory manager's hints for REQUESTS, an alist of memory or hugepage resource to bytes:
+every mask that may hold them beside GROUPS, preferred when narrowest, as calculateHints."
+  (let ((topology (node-resource-manager-topology manager)))
+    (flet ((all-fit (mask amount-in)
+             (if (every (lambda (entry) (>= (funcall amount-in mask (car entry)) (cdr entry))) requests) 1 0)))
+      (capacity-topology-hints
+       (topology-node-ids topology) 1
+       (lambda (mask) (all-fit mask (lambda (mask resource)
+                                      (loop for node in mask sum (topology-node-memory topology node resource)))))
+       (lambda (mask) (all-fit mask (lambda (mask resource) (memory-mask-free manager groups mask resource))))
+       :fits (lambda (mask) (memory-mask-usable-p groups mask))))))
+
+(defun memory-topology-hints (manager requests &optional except-uid)
+  "Each of REQUESTS' resources with the memory manager's hints for them all."
+  (when requests
+    (let ((hints (memory-topology-hint-list manager (resource-memory-groups manager except-uid) requests)))
+      (loop for (resource . nil) in requests collect (cons resource hints)))))
+
+(defun pod-memory-requests (requests)
+  "The memory and hugepage entries of the resource totals REQUESTS, an alist, by name."
+  (sort (loop for resource being the hash-keys of requests using (hash-value amount)
+              when (and (or (equal resource "memory") (hugepage-size resource)) (realp amount) (plusp amount))
+                collect (cons resource amount))
+        #'string< :key #'car))
+
+(defun device-numa-ids (device)
+  (let ((topology (dp::topology device)))
+    (and topology (mapcar #'dp::id (dp::nodes topology)))))
+
+(defun device-in-mask-p (device mask)
+  "Whether DEVICE is local to any NUMA node of MASK; one without topology is local to none."
+  (intersection (device-numa-ids device) mask))
+
+(defun device-topology-hints (manager plugin available reusable request)
+  "The device manager's hints for REQUEST of PLUGIN's devices from the IDs AVAILABLE, keeping
+REUSABLE within the mask, or :ANY when none of its devices has a NUMA node, as upstream's
+generateDeviceTopologyHints."
+  (let* ((devices (device-plugin-devices plugin))
+         (ids (or (numa-mask-union (mapcar #'device-numa-ids devices))
+                  (topology-node-ids (node-resource-manager-topology manager)))))
+    (flet ((device (id) (find id devices :key #'dp::id :test #'equal)))
+      (if (notany #'device-numa-ids devices)
+          :any
+          (capacity-topology-hints
+           ids request
+           (lambda (mask) (count-if (lambda (device) (device-in-mask-p device mask)) devices))
+           (lambda (mask)
+             (+ (count-if (lambda (id) (device-numa-ids (device id))) reusable)
+                (count-if (lambda (id) (device-in-mask-p (device id) mask)) available)))
+           :fits (lambda (mask)
+                   (every (lambda (id) (let ((device (device id)))
+                                         (or (null (device-numa-ids device)) (device-in-mask-p device mask))))
+                          reusable)))))))
+
+(defun pod-foreign-device-ids (devices pod resource)
+  "RESOURCE's device IDs reserved by Pods other than POD."
+  (loop for uid being the hash-keys of (device-plugin-manager-allocations devices) using (hash-value containers)
+        unless (equal uid (pod-uid pod))
+          append (loop for resources being the hash-values of containers
+                       append (coerce (gethash "ids" (gethash resource resources (core-object)) #()) 'list))))
+
+(defun pod-device-requests (manager pod)
+  "((RESOURCE . COUNT) ...): the most of each device-plugin resource POD's containers use at once."
   (let ((devices (node-resource-manager-devices manager)))
-    (or (null devices)
-        (loop for resource being the hash-keys of (device-plugin-manager-plugins devices) using (hash-value plugin)
-              always
-              (let* ((foreign (loop for uid being the hash-keys of (device-plugin-manager-allocations devices) using (hash-value containers)
-                                    unless (equal uid (pod-uid pod))
-                                    append (loop for resources being the hash-values of containers
-                                                 append (coerce (gethash "ids" (gethash resource resources (core-object)) #()) 'list))))
-                     (available (count-if (lambda (device) (and (equal "Healthy" (dp::health device))
-                                                                (not (member (dp::id device) foreign :test #'equal))
-                                                                (device-on-numa-node-p device node))) (device-plugin-devices plugin)))
-                     (peak (loop for stage in (resource-container-stages (resource-pod-spec pod))
-                                 maximize (loop for container in stage sum (resource-container-request container resource)))))
-                (and (>= available peak)
-                     (loop for resources being the hash-values of (gethash (pod-uid pod) (device-plugin-manager-allocations devices) (core-object))
-                           for reservation = (gethash resource resources)
-                           always (or (null reservation)
-                                      (every (lambda (id) (let ((device (find id (device-plugin-devices plugin) :key #'dp::id :test #'equal)))
-                                                           (and device (device-on-numa-node-p device node))))
-                                             (gethash "ids" reservation))))))))))
+    (when devices
+      (sort (loop for resource being the hash-keys of (device-plugin-manager-plugins devices)
+                  for peak = (loop for stage in (resource-container-stages (resource-pod-spec pod))
+                                   maximize (loop for container in stage sum (resource-container-request container resource)))
+                  when (plusp peak) collect (cons resource peak))
+            #'string< :key #'car))))
+
+(defun pod-device-topology-hints (manager pod device-requests)
+  "Each requested device resource with the device manager's hints for POD."
+  (let ((devices (node-resource-manager-devices manager)))
+    (loop for (resource . count) in device-requests
+          for plugin = (gethash resource (device-plugin-manager-plugins devices))
+          for foreign = (pod-foreign-device-ids devices pod resource)
+          collect (cons resource
+                        (device-topology-hints
+                         manager plugin
+                         (loop for device in (device-plugin-devices plugin)
+                               when (and (equal "Healthy" (dp::health device))
+                                         (not (member (dp::id device) foreign :test #'equal)))
+                                 collect (dp::id device))
+                         '() count)))))
+
+(defun resource-pod-devices-fit-p (manager pod nodes device-requests strict)
+  "Whether POD's peak device requests fit in healthy free devices: those on NODES when STRICT,
+or any of them (on NODES first) otherwise; reservations it already holds must stay on NODES."
+  (let ((devices (node-resource-manager-devices manager)))
+    (loop for (resource . peak) in device-requests
+          for plugin = (gethash resource (device-plugin-manager-plugins devices))
+          for foreign = (pod-foreign-device-ids devices pod resource)
+          always (and (>= (count-if (lambda (device)
+                                      (and (equal "Healthy" (dp::health device))
+                                           (not (member (dp::id device) foreign :test #'equal))
+                                           (or (not strict) (device-on-numa-node-p device nodes))))
+                                    (device-plugin-devices plugin))
+                          peak)
+                      (loop for resources being the hash-values of (gethash (pod-uid pod) (device-plugin-manager-allocations devices) (core-object))
+                            for reservation = (gethash resource resources)
+                            always (or (null reservation) (not strict)
+                                       (every (lambda (id) (let ((device (find id (device-plugin-devices plugin) :key #'dp::id :test #'equal)))
+                                                             (and device (device-on-numa-node-p device nodes))))
+                                              (gethash "ids" reservation))))))))
+
+(defun best-memory-hint (hints)
+  "Upstream's findBestHint: preferred over not, then the narrowest."
+  (let ((best nil))
+    (dolist (hint hints best)
+      (when (or (null best)
+                (and (topology-hint-preferred hint) (not (topology-hint-preferred best)))
+                (and (eq (topology-hint-preferred hint) (topology-hint-preferred best))
+                     (numa-mask-narrower-p (topology-hint-mask hint) (topology-hint-mask best))))
+        (setf best hint)))))
+
+(defun resource-memory-nodes (manager pod hint memory-requests)
+  "The NUMA nodes POD's memory is pinned to under the merged HINT, as upstream's static memory
+manager allocates: HINT when its free memory holds MEMORY-REQUESTS, else the best memory hint
+containing it; with no affinity, the best memory hint. Refuses the Pod when there is none, or
+when the hint was preferred and the one found isn't."
+  (if (null memory-requests)
+      (topology-hint-mask hint)
+      (let* ((groups (resource-memory-groups manager (pod-uid pod)))
+             (hints (memory-topology-hint-list manager groups memory-requests))
+             (mask (topology-hint-mask hint))
+             (chosen (cond ((null mask) (best-memory-hint hints))
+                           ((and (memory-mask-usable-p groups mask)
+                                 (every (lambda (entry) (>= (memory-mask-free manager groups mask (car entry)) (cdr entry)))
+                                        memory-requests))
+                            hint)
+                           (t (best-memory-hint (remove-if-not (lambda (candidate) (subsetp mask (topology-hint-mask candidate)))
+                                                               hints))))))
+        (when (or (null chosen) (and (topology-hint-preferred hint) (not (topology-hint-preferred chosen))))
+          (reject-node-resource-admission "UnexpectedAdmissionError"
+                                          "No NUMA nodes with enough free memory for ~A/~A~@[ include ~{~D~^,~}~]"
+                                          (pod-namespace pod) (pod-name pod) mask))
+        (topology-hint-mask chosen))))
+
+(defun resource-pick-aligned-cpus (manager available nodes n strict)
+  "N exclusive CPUs from AVAILABLE: as many as fit from the CPUs of the NUMA NODES first, then
+the rest, as upstream's allocateCPUs; only from NODES when STRICT. NIL when they don't fit."
+  (if (null nodes)
+      (resource-pick-cpus manager available n)
+      (let* ((aligned (intersection available (resource-nodes-cpus manager nodes)))
+             (k (min n (length aligned))))
+        (or (resource-pick-cpus manager aligned n)
+            (unless strict
+              (let ((first (and (plusp k) (resource-pick-cpus manager aligned k))))
+                (if (and (plusp k) (null first))
+                    (resource-pick-cpus manager available n)
+                    (let ((rest (resource-pick-cpus manager (set-difference available first) (- n k))))
+                      (and (or (= k n) rest) (sort (append first rest) #'<))))))))))
 
 (defun resource-plan-pinned-p (plan)
   "Whether PLAN confines its Pod's CPUs and memory to its NUMA node. Checkpoints from before the
@@ -235,20 +416,19 @@ flag pinned every Pod with a node, so a missing flag means pinned."
                thereis (let ((amount (gethash resource requests)))
                          (and (realp amount) (plusp amount)))))))
 
-(defun resource-node-shared-cpus-fit-p (manager pod node pool pod-pool-p)
-  "A NUMA-pinned shared container must retain at least one runnable CPU."
+(defun resource-node-shared-cpus-fit-p (manager pod nodes pool pod-pool-p)
+  "A NUMA-pinned shared container must retain at least one runnable CPU on its NUMA NODES."
   (or (not (equal "static" (node-resource-manager-policy manager)))
       (let ((needed (or (and (not pod-pool-p)
                              (some (lambda (c) (zerop (resource-exclusive-count manager (resource-pod-spec pod) c)))
                                    (resource-pod-containers pod)))
                         (loop for plan being the hash-values of (node-resource-manager-allocations manager)
-                              thereis (and (eql node (gethash "node" plan))
+                              thereis (and (intersection nodes (resource-plan-nodes plan))
                                            (resource-plan-pinned-p plan)
                                            (loop for allocation being the hash-values of (gethash "containers" plan)
                                                  thereis (zerop (length (gethash "cpus" allocation)))))))))
         (or (not needed)
-            (set-difference (intersection (resource-shared-cpus manager)
-                                          (topology-node-cpus (node-resource-manager-topology manager) node)) pool)))))
+            (set-difference (intersection (resource-shared-cpus manager) (resource-nodes-cpus manager nodes)) pool)))))
 
 (defun plan-node-pod-resources (manager pod)
   "Choose a common affinity and stage reusable CPU pool while the manager lock is held."
@@ -261,15 +441,16 @@ flag pinned every Pod with a node, so a missing flag means pinned."
          (count (if pod-pool-p (max count pod-cpu) count))
          (available (sort (set-difference (resource-shared-cpus manager) (node-resource-manager-reserved manager)) #'<))
          (requests (pod-spec-resource-totals spec))
-         ;; As upstream, the CPU and memory managers pin only Guaranteed Pods to a NUMA node; the
-         ;; device manager still aligns any Pod's plugin devices to one (KEP-1769).
+         ;; As upstream, the CPU and memory managers pin only Guaranteed Pods to NUMA nodes; the
+         ;; device manager still aligns any Pod's plugin devices (KEP-1769).
          (pinned (equal "Guaranteed" (pod-spec-qos-class spec)))
-         (aligned (equal "single-numa-node" (node-resource-manager-topology-policy manager)))
+         (aligned (resource-topology-aligns-p manager))
          (strict (and aligned pinned))
-         (candidates (if (or strict (and aligned (resource-pod-requests-devices-p manager requests)))
-                         (topology-node-ids (node-resource-manager-topology manager))
-                         (list nil)))
-         (node nil) (pool nil) (found nil) (containers (core-object)) (memory (core-object)))
+         (memory-requests (and strict (pod-memory-requests requests)))
+         (device-requests (pod-device-requests manager pod))
+         (static (equal "static" (node-resource-manager-policy manager)))
+         (hint (make-topology-hint nil t))
+         (nodes nil) (pool nil) (containers (core-object)) (memory (core-object)))
     ;; As upstream's full-pcpus-only: a container takes whole physical cores or is refused.
     (when (resource-full-pcpus-only-p manager)
       (let ((threads (resource-threads-per-core manager)))
@@ -280,21 +461,40 @@ flag pinned every Pod with a node, so a missing flag means pinned."
                 (reject-node-resource-admission "SMTAlignmentError"
                                                 "SMT Alignment Error: requested ~D cpus not multiple cpus per core = ~D"
                                                 n threads)))))))
-    (dolist (candidate candidates)
-      (let ((local (if strict (intersection available (topology-node-cpus (node-resource-manager-topology manager) candidate)) available)))
-        (let ((picked (if (zerop count) nil (resource-pick-cpus manager local count))))
-          (when (and (or (zerop count) picked)
-                     (or (null candidate)
-                         (if strict
-                             (and (resource-node-memory-fits-p manager candidate requests)
-                                  (resource-device-node-fits-p manager pod candidate)
-                                  (resource-node-shared-cpus-fit-p manager pod candidate picked pod-pool-p))
-                             (resource-device-node-fits-p manager pod candidate))))
-            (setf node candidate pool picked found t)
-            (return)))))
-    (unless found (reject-node-resource-admission (if (or strict (car candidates)) "TopologyAffinityError" "OutOfcpu")
-                                            "No common CPU, memory, hugepage and device placement is available for ~A/~A"
-                                            (pod-namespace pod) (pod-name pod)))
+    ;; KEP-693 at Pod scope: one hint for the whole Pod from every manager's hints.
+    (when aligned
+      (multiple-value-bind (merged admit)
+          (merge-topology-hints
+           (node-resource-manager-topology-policy manager)
+           (topology-node-ids (node-resource-manager-topology manager))
+           (append (when (and static (plusp count)) (list (cons "cpu" (cpu-topology-hints manager available '() count))))
+                   (memory-topology-hints manager memory-requests (pod-uid pod))
+                   (pod-device-topology-hints manager pod device-requests)))
+        (unless admit
+          (reject-node-resource-admission "TopologyAffinityError"
+                                          "Resources cannot be allocated with Topology locality for ~A/~A"
+                                          (pod-namespace pod) (pod-name pod)))
+        (setf hint merged)))
+    (setf nodes (if strict
+                    (resource-memory-nodes manager pod hint memory-requests)
+                    (topology-hint-mask hint)))
+    ;; A pinned Pod with no affinity -- one NUMA node, or no aligned resource under
+    ;; single-numa-node -- is confined to every node, which is no confinement at all.
+    (when (and strict (null nodes))
+      (setf nodes (topology-node-ids (node-resource-manager-topology manager))))
+    (unless (zerop count)
+      (setf pool (resource-pick-aligned-cpus manager available (topology-hint-mask hint) count
+                                             (and strict (resource-topology-strict-p manager))))
+      (unless pool
+        (reject-node-resource-admission (if (topology-hint-mask hint) "TopologyAffinityError" "OutOfcpu")
+                                        "No common CPU, memory, hugepage and device placement is available for ~A/~A"
+                                        (pod-namespace pod) (pod-name pod))))
+    (unless (and (resource-pod-devices-fit-p manager pod (topology-hint-mask hint) device-requests
+                                             (resource-topology-strict-p manager))
+                 (or (not strict) (resource-node-shared-cpus-fit-p manager pod nodes pool pod-pool-p)))
+      (reject-node-resource-admission (if (topology-hint-mask hint) "TopologyAffinityError" "OutOfcpu")
+                                      "No common CPU, memory, hugepage and device placement is available for ~A/~A"
+                                      (pod-namespace pod) (pod-name pod)))
     ;; Init containers may reuse the final application pool; restartable init
     ;; containers keep their slice in every stage after they start.
     (dolist (stage stages)
@@ -329,7 +529,9 @@ flag pinned every Pod with a node, so a missing flag means pinned."
                      (declare (ignore amount))
                      (let ((requested (resource-container-request container resource)))
                        (when (plusp requested) (setf (gethash resource (gethash "memory" allocation)) requested)))) memory))))
-    (core-object "node" node "cpus" (coerce pool 'vector) "memory" memory "containers" containers "requests" (resource-request-snapshot spec)
+    (core-object "node" (and (= 1 (length nodes)) (first nodes))
+                 "nodes" (and nodes (coerce nodes 'vector))
+                 "cpus" (coerce pool 'vector) "memory" memory "containers" containers "requests" (resource-request-snapshot spec)
                  "containerRequests" (resource-container-request-snapshot pod)
                  "pinned" (if strict t :false)
                  "podLevelMemory" (if (and strict (gethash "memory" (or (pod-level-resource-list spec "requests") (core-object)))) t :false)
@@ -348,11 +550,12 @@ flag pinned every Pod with a node, so a missing flag means pinned."
                          (bt:with-lock-held ((device-plugin-manager-lock devices)) (plan-node-pod-resources manager pod)))
                        (plan-node-pod-resources manager pod))))
         (when devices
-          (reserve-pod-plugin-devices devices pod (gethash "node" plan)))
+          (reserve-pod-plugin-devices devices pod (resource-plan-nodes plan)
+                                      :strict (resource-topology-strict-p manager)))
         (setf (gethash (pod-uid pod) (node-resource-manager-allocations manager)) plan)))
     (save-node-resource-checkpoint manager)
     (when (or (equal "static" (node-resource-manager-policy manager))
-              (equal "single-numa-node" (node-resource-manager-topology-policy manager)))
+              (resource-topology-aligns-p manager))
       (reconcile-node-cpu-sets manager)))
   t)
 
@@ -370,14 +573,14 @@ flag pinned every Pod with a node, so a missing flag means pinned."
          ;; container or the Pod's existing dedicated pool, never a foreign Pod's CPUs.
          (cpus (or (and allocation (coerce (gethash "cpus" allocation #()) 'list))
                    (and debug plan (coerce (or (and target (gethash "cpus" target)) (gethash "cpus" plan)) 'list))))
-         ;; Only a pinned plan confines the container's CPUs and memory to its NUMA node.
-         (node (and plan (resource-plan-pinned-p plan) (gethash "node" plan))))
+         ;; Only a pinned plan confines the container's CPUs and memory to its NUMA nodes.
+         (nodes (and plan (resource-plan-pinned-p plan) (resource-plan-nodes plan))))
     (when (equal "static" (node-resource-manager-policy manager))
       (let ((shared (resource-shared-cpus manager)))
-        (when node (setf shared (intersection shared (topology-node-cpus (node-resource-manager-topology manager) node))))
+        (when nodes (setf shared (intersection shared (resource-nodes-cpus manager nodes))))
         (unless (or cpus shared) (reject-node-resource-admission "OutOfcpu" "NUMA affinity has no shared CPUs"))
         (setf (gr8s.cri.v1::cpuset-cpus resources) (format-cpu-set (or cpus shared)))))
-    (when node (setf (gr8s.cri.v1::cpuset-mems resources) (write-to-string node)))
+    (when nodes (setf (gr8s.cri.v1::cpuset-mems resources) (format-cpu-set nodes)))
     ;; Prioritise OOM kills by QoS the way the kubelet does, so the kernel
     ;; sacrifices BestEffort before Burstable before Guaranteed under memory
     ;; pressure instead of treating every container's default score of 0 alike.
@@ -534,7 +737,7 @@ gr8s itself uses on this node."
   (bt:with-lock-held ((node-resource-manager-lock manager))
     (let ((plan (gethash (pod-uid pod) (node-resource-manager-allocations manager))))
       (when (and plan
-                 (or (plusp (length (gethash "cpus" plan))) (gethash "node" plan))
+                 (or (plusp (length (gethash "cpus" plan))) (resource-plan-nodes plan))
                  (or (not (gr8s.store::json-value-equal-p (gethash "requests" plan) (resource-request-snapshot (resource-pod-spec pod))))
                      (not (gr8s.store::json-value-equal-p (gethash "containerRequests" plan) (resource-container-request-snapshot pod)))))
         (values "Infeasible" "Replace this Pod to change its dedicated CPU or NUMA reservation")))))
@@ -578,11 +781,12 @@ gr8s itself uses on this node."
        (unless (and (hash-table-p plan) (vectorp (gethash "cpus" plan))
                     (hash-table-p (gethash "containers" plan)) (hash-table-p (gethash "requests" plan)))
          (error "Invalid allocation in resource checkpoint"))
-       (let ((pool (coerce (gethash "cpus" plan) 'list)) (node (gethash "node" plan)))
+       (let ((pool (coerce (gethash "cpus" plan) 'list)) (nodes (resource-plan-nodes plan)))
          (unless (and (every (lambda (cpu) (and (integerp cpu) (member cpu online))) pool)
                       (= (length pool) (length (remove-duplicates pool)))
                       (not (intersection pool seen)) (not (intersection pool (node-resource-manager-reserved manager)))
-                      (or (null node) (member node (topology-node-ids (node-resource-manager-topology manager)))))
+                      (every #'integerp nodes)
+                      (subsetp nodes (topology-node-ids (node-resource-manager-topology manager))))
            (error "Invalid or overlapping CPU affinity in resource checkpoint"))
          (setf seen (append pool seen))
          (maphash (lambda (name allocation)
@@ -592,21 +796,23 @@ gr8s itself uses on this node."
                       (error "Container affinity is outside its checkpointed Pod CPU pool")))
                   (gethash "containers" plan))))
      (node-resource-manager-allocations manager))
-    ;; A node's memory total is not part of the configuration compared at
-    ;; restore, so a node that shrank below what is pinned to it is caught here.
-    (dolist (node (topology-node-ids (node-resource-manager-topology manager)))
-      (let ((pinned (loop for plan being the hash-values of (node-resource-manager-allocations manager)
-                          when (and (eql node (gethash "node" plan)) (hash-table-p (gethash "memory" plan)))
-                            sum (gethash "memory" (gethash "memory" plan) 0))))
-        (unless (<= pinned (topology-node-memory (node-resource-manager-topology manager) node "memory"))
-          (error "NUMA node ~D no longer has the memory reserved on it; drain this node first" node))))))
+    ;; Memory is pinned to single NUMA nodes or to groups of them that don't overlap. A node's
+    ;; memory total is not part of the configuration compared at restore, so a node that
+    ;; shrank below what is pinned to it is caught here.
+    (let ((groups (resource-memory-groups manager)))
+      (dolist (group (remove-duplicates (mapcar #'car groups) :test #'equal))
+        (unless (memory-mask-usable-p (remove group groups :key #'car :test #'equal) group)
+          (error "NUMA memory groups in resource checkpoint overlap; drain this node first"))
+        (unless (>= (memory-mask-free manager groups group "memory") 0)
+          (error "NUMA node~:[s~;~] ~{~D~^,~} no longer ha~:*~:*~:[ve~;s~]~* the memory reserved; drain this node first"
+                 (= 1 (length group)) group))))))
 
 (defun verify-node-resource-recovery (manager)
   "Refuse to reset affinity for live containers when its authoritative file is missing."
   (when (and (not (node-resource-manager-checkpoint-present-p manager))
              (node-resource-manager-runtime manager)
              (or (equal "static" (node-resource-manager-policy manager))
-                 (equal "single-numa-node" (node-resource-manager-topology-policy manager)))
+                 (resource-topology-aligns-p manager))
              (some (lambda (summary) (= gr8s.cri.v1::+containerstate-container_running+ (cri-container-summary-state summary)))
                    (cri-list-containers (containerd-runtime-socket-path (node-resource-manager-runtime manager))
                                         :labels (list (cons +gr8s-managed-label+ "true")))))
@@ -617,5 +823,6 @@ gr8s itself uses on this node."
   (let ((node (bt:with-lock-held ((node-resource-manager-lock manager))
                 (let ((plan (gethash (pod-uid pod) (node-resource-manager-allocations manager))))
                   (unless plan (device-plugin-error "Pod has no resource admission reservation"))
-                  (gethash "node" plan)))))
-    (device-plugin-container-config (node-resource-manager-devices manager) pod container :numa-node node)))
+                  (resource-plan-nodes plan)))))
+    (device-plugin-container-config (node-resource-manager-devices manager) pod container
+                                    :numa-node node :strict (resource-topology-strict-p manager))))
