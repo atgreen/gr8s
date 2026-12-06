@@ -851,3 +851,16 @@
                                                      (lambda () nil))
         (is (= 0 (executing))))
       (remhash level gr8s.apiserver::*flowcontrol-seats*))))
+
+(test cel-authorizer-checks-carry-field-and-label-selectors
+  ;; KEP-4601: as upstream's authz library, a resource check takes selectors, which reach the
+  ;; authorizer with the rest of its attributes.
+  (let* ((seen nil)
+         (cl-cel::*cel-authorizer-check* (lambda (attributes verb) (setf seen (list attributes verb)) t))
+         (program (cl-cel::compile-cel-expression
+                   "authorizer.group('').resource('pods').fieldSelector('spec.nodeName=n1').labelSelector('app=web').check('list').allowed()")))
+    (is-true (cl-cel::evaluate-cel-value program (list (cons "authorizer" (cl-cel::cel-opaque :authorizer nil)))))
+    (is (equal "list" (second seen)))
+    (is (equal "spec.nodeName=n1" (getf (first seen) :field-selector)))
+    (is (equal "app=web" (getf (first seen) :label-selector)))
+    (is (equal "pods" (getf (first seen) :resource)))))

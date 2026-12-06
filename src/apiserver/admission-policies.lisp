@@ -309,6 +309,15 @@ requires to run again, as upstream's policy dispatcher tracks them."
 
 ;;; Authorizer
 
+;;; KEP-4601: the authorizer library's resource checks take field and label selectors, as
+;;; upstream's authz library does: authorizer.group('').resource('pods').fieldSelector('spec.nodeName=n').
+
+(cl-cel::define-cel-function "fieldSelector" ((:opaque :resource-check) :string) (cl-cel::cel-opaque-type :resource-check) (object value)
+  (cl-cel::cel-authorizer-step :resource-check (cl-cel::cel-opaque-value object) :field-selector value))
+
+(cl-cel::define-cel-function "labelSelector" ((:opaque :resource-check) :string) (cl-cel::cel-opaque-type :resource-check) (object value)
+  (cl-cel::cel-authorizer-step :resource-check (cl-cel::cel-opaque-value object) :label-selector value))
+
 (defun admission-authorizer-check (store)
   "Return the function that answers authorizer checks with the same RBAC a real request meets."
   (let ((requester (request-api-identity)))
@@ -321,11 +330,17 @@ requires to run again, as upstream's policy dispatcher tracks them."
                        (core-object "nonResourceAttributes"
                                     (core-object "path" (getf attributes :path) "verb" verb))
                        (core-object "resourceAttributes"
-                                    (core-object "group" (or (getf attributes :group) "") "verb" verb
-                                                 "resource" (or (getf attributes :resource) "")
-                                                 "subresource" (or (getf attributes :subresource) "")
-                                                 "namespace" (or (getf attributes :namespace) "")
-                                                 "name" (or (getf attributes :name) "")))))
+                                    (let ((resource (core-object "group" (or (getf attributes :group) "") "verb" verb
+                                                                 "resource" (or (getf attributes :resource) "")
+                                                                 "subresource" (or (getf attributes :subresource) "")
+                                                                 "namespace" (or (getf attributes :namespace) "")
+                                                                 "name" (or (getf attributes :name) ""))))
+                                      ;; A selector the check names goes to the authorizers as its raw form.
+                                      (loop for (key field) in '((:field-selector "fieldSelector") (:label-selector "labelSelector"))
+                                            for value = (getf attributes key)
+                                            when (and (stringp value) (plusp (length value)))
+                                              do (setf (gethash field resource) (core-object "rawSelector" value)))
+                                      resource))))
              (status (access-review-status store identity spec)))
         (values (eq t (gethash "allowed" status)) (gethash "reason" status) nil)))))
 
