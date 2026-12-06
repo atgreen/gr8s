@@ -1109,10 +1109,32 @@ put on it (KEP-5055)."
                                        "values" (vector (node-record-name node)))))))))
      t)))
 
+(defun pod-extended-resource-claim-recorded-p (store pod)
+  "Whether POD's status already names the claim for its DRA extended resources."
+  (let ((status (gethash "extendedResourceClaimStatus"
+                         (gethash (pod-uid pod) (pod-store-pod-client-statuses store) (core-object)))))
+    (and (hash-table-p status) (gethash "resourceClaimName" status))))
+
+(defun pod-node-extended-resource-claim-unlocked (store pod node)
+  "The claim POD's DRA extended resources need on NODE (KEP-5004), not yet created, or NIL when
+NODE serves them all as device-plugin resources or POD's claim already exists. As upstream's
+scheduler, a claim that ResourceQuota would refuse makes NODE unfit."
+  (unless (pod-extended-resource-claim-recorded-p store pod)
+    (let ((requests (pod-dra-extended-requests store pod node)))
+      (when requests
+        (let ((claim (extended-resource-claim-object pod requests)))
+          (handler-case (gr8s.resources::enforce-resource-quotas-unlocked store "resourceclaims" (pod-namespace pod) claim)
+            (kubernetes-error () (return-from pod-node-extended-resource-claim-unlocked :refused)))
+          claim)))))
+
 (defun pod-dra-allocation-plan-unlocked (store pod node)
-  "Return POD's claim/allocation plan for NODE and true, or NIL/NIL when unavailable."
+  "Return POD's claim/allocation plan for NODE and true, or NIL/NIL when unavailable. A claim
+for POD's DRA extended resources on NODE that isn't created yet has no name in the plan."
   (multiple-value-bind (claims ready) (pod-dra-claims-unlocked store pod)
     (unless ready (return-from pod-dra-allocation-plan-unlocked (values nil nil)))
+    (let ((extended (pod-node-extended-resource-claim-unlocked store pod node)))
+      (when (eq extended :refused) (return-from pod-dra-allocation-plan-unlocked (values nil nil)))
+      (when extended (setf claims (append claims (list extended)))))
     (let ((used (dra-allocated-device-keys-unlocked store)) (plan nil))
       (dolist (claim claims)
         (let ((allocation (gethash "allocation" (gethash "status" claim (core-object)))))
@@ -1144,6 +1166,24 @@ Call with STORE's lock held."
   "Atomically allocate NODE's devices and reserve every claim for POD. Caller holds STORE's lock."
   (multiple-value-bind (plan ready) (pod-dra-allocation-plan-unlocked store pod node)
     (unless ready (return-from reserve-pod-dra-claims-unlocked nil))
+    ;; KEP-5004: as upstream's scheduler does at binding, create the claim for POD's DRA extended
+    ;; resources on NODE and record it, with each container's requests, in POD's status.
+    (setf plan
+          (loop for (claim . allocation) in plan
+                collect (if (gethash "name" (gethash "metadata" claim))
+                            (cons claim allocation)
+                            (let* ((requests (pod-dra-extended-requests store pod node))
+                                   (created (create-core-resource store "resourceclaims" claim (pod-namespace pod)))
+                                   (name (gethash "name" (gethash "metadata" created))))
+                              (gr8s.apiserver::update-pod-client-status
+                               store pod
+                               (lambda (checkpoint)
+                                 (setf (gethash "extendedResourceClaimStatus" checkpoint)
+                                       (extended-resource-claim-status name requests))
+                                 checkpoint))
+                              (cons (gethash (core-resource-key "resourceclaims" (pod-namespace pod) name)
+                                             (pod-store-resources store))
+                                    allocation)))))
     (when plan
       (let* ((resources (copy-core-resource-index store))
              (revision (1+ (pod-store-resource-revision store))))

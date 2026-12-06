@@ -104,13 +104,28 @@ resource; an extended resource it does not advertise has zero capacity."
     (and (hash-table-p status)
          (map 'list (lambda (mapping) (gethash "resourceName" mapping)) (gethash "requestMappings" status #())))))
 
+(defun device-class-extended-resource-p (store name)
+  "Whether a DeviceClass provides the extended resource NAME (KEP-5004): by its
+spec.extendedResourceName, or implicitly as deviceclass.resource.kubernetes.io/<class>."
+  (let ((implicit "deviceclass.resource.kubernetes.io/"))
+    (if (uiop:string-prefix-p implicit name)
+        (gethash (core-resource-key "deviceclasses" nil (subseq name (length implicit))) (pod-store-resources store))
+        (loop for key being the hash-keys of (pod-store-resources store) using (hash-value class)
+              thereis (and (equal "deviceclasses" (first key))
+                           (equal name (gethash "extendedResourceName" (gethash "spec" class (core-object)))))))))
+
 (defun pod-fits-node-unlocked (store pod node)
   "Return whether POD fits NODE alongside its Pods and higher-priority reservations. An extended
-resource a DRA claim provides isn't counted against a node that doesn't advertise it: the
-devices are what the claim's allocation checks, as upstream's NodeResourcesFit leaves them."
-  (let ((requests (pod-requests-table pod)) (allocatable (node-allocatable-table node)))
-    (dolist (name (pod-dra-extended-resource-names store pod))
-      (unless (nth-value 1 (gethash name allocatable)) (remhash name requests)))
+resource a DeviceClass provides is DRA-backed on a node that doesn't advertise it, as upstream
+decides per node: it isn't counted against that node, since the devices are what the DRA
+allocation checks, as upstream's NodeResourcesFit leaves them."
+  (let ((requests (pod-requests-table pod)) (allocatable (node-allocatable-table node))
+        (recorded (pod-dra-extended-resource-names store pod)))
+    (loop for name in (loop for name being the hash-keys of requests collect name)
+          do (when (and (extended-resource-name-p name)
+                        (not (plusp (gethash name allocatable 0)))
+                        (or (member name recorded :test #'equal) (device-class-extended-resource-p store name)))
+               (remhash name requests)))
     (resource-fit-p requests allocatable
                     (append (node-charged-pods-unlocked store (node-record-name node))
                             (nominated-pods-unlocked store (node-record-name node) pod)))))
