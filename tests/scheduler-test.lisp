@@ -1977,15 +1977,18 @@
     (declare (ignore path))
     (gr8s.controllers::register-node store (make-test-node "worker-a" "node-a" "10.64.0.0/20"))
     (gr8s.controllers::update-node-agent-info store "worker-a" "v1.37.2" "amd64" gr8s.resources::+node-declared-features+)
-    (flet ((bound (cpu)
+    (flet ((bound (size)
              (gr8s.resources::core-object
               "spec" (gr8s.resources::core-object
                       "nodeName" "worker-a"
-                      "resources" (gr8s.resources::core-object "limits" (gr8s.resources::core-object "cpu" cpu))))))
-      (handler-case (progn (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "1") (bound "2"))
+                      "volumes" (vector (gr8s.resources::core-object
+                                         "name" "scratch"
+                                         "emptyDir" (gr8s.resources::core-object "medium" "Memory" "sizeLimit" size)))))))
+      (handler-case (progn (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "64Mi") (bound "128Mi"))
                            (is-false t "the resize was allowed"))
         (kubernetes-error (condition)
           (is (= 403 (gr8s.model::kubernetes-error-status-code condition)))
-          (is (equal "pod update requires features InPlacePodLevelResourcesVerticalScaling which are not available on node \"worker-a\""
+          (is (equal "pod update requires features InPlacePodVerticalScalingMemoryBackedVolumes which are not available on node \"worker-a\""
                      (gr8s.model::kubernetes-error-message condition)))))
-      (is (null (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "1") (bound "1")))))))
+      ;; Nothing it needs, nothing refused.
+      (is (null (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "64Mi") (bound "64Mi")))))))

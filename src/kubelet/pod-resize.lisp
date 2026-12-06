@@ -68,11 +68,40 @@
             do (when (equal "RestartContainer" (gethash "restartPolicy" entry))
                  (invalid-pod "resizePolicy RestartContainer is not allowed with restartPolicy Never"))))))
 
+(defun merge-pod-level-resize (spec requested)
+  "Take into SPEC the pod-level resources REQUESTED asks for, as upstream's
+validatePodLevelResourcesResize allows (InPlacePodLevelResourcesVerticalScaling): they can't be
+removed, nor can any request or limit of them, and only cpu and memory change."
+  (let* ((old (gethash "resources" spec))
+         (asked (gethash "resources" requested))
+         (asked (if (eq asked 'null) nil asked)))
+    (when (or old asked)
+      (when (and old (null asked)) (invalid-pod "pod-level resources cannot be removed"))
+      (flet ((names (resources kind)
+               (let ((table (and (hash-table-p resources) (gethash kind resources))))
+                 (and (hash-table-p table) (loop for name being the hash-keys of table collect name))))
+             (others (resources)
+               (let ((copy (if (hash-table-p resources) (copy-json-object resources) (core-object))))
+                 (dolist (kind '("requests" "limits") copy)
+                   (let ((table (gethash kind copy)))
+                     (when (hash-table-p table)
+                       (remhash "cpu" table) (remhash "memory" table)
+                       (when (zerop (hash-table-count table)) (remhash kind copy))))))))
+        (when old
+          (unless (subsetp (names old "requests") (names asked "requests") :test #'equal)
+            (invalid-pod "pod-level resource requests cannot be removed"))
+          (unless (subsetp (names old "limits") (names asked "limits") :test #'equal)
+            (invalid-pod "pod-level resource limits cannot be removed")))
+        (unless (gr8s.resources::core-json-equal-p (others old) (others asked))
+          (invalid-pod "only cpu and memory resources are mutable at pod-level")))
+      (setf (gethash "resources" spec) (copy-json-object asked)))))
+
 (defun pod-resize-merged-object (pod input)
   "Return POD's object with only the resources and resize policies INPUT declares."
   (let* ((object (copy-json-object (pod-to-object pod)))
          (spec (gethash "spec" object))
          (requested (require-object (gethash "spec" input) "spec")))
+    (merge-pod-level-resize spec requested)
     (loop for field in '("containers" "initContainers")
           do (let ((declared (gethash field spec #()))
                    (asked (gethash field requested #())))
@@ -151,13 +180,7 @@ containers resize like the others (InPlacePodVerticalScalingInitContainers, GA i
     (let ((replacement (parse-pod (pod-resize-merged-object pod input))))
       ;; KEP-5328: a resize its node doesn't declare it can carry out is refused first, as
       ;; upstream's admission refuses it; pod-level resources count, though gr8s keeps them.
-      (gr8s.resources::refuse-pod-update-beyond-node-features
-       store (pod-to-object pod)
-       (let ((asked (copy-json-object (pod-to-object replacement)))
-             (requested (gethash "spec" input)))
-         (when (and (hash-table-p requested) (nth-value 1 (gethash "resources" requested)))
-           (setf (gethash "resources" (gethash "spec" asked)) (copy-json-object (gethash "resources" requested))))
-         asked))
+      (gr8s.resources::refuse-pod-update-beyond-node-features store (pod-to-object pod) (pod-to-object replacement))
       (validate-pod-resize pod replacement)
       (refuse-pod-resize-beyond-node store pod replacement)
       (if (core-resource-dry-run-p)
@@ -216,6 +239,9 @@ containers resize like the others (InPlacePodVerticalScalingInitContainers, GA i
   "Return POD's requests as its containers actually run them, which a pending resize has not changed."
   (let* ((state (load-container-lifecycle-state runtime (pod-uid pod)))
          (spec (copy-core-object (gethash "spec" (pod-to-object pod)))))
+    (multiple-value-bind (applied present) (gethash "appliedPodResources" state)
+      (when present
+        (if (hash-table-p applied) (setf (gethash "resources" spec) (copy-core-object applied)) (remhash "resources" spec))))
     (dolist (field '("initContainers" "containers"))
       (loop for object across (gethash field spec #())
             for entry = (gethash (gethash "name" object) (gethash "containers" state))
@@ -323,9 +349,58 @@ A node that cannot take a resize keeps the old resources and says why, as PodRes
              (cri-update-container-resources (containerd-runtime-socket-path runtime) id
                                              (gr8s.runtime.containerd:containerd-effective-container-resources runtime pod object))
              (setf (gethash "appliedResources" entry) (copy-core-object desired) changed t))))))
+    (when (and (not reason) (reconcile-pod-level-resources runtime pod state))
+      (setf changed t))
     (when (note-pod-resize-pending state reason message) (setf changed t))
     (when changed (save-container-lifecycle-state runtime uid state))
     changed))
+
+(defun cri-update-pod-sandbox-resources (socket-path sandbox-id resources &key (timeout 30))
+  "Give a running sandbox new Pod-level RESOURCES through CRI, which a runtime that sizes its
+sandbox reads. A runtime that doesn't implement it is left as it is, as the kubelet leaves it."
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
+    (unwind-protect
+         (multiple-value-bind (response status)
+             (gr8s.cri.v1::runtime-service-update-pod-sandbox-resources
+              (gr8s.cri.v1::make-runtime-service-stub channel)
+              (make-instance 'gr8s.cri.v1::update-pod-sandbox-resources-request
+                             :pod-sandbox-id sandbox-id :resources resources)
+              :timeout timeout)
+           (declare (ignore response))
+           (unless (eql status ag-grpc:+grpc-status-unimplemented+)
+             (ensure-cri-status "UpdatePodSandboxResources" status)))
+      (ag-grpc:channel-close channel))))
+
+(defun reconcile-pod-level-resources (runtime pod state)
+  "Carry out a resize of POD's pod-level resources (KEP-5419), returning true when it did: its
+running containers that take their limits from the Pod get the new ones, and the sandbox is told.
+A Pod first seen here has its resources recorded as applied."
+  (let ((desired (gethash "resources" (gethash "spec" (pod-to-object pod)))))
+    (multiple-value-bind (applied present) (gethash "appliedPodResources" state)
+      (cond
+        ((not present)
+         (setf (gethash "appliedPodResources" state) (and (hash-table-p desired) (copy-core-object desired)))
+         t)
+        ((gr8s.resources::core-json-equal-p (or applied (core-object)) (or desired (core-object))) nil)
+        (t
+         (let* ((socket (containerd-runtime-socket-path runtime))
+                (sandbox (containerd-owned-sandbox runtime (pod-uid pod)))
+                (spec (gethash "spec" (pod-to-object pod))))
+           (when sandbox
+             (dolist (summary (containerd-containers runtime sandbox))
+               (when (= gr8s.cri.v1::+containerstate-container_running+ (cri-container-summary-state summary))
+                 (let ((container (find (cdr (assoc +gr8s-container-label+ (cri-container-summary-labels summary) :test #'equal))
+                                        (append (coerce (gethash "initContainers" spec #()) 'list)
+                                                (coerce (gethash "containers" spec #()) 'list))
+                                        :key (lambda (object) (gethash "name" object)) :test #'equal)))
+                   (when container
+                     (cri-update-container-resources
+                      socket (cri-container-summary-id summary)
+                      (gr8s.runtime.containerd:containerd-effective-container-resources runtime pod container))))))
+             (cri-update-pod-sandbox-resources socket (cri-pod-sandbox-info-id sandbox)
+                                               (pod-sandbox-linux-resources spec))))
+         (setf (gethash "appliedPodResources" state) (and (hash-table-p desired) (copy-core-object desired)))
+         t)))))
 
 (defun pod-resize-in-progress-p (pod status)
   "Return whether any running container's actual resources still differ from its declaration."

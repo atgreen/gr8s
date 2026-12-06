@@ -17,6 +17,7 @@ Topology manager container scope (KEP-693), upstream's default for `--topology-m
 
 ### Added
 
+Pod-level resources (`spec.resources`) can be resized in place (KEP-5419, `InPlacePodLevelResourcesVerticalScaling`), and nodes declare the feature. As upstream, only CPU and memory may change, and nothing may be removed. A running container that takes its limits from the Pod gets the new ones, and the sandbox is updated through CRI. Before, a resize's pod-level resources were silently ignored.
 Running ordinary (non-sidecar) init containers can be resized in place (`InPlacePodVerticalScalingInitContainers`, GA in v1.37), and nodes declare the feature. As upstream, such a resize is refused when the container's resize policy is `RestartContainer`.
 Node declared features (KEP-5328). Each agent declares the node features it implements, published as the Node's `status.declaredFeatures`; an older agent declares none. The scheduler places a Pod only on a node that declares every feature the Pod needs: today, a container restart rule with the `RestartAllContainers` action. A resize that needs a feature the Pod's node doesn't declare is refused with upstream's message.
 API Priority and Fairness charges a watch for its initialization, as upstream does (KEP-1040). In a limited priority level, a watch holds seats until it has sent its initial events: a list's worth when it sends them, otherwise one.
