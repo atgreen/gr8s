@@ -15,6 +15,53 @@
 
 (defparameter +topology-manager-policies+ '("none" "best-effort" "restricted" "single-numa-node"))
 
+(defparameter +default-max-allowable-numa-nodes+ 8
+  "The most NUMA nodes the topology manager aligns over unless max-allowable-numa-nodes
+raises it: hints are every set of NUMA nodes, so their number doubles with each node.")
+
+(defvar *numa-distances* nil
+  "((ID . DISTANCES) ...) when prefer-closest-numa-nodes chooses between masks of one width,
+DISTANCES being the vector of node ID's distance to each node by ID; NIL to choose the
+narrowest mask.")
+
+(defun parse-topology-policy-options (options)
+  "A plist (:prefer-closest-numa-nodes BOOL :max-allowable-numa-nodes N) from OPTIONS, an alist
+of option name to value or upstream's comma-separated name=value string, checked as upstream's
+NewPolicyOptions checks them."
+  (let ((pairs (if (stringp options)
+                   (loop for item in (remove "" (uiop:split-string options :separator ",") :test #'string=)
+                         for equals = (position #\= item)
+                         unless equals do (error "Topology manager policy option ~S must be name=value" item)
+                         collect (cons (string-trim " " (subseq item 0 equals)) (string-trim " " (subseq item (1+ equals)))))
+                   options))
+        (prefer nil) (maximum +default-max-allowable-numa-nodes+))
+    (loop for (name . value) in pairs
+          do (cond ((equal name "prefer-closest-numa-nodes")
+                    (setf prefer (cond ((member value '("true" "1" "t" "T" "TRUE" "True") :test #'equal) t)
+                                       ((member value '("false" "0" "f" "F" "FALSE" "False") :test #'equal) nil)
+                                       (t (error "bad value for option \"prefer-closest-numa-nodes\": ~S" value)))))
+                   ((equal name "max-allowable-numa-nodes")
+                    (let ((number (ignore-errors (parse-integer value))))
+                      (unless number
+                        (error "unable to convert policy option to integer \"max-allowable-numa-nodes\": ~S" value))
+                      (when (< number +default-max-allowable-numa-nodes+)
+                        (error "the minimum value of \"max-allowable-numa-nodes\" should not be less than ~D"
+                               +default-max-allowable-numa-nodes+))
+                      (setf maximum number)))
+                   (t (error "unknown Topology Manager Policy option: ~S" name))))
+    (list :prefer-closest-numa-nodes prefer :max-allowable-numa-nodes maximum)))
+
+(defun numa-mask-average-distance (mask)
+  "The mean distance between every ordered pair of MASK's NUMA nodes, as upstream's
+CalculateAverageFor."
+  (if (null mask)
+      0
+      (/ (loop for from in mask
+               sum (loop for to in mask
+                         sum (let ((row (cdr (assoc from *numa-distances*))))
+                               (if (and row (< to (length row))) (aref row to) 0))))
+         (* (length mask) (length mask)))))
+
 (defstruct (topology-hint (:constructor make-topology-hint (mask preferred)))
   mask        ; ascending NUMA node IDs, or NIL: no NUMA affinity
   preferred)
@@ -93,11 +140,18 @@ hint is and their masks are all the same."
         maximize (if masks (reduce #'min (mapcar #'length masks)) 0)))
 
 (defun better-topology-mask (current candidate)
-  "The narrower of hints CURRENT and CANDIDATE, CURRENT when their masks are equal."
-  (if (and (not (equal (topology-hint-mask candidate) (topology-hint-mask current)))
-           (numa-mask-narrower-p (topology-hint-mask candidate) (topology-hint-mask current)))
-      candidate
-      current))
+  "The narrower of hints CURRENT and CANDIDATE, CURRENT when their masks are equal. With
+*NUMA-DISTANCES*, of two as wide the one whose nodes are closer, as upstream's Closest."
+  (let ((mask (topology-hint-mask current)) (other (topology-hint-mask candidate)))
+    (cond ((equal mask other) current)
+          ((and *numa-distances* (= (length mask) (length other)))
+           (let ((distance (numa-mask-average-distance mask)) (other-distance (numa-mask-average-distance other)))
+             (cond ((< other-distance distance) candidate)
+                   ((> other-distance distance) current)
+                   ((< (numa-mask-value other) (numa-mask-value mask)) candidate)
+                   (t current))))
+          ((numa-mask-narrower-p other mask) candidate)
+          (t current))))
 
 (defun compare-topology-hints (current candidate best-width)
   "The better of the best hint so far, CURRENT, and CANDIDATE, as upstream's HintMerger
@@ -132,10 +186,13 @@ unpreferred hint of all of IDS when no combination leaves any NUMA node."
       (walk lists '()))
     (or best (make-topology-hint default nil))))
 
-(defun merge-topology-hints (policy ids provider-hints)
+(defun merge-topology-hints (policy ids provider-hints &key distances)
   "(values hint admit) for POLICY over the NUMA nodes IDS and PROVIDER-HINTS, an alist of each
-resource to its hints or :ANY, as upstream's policies Merge."
-  (let ((lists (topology-hint-lists provider-hints)))
+resource to its hints or :ANY, as upstream's policies Merge. DISTANCES, as *NUMA-DISTANCES*,
+prefers the closest NUMA nodes (prefer-closest-numa-nodes) under any policy but
+single-numa-node."
+  (let ((lists (topology-hint-lists provider-hints))
+        (*numa-distances* (and (not (equal policy "single-numa-node")) distances)))
     (cond
       ((equal policy "none") (values (make-topology-hint nil t) t))
       ((equal policy "best-effort") (values (merge-topology-hint-lists ids lists) t))

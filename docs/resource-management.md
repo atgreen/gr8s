@@ -66,6 +66,16 @@ nodes.
 - **`pod`:** one placement covers all of a Pod's containers. A Pod with a Pod-level CPU
   budget is always placed this way, because its containers share that budget.
 
+`--topology-manager-policy-options` takes upstream's two options, comma-separated.
+
+- **`max-allowable-numa-nodes=N`:** a policy other than `none` refuses to start on a
+  machine with more NUMA nodes than this; the default is 8, and N may not be lower.
+  Hints are every set of NUMA nodes, so their number doubles with each node.
+- **`prefer-closest-numa-nodes=true`:** of two placements spanning as many NUMA nodes,
+  prefer the one whose nodes are closest, by the distances in
+  `/sys/devices/system/node/node*/distance`. This option doesn't apply under
+  `single-numa-node`.
+
 NUMA memory entries represent request reservations; they are not RSS measurements or
 pre-faulted physical memory.
 

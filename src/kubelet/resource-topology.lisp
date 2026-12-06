@@ -46,8 +46,17 @@
                            (unless match (error "Missing NUMA memory capacity in ~A" directory))
                            (* 1024 (parse-integer (aref groups 0)))))
                  (gr8s.kubelet::*hugepage-sysfs-directory* (merge-pathnames "hugepages/" directory))
-                 (pages (node-hugepage-capacity)))
-            (push (core-object "id" id "cpus" (coerce (sort members #'<) 'vector) "memory" memory "hugepages" pages) nodes)))))
+                 (pages (node-hugepage-capacity))
+                 ;; The SLIT distances to each NUMA node, by ID, for prefer-closest-numa-nodes.
+                 (distances (ignore-errors
+                             (mapcar #'parse-integer
+                                     (remove "" (uiop:split-string
+                                                 (string-trim '(#\Space #\Newline)
+                                                              (uiop:read-file-string (merge-pathnames "distance" directory))))
+                                             :test #'string=))))
+                 (node (core-object "id" id "cpus" (coerce (sort members #'<) 'vector) "memory" memory "hugepages" pages)))
+            (when distances (setf (gethash "distances" node) (coerce distances 'vector)))
+            (push node nodes)))))
     (unless nodes (setf nodes (list (core-object "id" 0 "cpus" (coerce online 'vector)
                                                  "memory" (node-allocatable-memory) "hugepages" (node-hugepage-capacity)))))
     (dolist (cpu online)

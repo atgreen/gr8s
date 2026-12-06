@@ -26,10 +26,10 @@ each release's last patch.
 |---|---|---|---|---|---|---|
 | [v1.37](#v137) | 20 | 14 | 3 | 9 | 2 | 6 |
 | [v1.36](#v136) | 16 | 13 | 3 | 8 | 2 | 3 |
-| [v1.35](#v135) | 14 | 9 | 3 | 4 | 2 | 5 |
+| [v1.35](#v135) | 14 | 10 | 4 | 4 | 2 | 4 |
 | [v1.34](#v134) | 26 | 20 | 8 | 10 | 2 | 6 |
 | [v1.33](#v133) | 15 | 13 | 7 | 3 | 3 | 2 |
-| [v1.32](#v132) | 11 | 9 | 5 | 4 | 0 | 2 |
+| [v1.32](#v132) | 11 | 10 | 6 | 4 | 0 | 1 |
 | [v1.31](#v131) | 11 | 9 | 5 | 4 | 0 | 2 |
 | [v1.30](#v130) | 18 | 10 | 5 | 5 | 0 | 8 |
 | [v1.29](#v129) | 10 | 10 | 5 | 4 | 1 | 0 |
@@ -168,7 +168,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W71 | [693](https://kep.k8s.io/693) | Topology manager `best-effort`, `restricted` and container scope | `src/kubelet/resource-manager.lisp` | L | split into W71a, W71b and W71c |
 | W71a | [693](https://kep.k8s.io/693) | Topology hints from the CPU, memory and device managers, merged as upstream's policies merge them; `best-effort` and `restricted` at Pod scope, with placements that span NUMA nodes (memory in NUMA groups, CPUs and devices aligned first) | `src/kubelet/topology-manager.lisp`, `src/kubelet/resource-manager.lisp`, `src/kubelet/device-plugins.lisp` | M | done |
 | W71b | [693](https://kep.k8s.io/693) | Container scope, upstream's default: each container's own hint, CPUs, memory and devices, reusing init containers' CPUs | `src/kubelet/resource-manager.lisp` | M | done |
-| W71c | [3545](https://kep.k8s.io/3545), [4622](https://kep.k8s.io/4622) | Topology manager options `prefer-closest-numa-nodes` (NUMA distances) and `max-allowable-numa-nodes` (8 by default): once placements span NUMA nodes, these are no longer replaced on purpose | `src/kubelet/topology-manager.lisp`, `src/kubelet/resource-topology.lisp` | S | open |
+| W71c | [3545](https://kep.k8s.io/3545), [4622](https://kep.k8s.io/4622) | Topology manager options `prefer-closest-numa-nodes` (NUMA distances) and `max-allowable-numa-nodes` (8 by default): once placements span NUMA nodes, these are no longer replaced on purpose | `src/kubelet/topology-manager.lisp`, `src/kubelet/resource-topology.lisp` | S | done |
 | W72 | [34](https://kep.k8s.io/34) | `--allowed-unsafe-sysctls`; refuse IPC sysctls with `hostIPC` | `src/kubelet/pod-host-settings.lisp` | S | done |
 | W73 | [2411](https://kep.k8s.io/2411) | Container log size and count settings | `src/runtime/log-files.lisp` | S | done |
 | W74 | [3573](https://kep.k8s.io/3573) | Device plugin `GetPreferredAllocation`; capacity counts every device | `src/kubelet/device-plugins.lisp` | M | done |
@@ -398,6 +398,7 @@ Not counted here:
 | [4540](https://kep.k8s.io/4540) | CPU manager `strict-cpu-reservation` | `--cpu-manager-policy-options strict-cpu-reservation` keeps the reserved CPUs out of the shared pool too, so Burstable and BestEffort containers don't run on them (`src/kubelet/resource-manager.lisp` `resource-shared-cpus`; [resource management](resource-management.md)). **Test:** `resource-manager-test.lisp` `strict-cpu-reservation-keeps-shared-containers-off-reserved-cpus`. |
 | [3619](https://kep.k8s.io/3619) | `supplementalGroupsPolicy` | **Code:** validated in `pod-runtime-model.lisp`; passed to CRI by `pod-volumes.lisp` `cri-supplemental-groups-policy`; the bundled containerd enforces `Strict`. `status.containerStatuses[].user.linux` reports the uid, gid and groups the runtime says the process has (`runtime.lisp` `containerd-container-status-object`), and nodes that run Pods publish `status.features.supplementalGroupsPolicy`. **Tests:** `pod-security-context-test.lisp` `apparmor-profiles-and-supplemental-group-policy-reach-the-runtime`; `containerd-test.lisp` `container-status-reports-the-process-identity`; `bootstrap-resource-test.lisp` `node-list-and-watch-share-a-revision-over-http`. |
 | [4210](https://kep.k8s.io/4210) | Maximum image GC age | `src/kubelet/container-images.lisp` `plan-image-garbage-collection` and `collect-unused-images` remove unused images as the kubelet's image manager does: by disk use between `--image-gc-high-threshold` and `--image-gc-low-threshold` (85% and 80%), least recently used first, and with `--image-maximum-gc-age` by age; in-use, pinned and newly seen images are kept. It runs every five minutes and before any eviction for disk pressure. **Test:** `pod-runtime-gaps-test.lisp` `image-garbage-collection-follows-the-kubelets-rules`. |
+| [4622](https://kep.k8s.io/4622) | Topology manager `max-allowable-numa-nodes` | **Code:** `src/kubelet/topology-manager.lisp` `parse-topology-policy-options` reads `--topology-manager-policy-options` as upstream does (at least 8). `resource-manager.lisp` `check-topology-manager-machine` refuses any policy but `none` on a machine with more NUMA nodes than that, as `NewManager` does. **Tests:** `resource-manager-test.lisp` `topology-policy-options-are-checked-as-upstream`, `more-numa-nodes-than-allowed-refuse-alignment`. |
 
 ### Partial
 
@@ -415,7 +416,6 @@ None.
 | KEP | Title | Why |
 |---|---|---|
 | [3983](https://kep.k8s.io/3983) | Kubelet drop-in configuration directory | Replaced on purpose: gr8s has no KubeletConfiguration file; nodes take flags from `/etc/gr8s/*.env`, and systemd drop-ins layer them. Not written down as a difference yet. |
-| [4622](https://kep.k8s.io/4622) | Topology manager `max-allowable-numa-nodes` | Replaced on purpose: gr8s supports only `single-numa-node` at Pod scope and tries NUMA nodes one at a time (`plan-node-pod-resources`), so there is no 8-node limit to raise. |
 | [859](https://kep.k8s.io/859) | kubectl command headers | kubectl only. |
 | [5468](https://kep.k8s.io/5468) | Invariant testing | Upstream's test process. |
 | [5589](https://kep.k8s.io/5589) | Remove gogo protobuf | Upstream's dependencies; the wire format is unchanged. |
@@ -580,6 +580,7 @@ Not counted here:
 | [4420](https://kep.k8s.io/4420) | Retry `generateName` | `create-core-resource` (`src/resources/core-resources.lisp`) and the Pod path (`assign-generated-pod-name-unlocked`) try 8 names under the store's write lock, then answer 409. **Test:** `generated-pod-names-test.lisp` `generated-pod-name-collisions-retry-without-overwriting-existing-uid`. |
 | [1967](https://kep.k8s.io/1967) | Size memory-backed volumes | `src/kubelet/pod-volumes.lisp` `pod-memory-volume-bytes` sizes the tmpfs as upstream's `calculateEmptyDirMemorySize`: the node's allocatable memory, lowered to the Pod's memory limit and then to `sizeLimit`. **Tests:** `pod-volumes-test.lisp` `memory-emptydir-mounts-once-and-keeps-contents-across-container-attempts`, `unbounded-and-disk-emptydirs-choose-the-right-backing`; `storage-provisioner-test.lisp` `memory-empty-dirs-are-sized-by-the-smallest-limit`. |
 | [3221](https://kep.k8s.io/3221) | Structured authorization configuration | **Code:** `src/apiserver/authorization-config.lisp`: `gr8s serve --authorization-config` reads an `AuthorizationConfiguration`, checked as upstream checks it, into an ordered chain of Node, RBAC, Webhook, AlwaysAllow and AlwaysDeny authorizers in which the first decision wins (`authorizer-chain-decision`, after `system:masters` as upstream). A Webhook asks its server with a SubjectAccessReview through its kubeconfig, may deny, is skipped when its CEL `matchConditions` don't select the request, caches for `authorizedTTL`/`unauthorizedTTL` and follows its `failurePolicy` (`webhook-authorizer-decision`). Without the file the chain is gr8s's fixed one. The file is reloaded when it changes, an invalid change keeping the running chain (`reload-authorization-configuration`); `InClusterConfig` is refused, as kube-apiserver refuses it; decisions, webhook evaluations and fail-opens, match condition errors and exclusions, and reloads of both this and the authentication file are counted with upstream's metric names (`authorization-metrics-text`). **Tests:** `authorization-config-test.lisp`. `apiserver_authorization_webhook_duration_seconds` isn't published. |
+| [3545](https://kep.k8s.io/3545) | Topology manager `prefer-closest-numa-nodes` | **Code:** NUMA distances come from sysfs (`discover-resource-topology`). With the option, `better-topology-mask` chooses between masks of one width by average distance, as upstream's `Closest`, under any policy but `single-numa-node`. A machine without distances refuses the option. **Tests:** `resource-manager-test.lisp` `prefer-closest-numa-nodes-chooses-the-nearest-pair`, `more-numa-nodes-than-allowed-refuse-alignment`. |
 
 ### Partial
 
@@ -597,7 +598,6 @@ None.
 
 | KEP | Title | Why |
 |---|---|---|
-| [3545](https://kep.k8s.io/3545) | Topology manager `prefer-closest-numa-nodes` | Replaced on purpose, as 4622: gr8s supports only `single-numa-node`, so there is no multi-node placement to bring closer. |
 | [3805](https://kep.k8s.io/3805) | kubectl server-side apply by default | kubectl only. |
 
 ### Smaller differences noticed

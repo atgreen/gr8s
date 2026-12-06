@@ -760,7 +760,8 @@ The v1 socket LB remains active; a validated grant can release v2 tables."
                                       wireguard-private-key))))
                                dns-forward-rules dns-serve-zones
                                (cpu-manager-policy "none") reserved-cpus
-                               (topology-manager-policy "none") (topology-manager-scope "container"))
+                               (topology-manager-policy "none") (topology-manager-scope "container")
+                               topology-manager-policy-options)
   "Build and return a NODE-RUNTIME for STATE-DIRECTORY, opening its local desired-state
 store (watch journal disabled, since the control plane serves every watch) and wiring in
 RUNTIME and MANAGER. Replays any persisted node network -- applied or pending -- and
@@ -805,6 +806,7 @@ START-NODE-RUNTIME does that."
           (let ((resources (gr8s.kubelet::make-node-resource-manager
                             directory :policy cpu-manager-policy :topology-policy topology-manager-policy
                             :topology-scope topology-manager-scope
+                            :topology-policy-options topology-manager-policy-options
                             :reserved-cpus reserved-cpus :devices devices :runtime runtime :store store
                             :cpu-state-path (merge-pathnames "cpu_manager_state" (gr8s.runtime.containerd:containerd-runtime-kubelet-root runtime)))))
             (setf (node-runtime-resource-manager node-runtime) resources

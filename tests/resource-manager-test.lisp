@@ -589,3 +589,67 @@
   (with-temporary-store (store path)
     (declare (ignore store))
     (signals error (rm-two-socket-manager path "restricted" "node"))))
+
+;;; KEP-3545 and KEP-4622: topology manager policy options.
+
+(test topology-policy-options-are-checked-as-upstream
+  (is (equal '(:prefer-closest-numa-nodes nil :max-allowable-numa-nodes 8)
+             (gr8s.kubelet::parse-topology-policy-options nil)))
+  (is (equal '(:prefer-closest-numa-nodes t :max-allowable-numa-nodes 12)
+             (gr8s.kubelet::parse-topology-policy-options "prefer-closest-numa-nodes=true,max-allowable-numa-nodes=12")))
+  (signals error (gr8s.kubelet::parse-topology-policy-options "max-allowable-numa-nodes=4"))
+  (signals error (gr8s.kubelet::parse-topology-policy-options "max-allowable-numa-nodes=many"))
+  (signals error (gr8s.kubelet::parse-topology-policy-options "prefer-closest-numa-nodes=maybe"))
+  (signals error (gr8s.kubelet::parse-topology-policy-options "align-by-socket=true")))
+
+(defun rm-numa-topology (count &key distances)
+  "COUNT NUMA nodes of one CPU each, CPU N on node N, with DISTANCES rows when given."
+  (gr8s.resources::core-object
+   "online" (coerce (loop for cpu below count collect cpu) 'vector) "cpus" (gr8s.resources::core-object)
+   "nodes" (coerce (loop for id below count
+                         collect (let ((node (gr8s.resources::core-object "id" id "cpus" (vector id) "memory" (* 1024 1024 1024)
+                                                                          "hugepages" (gr8s.resources::core-object))))
+                                   (when distances (setf (gethash "distances" node) (nth id distances)))
+                                   node))
+                   'vector)))
+
+(test more-numa-nodes-than-allowed-refuse-alignment
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (flet ((manager (policy &optional options)
+             (gr8s.kubelet::make-node-resource-manager
+              path :policy "none" :topology-policy policy :topology-policy-options options :topology (rm-numa-topology 9))))
+      (signals error (manager "best-effort"))
+      (is-true (manager "none"))
+      (is-true (manager "best-effort" "max-allowable-numa-nodes=9"))
+      ;; Closest NUMA nodes need their distances.
+      (signals error (manager "best-effort" "max-allowable-numa-nodes=9,prefer-closest-numa-nodes=true")))))
+
+(test prefer-closest-numa-nodes-chooses-the-nearest-pair
+  ;; Nodes 0 and 1 are far apart; 0 and 2 are close. Of the two-node masks every provider
+  ;; prefers, the narrowest is (0 1), the closest (0 2).
+  (let ((distances (list (vector 10 30 11) (vector 30 10 30) (vector 11 30 10)))
+        (hints (list (cons "cpu" (list (tm-hint '(0 1) t) (tm-hint '(0 2) t) (tm-hint '(1 2) t))))))
+    (is (equal '(0 1) (gr8s.kubelet::topology-hint-mask
+                       (gr8s.kubelet::merge-topology-hints "restricted" '(0 1 2) hints))))
+    (is (equal '(0 2) (gr8s.kubelet::topology-hint-mask
+                       (gr8s.kubelet::merge-topology-hints
+                        "restricted" '(0 1 2) hints
+                        :distances (loop for row in distances for id from 0 collect (cons id row))))))
+    ;; End to end: two CPUs on a four-node machine, CPU 3 reserved, land on the close pair,
+    ;; where without distances they would land on the lowest one.
+    (with-temporary-store (store path)
+      (declare (ignore store))
+      (flet ((cpus (options)
+               (let* ((manager (gr8s.kubelet::make-node-resource-manager
+                                (ensure-directories-exist (merge-pathnames (format nil "~:[narrow~;close~]/" options) path))
+                                :policy "static" :topology-policy "best-effort" :reserved-cpus "3"
+                                :topology-policy-options options
+                                :topology (rm-numa-topology 4 :distances (list (vector 10 30 11 30) (vector 30 10 30 30)
+                                                                                (vector 11 30 10 30) (vector 30 30 30 10)))))
+                      (container (rm-test-container "main" "2" "32Mi"))
+                      (pod (rm-test-pod "close" (list container))))
+                 (is (null (rm-admission-reason manager pod)))
+                 (gr8s.cri.v1::cpuset-cpus (gr8s.kubelet::node-container-resources manager pod container)))))
+        (is (equal "0-1" (cpus nil)))
+        (is (equal "0,2" (cpus "prefer-closest-numa-nodes=true")))))))
