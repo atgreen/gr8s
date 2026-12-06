@@ -941,6 +941,8 @@ node-pressure signals the control plane surfaces as the kubelet Node conditions.
                               :provider-id (gethash node-name *agent-provider-ids* "")
                               :cloud-provider (gethash node-name *agent-cloud-providers* "")
                               :register-with-taints (gethash node-name *agent-registration-taints*)
+                              ;; KEP-5328: the node features this agent implements.
+                              :declared-features gr8s.resources::+node-declared-features+
                               :underlay-address
                               (if (gethash node-name *virtual-agents*)
                                   ""

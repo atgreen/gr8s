@@ -1901,7 +1901,8 @@ PATIENCE seconds the 503 is signalled as it stands."
                                                 (or (slot-value hello 'gr8s.node.v1::kubelet-port) 0))
                       (update-node-agent-info (node-grpc-server-store server) node-name
                                               (slot-value hello 'gr8s.node.v1::agent-version)
-                                              (slot-value hello 'gr8s.node.v1::agent-architecture))
+                                              (slot-value hello 'gr8s.node.v1::agent-architecture)
+                                              (slot-value hello 'gr8s.node.v1::declared-features))
                       (gr8s.controllers::record-node-provider-id
                        (node-grpc-server-store server) node-name
                        (slot-value hello 'gr8s.node.v1::provider-id))

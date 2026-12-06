@@ -245,6 +245,7 @@
                                            (:file "typed-apis")
                                            (:file "pod-admission-policy")
                                            (:file "resource-quota")
+                                           (:file "node-declared-features")
                                            (:file "pod-resource-fit")
                                            (:file "pod-affinity")
                                            (:file "pod-level-resources")

@@ -145,6 +145,15 @@
                (not (gr8s.store::pod-client-revision-satisfied-p store expected (pod-resource-version pod))))
       (core-resource-error 409 "Conflict" "Pod resourceVersion has changed"))
     (let ((replacement (parse-pod (pod-resize-merged-object pod input))))
+      ;; KEP-5328: a resize its node doesn't declare it can carry out is refused first, as
+      ;; upstream's admission refuses it; pod-level resources count, though gr8s keeps them.
+      (gr8s.resources::refuse-pod-update-beyond-node-features
+       store (pod-to-object pod)
+       (let ((asked (copy-json-object (pod-to-object replacement)))
+             (requested (gethash "spec" input)))
+         (when (and (hash-table-p requested) (nth-value 1 (gethash "resources" requested)))
+           (setf (gethash "resources" (gethash "spec" asked)) (copy-json-object (gethash "resources" requested))))
+         asked))
       (validate-pod-resize pod replacement)
       (refuse-pod-resize-beyond-node store pod replacement)
       (if (core-resource-dry-run-p)

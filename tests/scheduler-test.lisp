@@ -1902,3 +1902,93 @@
                                        :key (lambda (c) (gethash "name" c)) :test #'equal))))
             (is (equal '("example.com/gpu=0") (devices "a")))
             (is (equal '("example.com/gpu=1") (devices "b")))))))))
+
+;;; KEP-5328: node declared features.
+
+(test pods-needing-a-feature-go-only-to-nodes-that-declare-it
+  (let ((rule-pod (gr8s.resources::core-object
+                   "spec" (gr8s.resources::core-object
+                           "containers" (vector (gr8s.resources::core-object
+                                                 "name" "c" "restartPolicyRules"
+                                                 (vector (gr8s.resources::core-object "action" "RestartAllContainers"))))))))
+    (is (equal '("RestartAllContainersOnContainerExits") (gr8s.resources::pod-scheduling-required-features rule-pod)))
+    (is (null (gr8s.resources::pod-scheduling-required-features
+               (gr8s.resources::core-object "spec" (gr8s.resources::core-object "containers" (vector (gr8s.resources::core-object "name" "c"))))))))
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (dolist (spec '(("old" "node-a" "10.64.0.0/20") ("new" "node-b" "10.64.16.0/20")))
+      (gr8s.controllers::register-node store (apply #'make-test-node spec))
+      (gr8s.controllers::mark-node-ready store (first spec) 100))
+    ;; The new agent declares what it implements; the old one is too old to declare any.
+    (gr8s.controllers::update-node-agent-info store "new" "v1.37.2" "amd64" gr8s.resources::+node-declared-features+)
+    (gr8s.controllers::update-node-agent-info store "old" "v1.37.2" "amd64" nil)
+    (is (equalp (coerce gr8s.resources::+node-declared-features+ 'vector)
+                (gethash "declaredFeatures" (gethash "status" (gr8s.controllers::node-api-object
+                                                               (gr8s.controllers::get-node store "new"))))))
+    (is (null (gethash "declaredFeatures" (gethash "status" (gr8s.controllers::node-api-object
+                                                             (gr8s.controllers::get-node store "old"))))))
+    (let ((pod (create-pod store
+                           (parse-pod
+                            (gr8s.resources::core-object
+                             "apiVersion" "v1" "kind" "Pod"
+                             "metadata" (gr8s.resources::core-object "name" "restarter" "namespace" "default")
+                             "spec" (gr8s.resources::core-object
+                                     "containers" (vector (gr8s.resources::core-object
+                                                           "name" "c" "image" "busybox" "restartPolicy" "Always"
+                                                           "restartPolicyRules"
+                                                           (vector (gr8s.resources::core-object
+                                                                    "action" "RestartAllContainers"
+                                                                    "exitCodes" (gr8s.resources::core-object "operator" "In" "values" #(42))))))))))))
+      (gr8s.store::with-store-lock (store)
+        (is (equal '("node(s) didn't match Pod's required features")
+                   (gr8s.resources::node-unschedulable-reasons store pod (gr8s.controllers::get-node store "old")))))
+      (let ((node (gr8s.controllers::schedule-pod store pod)))
+        (is (equal "new" (and node (gr8s.model:node-record-name node))))))))
+
+(test updates-needing-a-feature-the-node-lacks-are-refused
+  (flet ((spec (&rest fields) (gr8s.resources::core-object "spec" (apply #'gr8s.resources::core-object fields)))
+         (init (name policy cpu)
+           (let ((container (gr8s.resources::core-object
+                             "name" name "resources" (gr8s.resources::core-object
+                                                      "requests" (gr8s.resources::core-object "cpu" cpu)))))
+             (when policy (setf (gethash "restartPolicy" container) policy))
+             container)))
+    ;; As upstream's InferForUpdate: an ordinary init container resized...
+    (is (equal '("InPlacePodVerticalScalingInitContainers")
+               (gr8s.resources::pod-update-required-features
+                (spec "initContainers" (vector (init "setup" nil "100m")))
+                (spec "initContainers" (vector (init "setup" nil "200m"))))))
+    ;; ...but not a sidecar, which any node resizes.
+    (is (null (gr8s.resources::pod-update-required-features
+               (spec "initContainers" (vector (init "proxy" "Always" "100m")))
+               (spec "initContainers" (vector (init "proxy" "Always" "200m"))))))
+    ;; Pod-level resources, and a memory-backed emptyDir's size limit.
+    (is (equal '("InPlacePodLevelResourcesVerticalScaling")
+               (gr8s.resources::pod-update-required-features
+                (spec "resources" (gr8s.resources::core-object "limits" (gr8s.resources::core-object "cpu" "1")))
+                (spec "resources" (gr8s.resources::core-object "limits" (gr8s.resources::core-object "cpu" "2"))))))
+    (flet ((memory-volume (size)
+             (spec "volumes" (vector (gr8s.resources::core-object
+                                      "name" "scratch"
+                                      "emptyDir" (gr8s.resources::core-object "medium" "Memory" "sizeLimit" size))))))
+      (is (equal '("InPlacePodVerticalScalingMemoryBackedVolumes")
+                 (gr8s.resources::pod-update-required-features (memory-volume "64Mi") (memory-volume "128Mi"))))))
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (gr8s.controllers::register-node store (make-test-node "worker-a" "node-a" "10.64.0.0/20"))
+    (gr8s.controllers::update-node-agent-info store "worker-a" "v1.37.2" "amd64" gr8s.resources::+node-declared-features+)
+    (flet ((bound (cpu)
+             (gr8s.resources::core-object
+              "spec" (gr8s.resources::core-object
+                      "nodeName" "worker-a"
+                      "initContainers" (vector (gr8s.resources::core-object
+                                                "name" "setup" "resources"
+                                                (gr8s.resources::core-object "requests" (gr8s.resources::core-object "cpu" cpu))))))))
+      (handler-case (progn (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "100m") (bound "200m"))
+                           (is-false t "the resize was allowed"))
+        (kubernetes-error (condition)
+          (is (= 403 (gr8s.model::kubernetes-error-status-code condition)))
+          (is (equal "pod update requires features InPlacePodVerticalScalingInitContainers which are not available on node \"worker-a\""
+                     (gr8s.model::kubernetes-error-message condition)))))
+      ;; Nothing it needs, nothing refused.
+      (is (null (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "100m") (bound "100m")))))))

@@ -795,6 +795,10 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                               (node-record-runtime-handlers node))))
                  (when (node-record-volumes-in-use node)
                    (setf (gethash "volumesInUse" status) (coerce (node-record-volumes-in-use node) 'vector)))
+                 ;; KEP-5328: what its agent implements of upstream's node feature registry.
+                 (when (gr8s.model::node-record-declared-features node)
+                   (setf (gethash "declaredFeatures" status)
+                         (coerce (gr8s.model::node-record-declared-features node) 'vector)))
                  status)))))
 
 (defun node-write-input (node method)

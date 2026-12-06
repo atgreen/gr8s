@@ -1249,23 +1249,31 @@ Call with STORE's lock held."
           (setf (node-record-kubelet-port node) port)
           (publish-node-change-unlocked store old node))))))
 
-(defun update-node-agent-info (store node-name version architecture)
-  "Persist the gr8s VERSION and executable ARCHITECTURE NODE-NAME's agent reported on
-connecting, which its Node advertises. An agent too old to report them sends the version
-\"gr8s\" and no architecture: it is recorded as not knowing (NIL)."
+(defun update-node-agent-info (store node-name version architecture &optional declared-features)
+  "Persist the gr8s VERSION, executable ARCHITECTURE and DECLARED-FEATURES (KEP-5328)
+NODE-NAME's agent reported on connecting, which its Node advertises. An agent too old to
+report them sends the version \"gr8s\", no architecture and no features: it is recorded as
+not knowing (NIL) and declaring nothing."
   (let ((version (and (stringp version) (uiop:string-prefix-p "v" version) version))
-        (architecture (and (stringp architecture) (plusp (length architecture)) architecture)))
+        (architecture (and (stringp architecture) (plusp (length architecture)) architecture))
+        (features (sort (remove-duplicates (remove-if-not (lambda (feature) (and (stringp feature) (plusp (length feature))))
+                                                          (copy-list declared-features))
+                                           :test #'equal)
+                        #'string<)))
     (with-store-lock (store)
       (let ((node (get-node-unlocked store node-name)))
         (when (and node (not (and (equal version (node-record-agent-version node))
-                                  (equal architecture (node-record-agent-architecture node)))))
+                                  (equal architecture (node-record-agent-architecture node))
+                                  (equal features (gr8s.model::node-record-declared-features node)))))
           (let ((updated (copy-node-record node))
                 (old (node-api-object node)))
             (setf (node-record-agent-version updated) version
-                  (node-record-agent-architecture updated) architecture)
+                  (node-record-agent-architecture updated) architecture
+                  (gr8s.model::node-record-declared-features updated) features)
             (persist-node store updated)
             (setf (node-record-agent-version node) version
-                  (node-record-agent-architecture node) architecture)
+                  (node-record-agent-architecture node) architecture
+                  (gr8s.model::node-record-declared-features node) features)
             (publish-node-change-unlocked store old node)))))))
 
 (defparameter +uninitialized-cloud-taint-key+ "node.cloudprovider.kubernetes.io/uninitialized"
