@@ -145,10 +145,47 @@ returning the level's UID; the request's flow goes in *FLOWCONTROL-REQUEST-FLOW*
 
 (defstruct (flowcontrol-level-state (:conc-name flowcontrol-state-))
   ;; EXECUTING counts BORROWED seats too; LENT are this level's own seats other levels hold.
-  (executing 0) (borrowed 0) (lent 0) (queues (make-hash-table)) (dispatches 0))
+  (executing 0) (borrowed 0) (lent 0) (queues (make-hash-table)) (dispatches 0)
+  ;; Upstream's queue set virtual time: R, in seat-seconds, advances at the rate each active
+  ;; queue would be served at, and is synced to real time whenever the level changes.
+  (virtual-time 0d0) (synced (get-internal-real-time)) (robin -1) (enqueues 0))
 
 (defstruct flowcontrol-queue
-  (waiting '()) (executing 0) (served 0))
+  ;; WAITING holds (dispatched-p lender width total-work arrival-r); SEATS are those its running
+  ;; requests hold; NEXT-DISPATCH is the virtual time its next request may start at.
+  (waiting '()) (executing 0) (served 0) (seats 0) (next-dispatch 0d0))
+
+(defparameter +flowcontrol-estimated-service-seconds+ 3/1000
+  "How long upstream's queue set expects a request to take before it ends, for fair queuing.")
+
+(defun flowcontrol-request-work (width &optional (final-seats 0) (final-seconds 0))
+  "A request's total work in seat-seconds, as upstream's completeWorkEstimate: its initial seats
+for the estimated service time, plus its final seats for their additional latency."
+  (float (+ (* (if (plusp final-seats) 1 width) +flowcontrol-estimated-service-seconds+)
+            (* final-seats final-seconds))
+         1d0))
+
+(defun flowcontrol-sync-time (state limit)
+  "Advance STATE's virtual time to now, as upstream's syncTimeLocked: at the seats asked for,
+at most LIMIT, divided among the active queues, per second."
+  (let* ((now (get-internal-real-time))
+         (elapsed (/ (- now (flowcontrol-state-synced state)) internal-time-units-per-second))
+         (requested 0) (active 0))
+    (loop for queue being the hash-values of (flowcontrol-state-queues state)
+          do (incf requested (+ (flowcontrol-queue-seats queue)
+                                (loop for waiter in (flowcontrol-queue-waiting queue) sum (third waiter))))
+             (when (or (flowcontrol-queue-waiting queue) (plusp (flowcontrol-queue-executing queue)))
+               (incf active)))
+    (setf (flowcontrol-state-synced state) now)
+    (when (plusp active)
+      (incf (flowcontrol-state-virtual-time state)
+            (float (* (/ (min requested (max limit 1)) active) elapsed) 1d0)))))
+
+(defun flowcontrol-bound-next-dispatch (queue)
+  "As upstream's boundNextDispatchLocked: a queue's next request starts no earlier than it arrived."
+  (let ((head (first (flowcontrol-queue-waiting queue))))
+    (when (and head (< (flowcontrol-queue-next-dispatch queue) (fifth head)))
+      (setf (flowcontrol-queue-next-dispatch queue) (fifth head)))))
 
 (defvar *flowcontrol-seats* (make-hash-table :test #'equal)
   "From priority level UID to its FLOWCONTROL-LEVEL-STATE.")
@@ -217,13 +254,17 @@ of 64 queues of 50, hands of 8."
       (setf (gethash index (flowcontrol-state-queues state)) (make-flowcontrol-queue))))
 
 (defun flowcontrol-choose-queue (state flow queues hand-size)
-  "The index of the queue FLOW joins: of the queues dealt to it, the one holding fewest requests."
-  (let ((best nil) (best-load nil))
-    (dolist (index (flowcontrol-deal-hand (flowcontrol-flow-hash flow) queues hand-size) best)
-      (let* ((queue (flowcontrol-queue-at state index))
-             (load (+ (length (flowcontrol-queue-waiting queue)) (flowcontrol-queue-executing queue))))
-        (when (or (null best-load) (< load best-load))
-          (setf best index best-load load))))))
+  "The index of the queue FLOW joins, as upstream's shuffleShardLocked: of the queues dealt to
+it, looked at from an offset that turns with each request, the one with the least work waiting."
+  (let* ((hand (flowcontrol-deal-hand (flowcontrol-flow-hash flow) queues hand-size))
+         (offset (mod (flowcontrol-state-enqueues state) (length hand)))
+         (best nil) (best-work nil))
+    (incf (flowcontrol-state-enqueues state))
+    (dotimes (i (length hand) best)
+      (let* ((index (nth (mod (+ offset i) (length hand)) hand))
+             (work (loop for waiter in (flowcontrol-queue-waiting (flowcontrol-queue-at state index)) sum (fourth waiter))))
+        (when (or (null best-work) (< work best-work))
+          (setf best index best-work work))))))
 
 (defun flowcontrol-waiting-p (state)
   (loop for queue being the hash-values of (flowcontrol-state-queues state)
@@ -268,51 +309,66 @@ lends it. Returns (values taken-p lender)."
              (incf (flowcontrol-state-lent (flowcontrol-level-state lender)))
              (values t lender))))))
 
+(defun flowcontrol-start-in-queue (state queue width work)
+  "Note a request of WIDTH seats and WORK seat-seconds starting in QUEUE, as dispatchLocked."
+  (incf (flowcontrol-queue-executing queue))
+  (incf (flowcontrol-queue-seats queue) width)
+  (incf (flowcontrol-queue-next-dispatch queue) work)
+  (setf (flowcontrol-queue-served queue) (incf (flowcontrol-state-dispatches state)))
+  (flowcontrol-bound-next-dispatch queue))
+
 (defun flowcontrol-dispatch (level state entry limits)
-  "Hand seats LEVEL can take to its waiting requests, each to the head of the queue with the
-fewest requests running, the one served longest ago first among equals."
+  "Hand seats LEVEL can take to its waiting requests, as upstream's queue set dispatches: each to
+the head of the queue whose virtual finish time, its next dispatch time plus the head's work, is
+earliest, looked at round-robin from the last queue served."
+  (flowcontrol-sync-time state (first entry))
   (loop
-    (let ((chosen nil))
-      (loop for queue being the hash-values of (flowcontrol-state-queues state)
-            when (and (flowcontrol-queue-waiting queue)
-                      (or (null chosen)
-                          (< (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
-                          (and (= (flowcontrol-queue-executing queue) (flowcontrol-queue-executing chosen))
-                               (< (flowcontrol-queue-served queue) (flowcontrol-queue-served chosen)))))
-              do (setf chosen queue))
+    (let* ((indexes (sort (loop for index being the hash-keys of (flowcontrol-state-queues state) collect index) #'<))
+           (count (length indexes)) (chosen nil) (chosen-index nil) (finish nil))
+      (when (zerop count) (return))
+      (let ((start (or (position (flowcontrol-state-robin state) indexes) -1)))
+        (loop for step from 1 to count
+              for index = (nth (mod (+ start step) count) indexes)
+              for queue = (gethash index (flowcontrol-state-queues state))
+              for head = (first (flowcontrol-queue-waiting queue))
+              do (when head
+                   (let ((candidate (+ (flowcontrol-queue-next-dispatch queue) (fourth head))))
+                     (when (or (null finish) (< candidate finish))
+                       (setf finish candidate chosen queue chosen-index index))))))
       (unless chosen (return))
       ;; A wide request at the head waits for as many seats as it takes.
       (multiple-value-bind (taken lender)
           (flowcontrol-take-seat level state entry limits (third (first (flowcontrol-queue-waiting chosen))))
         (unless taken (return))
         (let ((waiter (pop (flowcontrol-queue-waiting chosen))))
-          (setf (first waiter) t (second waiter) lender)
-          (incf (flowcontrol-queue-executing chosen))
-          (setf (flowcontrol-queue-served chosen) (incf (flowcontrol-state-dispatches state))))))))
+          (setf (first waiter) t (second waiter) lender (flowcontrol-state-robin state) chosen-index)
+          (flowcontrol-start-in-queue state chosen (third waiter) (fourth waiter)))))))
 
-(defun flowcontrol-acquire-seat (level entry &optional flow limits (width 1))
+(defun flowcontrol-acquire-seat (level entry &optional flow limits (width 1) (work (flowcontrol-request-work width)))
   "Take WIDTH of LEVEL's seats as ENTRY, its (seats queues queue-length hand-size lendable
-borrowing-limit), allows, for a request of FLOW, or borrow an idle one from another level in
-LIMITS; wait in FLOW's queue when there are too few. Returns the ticket, (queue-index lender
-width), to give back with them."
+borrowing-limit), allows, for a request of FLOW and WORK seat-seconds, or borrow an idle one
+from another level in LIMITS; wait in FLOW's queue when there are too few. Returns the ticket,
+(queue-index lender width started), to give back with them."
   (destructuring-bind (limit queues queue-length hand-size &rest lending) entry
-    (declare (ignore limit lending))
+    (declare (ignore lending))
     (bt:with-lock-held (*flowcontrol-seats-lock*)
       (let* ((state (flowcontrol-level-state level))
              (index (and (plusp queues) (flowcontrol-choose-queue state flow queues hand-size)))
              (queue (and index (flowcontrol-queue-at state index))))
+        (flowcontrol-sync-time state limit)
+        ;; As enqueueToBoundLocked: an idle queue's requests start at the current virtual time.
+        (when (and queue (null (flowcontrol-queue-waiting queue)) (zerop (flowcontrol-queue-executing queue)))
+          (setf (flowcontrol-queue-next-dispatch queue) (flowcontrol-state-virtual-time state)))
         (multiple-value-bind (taken lender)
             (and (not (flowcontrol-waiting-p state)) (flowcontrol-take-seat level state entry limits width))
           (cond
             (taken
-             (when queue
-               (incf (flowcontrol-queue-executing queue))
-               (setf (flowcontrol-queue-served queue) (incf (flowcontrol-state-dispatches state))))
-             (list index lender width))
+             (when queue (flowcontrol-start-in-queue state queue width work))
+             (list index lender width (get-internal-real-time)))
             ((or (null queue) (>= (length (flowcontrol-queue-waiting queue)) queue-length))
              (flowcontrol-refuse))
             (t
-             (let ((waiter (list nil nil width))
+             (let ((waiter (list nil nil width work (flowcontrol-state-virtual-time state)))
                    (deadline (+ (get-internal-real-time) (* +flowcontrol-queue-wait-seconds+ internal-time-units-per-second))))
                (setf (flowcontrol-queue-waiting queue) (append (flowcontrol-queue-waiting queue) (list waiter)))
                (loop until (first waiter)
@@ -321,7 +377,7 @@ width), to give back with them."
                             (setf (flowcontrol-queue-waiting queue) (delete waiter (flowcontrol-queue-waiting queue)))
                             (flowcontrol-refuse))
                           (bt:condition-wait *flowcontrol-seat-freed* *flowcontrol-seats-lock* :timeout left)))
-               (list index (second waiter) width)))))))))
+               (list index (second waiter) width (get-internal-real-time))))))))))
 
 (defun flowcontrol-release-seat (level entry &optional ticket limits)
   "Give back LEVEL's seat TICKET names, returning a borrowed one to its lender, and hand the
@@ -329,8 +385,20 @@ seats that frees to waiting requests, of this level or, through lending, of othe
   (bt:with-lock-held (*flowcontrol-seats-lock*)
     (let ((state (flowcontrol-level-state level))
           (index (first ticket)) (lender (second ticket)) (width (or (third ticket) 1)))
+      (flowcontrol-sync-time state (first entry))
       (decf (flowcontrol-state-executing state) width)
-      (when index (decf (flowcontrol-queue-executing (flowcontrol-queue-at state index))))
+      (when index
+        (let ((queue (flowcontrol-queue-at state index)))
+          (decf (flowcontrol-queue-executing queue))
+          (decf (flowcontrol-queue-seats queue) width)
+          ;; As finishRequestLocked: the queue is credited, or charged, for the difference
+          ;; between the service time it was charged and the one the request took.
+          (when (fourth ticket)
+            (decf (flowcontrol-queue-next-dispatch queue)
+                  (float (* width (- +flowcontrol-estimated-service-seconds+
+                                     (/ (- (get-internal-real-time) (fourth ticket)) internal-time-units-per-second)))
+                         1d0)))
+          (flowcontrol-bound-next-dispatch queue)))
       (when lender
         (decf (flowcontrol-state-borrowed state))
         (decf (flowcontrol-state-lent (flowcontrol-level-state lender))))
@@ -499,7 +567,10 @@ upstream's queue set does while its events go out, and a watch is counted while 
              (multiple-value-list
               (call-with-brief-store-access
                store path (lambda () (flowcontrol-request-estimate store path method entry)))))
-          (let ((ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits (or width 1)))
+          (let ((ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits (or width 1)
+                                              (flowcontrol-request-work (or width 1)
+                                                                        (if (plusp (or seconds 0)) width 0)
+                                                                        (or seconds 0))))
                 (released nil))
             (unwind-protect
                  (prog1 (funcall function)

@@ -767,3 +767,38 @@
     ;; Admitted, the name in use is still refused.
     (check-core-status 201 "/api/v1/namespaces/alpha/configmaps" :method :post :object (core-fixture "ConfigMap" "free"))
     (check-core-status 409 "/api/v1/namespaces/alpha/configmaps" :method :post :object (core-fixture "ConfigMap" "free"))))
+
+(test fair-queuing-dispatches-by-virtual-finish-time
+  ;; Upstream's queue set: virtual time advances at the seats asked for, at most the level's,
+  ;; per active queue; a queue's next request starts at its next dispatch time, which grows by
+  ;; each request's work, and the queue whose head would finish first goes next.
+  (let* ((level (format nil "test-virtual-~A" (gr8s.store::generate-uid)))
+         (entry '(1 8 4 1))
+         (queue-of (lambda (flow) (first (gr8s.apiserver::flowcontrol-deal-hand
+                                          (gr8s.apiserver::flowcontrol-flow-hash flow) 8 1))))
+         (heavy "heavy")
+         (light (loop for n from 0 for flow = (format nil "light-~D" n)
+                      unless (= (funcall queue-of flow) (funcall queue-of heavy)) return flow))
+         (order '()) (order-lock (bt:make-lock))
+         (running (gr8s.apiserver::flowcontrol-acquire-seat level entry "blocker")))
+    (flet ((request (flow work)
+             (bt:make-thread
+              (lambda ()
+                (let ((ticket (gr8s.apiserver::flowcontrol-acquire-seat level entry flow nil 1 work)))
+                  (bt:with-lock-held (order-lock) (push flow order))
+                  (gr8s.apiserver::flowcontrol-release-seat level entry ticket)))))
+           (waiting ()
+             (bt:with-lock-held (gr8s.apiserver::*flowcontrol-seats-lock*)
+               (loop for queue being the hash-values of (gr8s.apiserver::flowcontrol-state-queues
+                                                         (gethash level gr8s.apiserver::*flowcontrol-seats*))
+                     sum (length (gr8s.apiserver::flowcontrol-queue-waiting queue))))))
+      ;; The heavy flow queues a request of much work first; the light one a cheap one after.
+      (let ((threads (list (request heavy 10d0))))
+        (is-true (wait-until (lambda () (= 1 (waiting))) :timeout 5))
+        (push (request light 0.003d0) threads)
+        (is-true (wait-until (lambda () (= 2 (waiting))) :timeout 5))
+        (gr8s.apiserver::flowcontrol-release-seat level entry running)
+        (mapc #'bt:join-thread threads)
+        ;; The cheap request would finish first, so it goes first though it came later.
+        (is (equal (list heavy light) order))))
+    (remhash level gr8s.apiserver::*flowcontrol-seats*)))
