@@ -13,6 +13,7 @@ Topology manager container scope (KEP-693), upstream's default for `--topology-m
 
 ### Added
 
+`--topology-manager-policy-options` with upstream's `prefer-closest-numa-nodes` (KEP-3545), which uses NUMA distances from sysfs, and `max-allowable-numa-nodes` (KEP-4622). As upstream does, a topology policy other than `none` now refuses to start on a machine with more than 8 NUMA nodes, unless `max-allowable-numa-nodes` raises the limit.
 Topology manager `best-effort` and `restricted` policies (KEP-693). The CPU, memory and device managers give NUMA hints, which are merged as upstream merges them. Placements may span NUMA nodes: memory can be pinned to a group of nodes that no other Pod shares, and CPUs and devices are taken from the chosen nodes first. `single-numa-node` now uses the same hints.
 
 ## [v1.37.2-gr8s.30] — 2026-12-05

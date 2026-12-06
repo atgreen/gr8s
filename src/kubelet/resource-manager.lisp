@@ -7,7 +7,7 @@
   "The static CPU manager's options, from --cpu-manager-policy-options: full-pcpus-only and strict-cpu-reservation.")
 
 (defstruct (node-resource-manager (:constructor %make-node-resource-manager))
-  topology policy topology-policy (topology-scope "container") reserved checkpoint checkpoint-present-p cpu-state-path devices runtime store
+  topology policy topology-policy (topology-scope "container") topology-options reserved checkpoint checkpoint-present-p cpu-state-path devices runtime store
   policy-options
   (allocations (core-object)) (lock (bt:make-lock "node resource allocations")))
 
@@ -123,14 +123,15 @@ full-pcpus-only, whole cores only. Returns NIL when they don't fit."
        (and (= (length chosen) n) (sort chosen #'<))))))
 
 (defun config-without-memory-totals (config)
-  "CONFIG less each NUMA node's MemTotal. The kernel reports it a few kB
+  "CONFIG less each NUMA node's MemTotal and distances. The kernel reports MemTotal a few kB
 differently from one boot to the next, and no reservation is keyed on it;
-VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
+VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit. Distances only order
+new placements, and checkpoints from before they were read have none."
   (let* ((copy (gr8s.resources::copy-core-object config))
          (topology (and (hash-table-p copy) (gethash "topology" copy)))
          (nodes (and (hash-table-p topology) (gethash "nodes" topology))))
     (when (vectorp nodes)
-      (map nil (lambda (node) (when (hash-table-p node) (remhash "memory" node))) nodes))
+      (map nil (lambda (node) (when (hash-table-p node) (remhash "memory" node) (remhash "distances" node))) nodes))
     copy))
 
 (defun save-node-resource-checkpoint (manager)
@@ -158,7 +159,8 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
        (com.inuoe.jzon:stringify (core-object "policyName" (node-resource-manager-policy manager)
                                              "defaultCpuSet" (format-cpu-set (resource-shared-cpus manager)) "entries" entries))))))
 
-(defun make-node-resource-manager (directory &key (policy "none") (topology-policy "none") (topology-scope "container") reserved-cpus
+(defun make-node-resource-manager (directory &key (policy "none") (topology-policy "none") (topology-scope "container")
+                                                 topology-policy-options reserved-cpus
                                                  topology devices runtime store cpu-state-path
                                                  (policy-options *cpu-manager-policy-options*))
   "Restore only checkpoints matching the configured policies and physical topology."
@@ -173,11 +175,14 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
          (online (coerce (gethash "online" topology) 'list)) (reserved (parse-cpu-set (or reserved-cpus "")))
          (manager (%make-node-resource-manager
                    :topology topology :policy policy :topology-policy topology-policy
-                   :topology-scope topology-scope :reserved reserved
+                   :topology-scope topology-scope
+                   :topology-options (parse-topology-policy-options topology-policy-options)
+                   :reserved reserved
                    :devices devices :runtime runtime :store store :cpu-state-path cpu-state-path
                    :policy-options policy-options
                    :checkpoint (merge-pathnames "resources/allocations.json" (uiop:ensure-directory-pathname directory)))))
     (unless (subsetp reserved online) (error "Reserved CPUs must be online"))
+    (check-topology-manager-machine manager)
     (when (and (equal policy "static") (or (null reserved) (= (length reserved) (length online))))
       (error "Static CPU policy requires --reserved-cpus and at least one exclusive CPU"))
     (setf (node-resource-manager-checkpoint-present-p manager) (not (null (probe-file (node-resource-manager-checkpoint manager)))))
@@ -192,6 +197,25 @@ VALIDATE-RESOURCE-CHECKPOINT checks that the reservations still fit."
         (setf (node-resource-manager-allocations manager) (gethash "allocations" root))))
     (validate-resource-checkpoint manager)
     manager))
+
+(defun resource-numa-distances (manager)
+  "((ID . DISTANCES) ...) of MANAGER's NUMA nodes under prefer-closest-numa-nodes, else NIL."
+  (when (getf (node-resource-manager-topology-options manager) :prefer-closest-numa-nodes)
+    (map 'list (lambda (node) (cons (gethash "id" node) (gethash "distances" node)))
+         (gethash "nodes" (node-resource-manager-topology manager)))))
+
+(defun check-topology-manager-machine (manager)
+  "Refuse a topology manager this machine can't serve, as upstream's NewManager does: more NUMA
+nodes than max-allowable-numa-nodes, or prefer-closest-numa-nodes without their distances."
+  (when (resource-topology-aligns-p manager)
+    (let ((nodes (gethash "nodes" (node-resource-manager-topology manager)))
+          (options (node-resource-manager-topology-options manager)))
+      (when (> (length nodes) (getf options :max-allowable-numa-nodes))
+        (error "Topology manager unsupported on machines with more than ~D NUMA Nodes"
+               (getf options :max-allowable-numa-nodes)))
+      (when (and (getf options :prefer-closest-numa-nodes)
+                 (notevery (lambda (node) (vectorp (gethash "distances" node))) nodes))
+        (error "Cannot discover NUMA topology: error getting NUMA distances")))))
 
 (defun resource-topology-aligns-p (manager)
   "Whether MANAGER's topology manager aligns resources to NUMA nodes: any policy but none."
@@ -532,7 +556,8 @@ groups count every container of the Pod, and free memory those that run beside i
                                                                             :usable-groups (append foreign-groups own-groups))))
                                       (loop for (resource . nil) in memory-requests collect (cons resource hints))))
                                   (loop for (resource count plugin available reusable) in device-choices
-                                        collect (cons resource (device-topology-hints manager plugin available reusable count)))))
+                                        collect (cons resource (device-topology-hints manager plugin available reusable count))))
+                          :distances (resource-numa-distances manager))
                        (unless admit (refuse "TopologyAffinityError"))
                        merged))
                (mask (topology-hint-mask hint))
@@ -652,7 +677,8 @@ groups count every container of the Pod, and free memory those that run beside i
            (topology-node-ids (node-resource-manager-topology manager))
            (append (when (and static (plusp count)) (list (cons "cpu" (cpu-topology-hints manager available '() count))))
                    (memory-topology-hints manager memory-requests (pod-uid pod))
-                   (pod-device-topology-hints manager pod device-requests)))
+                   (pod-device-topology-hints manager pod device-requests))
+           :distances (resource-numa-distances manager))
         (unless admit
           (reject-node-resource-admission "TopologyAffinityError"
                                           "Resources cannot be allocated with Topology locality for ~A/~A"
