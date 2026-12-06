@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Anthony Green
+// SPDX-License-Identifier: Apache-2.0
+//
+// Kubernetes' external service account token signer API (KEP-740), as
+// k8s.io/externaljwt/apis/v1/api.proto declares it. The package stays "v1", which
+// the gRPC method paths carry; google.protobuf.Timestamp is declared locally with
+// its own field numbers, which is the same on the wire.
+syntax = "proto3";
+
+package v1;
+
+service ExternalJWTSigner {
+  rpc Sign(SignJWTRequest) returns (SignJWTResponse) {}
+  rpc FetchKeys(FetchKeysRequest) returns (FetchKeysResponse) {}
+  rpc Metadata(MetadataRequest) returns (MetadataResponse) {}
+}
+
+message SignJWTRequest {
+  // The URL-safe base64 (no padding) encoding of the token's JSON claims.
+  string claims = 1;
+}
+
+message SignJWTResponse {
+  // The URL-safe base64 (no padding) encoding of the token's JSON header.
+  string header = 1;
+  // The URL-safe base64 (no padding) encoding of the signature over header.claims.
+  string signature = 2;
+}
+
+message FetchKeysRequest {}
+
+message FetchKeysResponse {
+  repeated Key keys = 1;
+  Timestamp data_timestamp = 2;
+  int64 refresh_hint_seconds = 3;
+}
+
+message Key {
+  string key_id = 1;
+  // A PKIX (SubjectPublicKeyInfo) DER public key.
+  bytes key = 2;
+  bool exclude_from_oidc_discovery = 3;
+}
+
+message MetadataRequest {}
+
+message MetadataResponse {
+  int64 max_token_expiration_seconds = 1;
+}
+
+message Timestamp {
+  int64 seconds = 1;
+  int32 nanos = 2;
+}

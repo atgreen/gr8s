@@ -25,7 +25,7 @@ each release's last patch.
 | Release | GA KEPs | In scope | Implemented | Partial | Missing | Not applicable |
 |---|---|---|---|---|---|---|
 | [v1.37](#v137) | 20 | 14 | 3 | 9 | 2 | 6 |
-| [v1.36](#v136) | 16 | 13 | 3 | 8 | 2 | 3 |
+| [v1.36](#v136) | 16 | 13 | 3 | 9 | 1 | 3 |
 | [v1.35](#v135) | 14 | 10 | 4 | 4 | 2 | 4 |
 | [v1.34](#v134) | 26 | 20 | 8 | 10 | 2 | 6 |
 | [v1.33](#v133) | 15 | 13 | 7 | 3 | 3 | 2 |
@@ -207,7 +207,7 @@ before starting). Mark items done with their pull request, or blocked with the r
 | W105 | [5419](https://kep.k8s.io/5419) | Resize pod-level resources (`InPlacePodLevelResourcesVerticalScaling`, beta and on by default), then declare the feature | `src/kubelet/pod-resize.lisp` | M | done |
 | W93 | [647](https://kep.k8s.io/647) | API server and kubelet tracing (also 2831) | `src/otel/` | M | done: partial; API server spans over OTLP/gRPC, kubelet tracing in W99 |
 | W99 | [2831](https://kep.k8s.io/2831) | Kubelet tracing: spans for the node's work and CRI calls, with trace context passed to containerd | `src/kubelet/`, `src/otel/` | M | done: partial; Pod sync and CRI spans, trace context to the runtime (ag-gRPC 1.5.11); no kubelet HTTP server spans |
-| W94 | [740](https://kep.k8s.io/740) | External service account token signer | `src/resources/service-account-tokens.lisp` | L | open |
+| W94 | [740](https://kep.k8s.io/740) | External service account token signer | `src/resources/service-account-tokens.lisp`, `src/resources/external-jwt-signer.lisp` | L | done: partial; no abstract sockets or ES512 keys |
 | W95 | [2365](https://kep.k8s.io/2365) | IngressClass parameters validation | `src/resources/networking-api.lisp` | S | done |
 
 ## Method
@@ -357,12 +357,12 @@ Not counted here:
 | [3962](https://kep.k8s.io/3962) | Mutating admission policies | **API:** `MutatingAdmissionPolicy` and its binding served at `admissionregistration.k8s.io/v1`. **Code:** `src/apiserver/admission-policies.lisp` `admission-run-mutating-policies`, `admission-mutation-result`: match constraints, bindings, params, variables, match conditions, failure policy, ApplyConfiguration and JSONPatch, run before mutating webhooks. `reinvocationPolicy: IfNeeded` reinvokes policies across policies and webhooks, as upstream's reinvoker does (`admission-mutate`). **Tests:** `typed-apis-test.lisp` `mutating-admission-policy-applies-configurations`; `admission-webhooks-test.lisp` `if-needed-policies-run-again-after-a-webhook-changes-the-object`, `if-needed-policies-run-again-after-a-later-policy`. ApplyConfiguration merges with server-side apply's structural rules by the resource's schema, so lists merge by key (`admission-mutation-result`, `apply-overlay`; `apply-configurations-merge-lists-by-their-keys`). | Mutations aren't type-checked in `status.typeChecking`. Policies run only on CREATE and UPDATE. One test, a happy path. |
 | [4205](https://kep.k8s.io/4205) | PSI metrics | **Code:** `src/kubelet/kubelet-cadvisor.lisp` `parse-pressure-totals` emits `container_pressure_{cpu,memory,io}_{waiting,stalled}_seconds_total`. **Tests:** `kubelet-cadvisor-test.lisp` `pressure-files-parse-as-the-kernel-writes-them`, `oom-kills-and-pressure-stalls-render-as-cadvisor-names-them`. The Summary API (`/stats/summary`) reports the node's CPU, memory and IO `psi` from `/proc/pressure` (`kubelet-stats.lisp` `measure-node-pressure`; `kubelet-stats-test.lisp` `node-pressure-reaches-the-summary-api`). | The Summary API has no `psi` for Pods or containers. |
 | [4876](https://kep.k8s.io/4876) | Mutable CSINode allocatable count | **Code:** `src/kubelet/csi-node.lisp` `register-csi-plugin` reads `NodeGetInfo` once; `src/resources/csi-api.lisp` `update-node-csi-registrations` publishes `allocatable.count`. The scheduler refuses a node whose CSINode count a Pod's new CSI volumes would exceed (`storage-controller.lisp` `csi-volume-limit-failure`), as upstream's NodeVolumeLimits plugin. **Tests:** `csi-test.lisp` `node-registrations-publish-a-csinode-only-when-they-change`; `storage-api-test.lisp` `csi-volume-limits-keep-a-node-within-its-allocatable-count`. | The count is never refreshed: CSIDriver `nodeAllocatableUpdatePeriodSeconds` is stored but unused, and a `ResourceExhausted` attach doesn't update it. CSINode updates aren't validated, so `nodeID` and `topologyKeys` are mutable. |
+| [740](https://kep.k8s.io/740) | External signing of service account tokens | **Code:** `src/resources/external-jwt-signer.lisp`. `gr8s serve --service-account-signing-endpoint PATH` uses an ExternalJWTSigner gRPC service (`proto/externaljwt-v1.proto`, upstream's API) over a Unix socket instead of gr8s's own keys. Its Metadata bounds token lifetimes. Sign signs each token's claims, with the returned header checked as upstream's plugin checks it: alg, kid and typ only, typ JWT, a kid of at most 1KB, RS256 or ES256/384/512, and a key not excluded from OIDC discovery. Tokens are verified, and the OIDC JWKS and signing algorithms published, from FetchKeys' PKIX keys, refetched when the refresh hint passes or a token names an unknown key. **Tests:** `service-account-test.lisp` `an-external-signer-signs-and-its-keys-verify-and-are-published`, `an-external-signers-header-is-checked-as-upstream`. | Abstract socket names (`@name`) aren't supported. ES512 (P-521) keys aren't used to verify. Legacy Secret-based tokens are still signed with gr8s's legacy key. |
 
 ### Missing
 
 | KEP | Title | Notes |
 |---|---|---|
-| [740](https://kep.k8s.io/740) | External signing of service account tokens | gr8s signs tokens with its own keys (`src/resources/service-account-tokens.lisp`, with staged rotation) and has no external signer endpoint. Not listed as a deliberate difference; it should be implemented or recorded in the [gaps](k3s-gap-inventory.md). |
 | [5538](https://kep.k8s.io/5538) | Service account tokens for CSI drivers in the secrets field | CSIDriver `serviceAccountTokenInSecrets` is stored but unused. The feature it extends, `tokenRequests` (GA in v1.22), is missing too: `publish-csi-volume` never passes `csi.storage.k8s.io/serviceAccount.tokens`, so drivers that rely on workload identity get no token. |
 
 ### Not applicable

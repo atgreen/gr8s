@@ -17,6 +17,7 @@ Topology manager container scope (KEP-693), upstream's default for `--topology-m
 
 ### Added
 
+External service account token signing (KEP-740): `gr8s serve --service-account-signing-endpoint PATH` signs service account tokens through an ExternalJWTSigner gRPC service on a Unix socket, using upstream's API. The signer's Metadata bounds token lifetimes, and its header is checked as upstream checks it. Its FetchKeys keys verify tokens and are published in the OIDC JWKS.
 Pod-level resources (`spec.resources`) can be resized in place (KEP-5419, `InPlacePodLevelResourcesVerticalScaling`), and nodes declare the feature. As upstream, only CPU and memory may change, and nothing may be removed. A running container that takes its limits from the Pod gets the new ones, and the sandbox is updated through CRI. Before, a resize's pod-level resources were silently ignored.
 Running ordinary (non-sidecar) init containers can be resized in place (`InPlacePodVerticalScalingInitContainers`, GA in v1.37), and nodes declare the feature. As upstream, such a resize is refused when the container's resize policy is `RestartContainer`.
 Node declared features (KEP-5328). Each agent declares the node features it implements, published as the Node's `status.declaredFeatures`; an older agent declares none. The scheduler places a Pod only on a node that declares every feature the Pod needs: today, a container restart rule with the `RestartAllContainers` action. A resize that needs a feature the Pod's node doesn't declare is refused with upstream's message.
