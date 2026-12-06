@@ -32,6 +32,7 @@
                  :test #'equal)
          "pods")
         ((or (quota-extended-request-name-p name) (quota-hugepage-resource-name name)) "pods")
+        ((quota-device-class-name name) "resourceclaims")
         ((member name '("services" "services.nodeports" "services.loadbalancers") :test #'equal) "services")
         ((member name '("persistentvolumeclaims" "requests.storage") :test #'equal) "persistentvolumeclaims")
         ((nth-value 1 (quota-storage-class-resource name)) "persistentvolumeclaims")
@@ -81,6 +82,46 @@
             ((equal resource "requests.storage") storage)
             ((equal resource "persistentvolumeclaims") 1)
             (t 0)))))
+
+(defparameter +quota-device-class-suffix+ ".deviceclass.resource.k8s.io/devices"
+  "Upstream's ResourceClaimsPerClass: <class>.deviceclass.resource.k8s.io/devices quotas the
+devices ResourceClaims request from a DeviceClass.")
+
+(defparameter +allocation-results-max-size+ 32
+  "Upstream's AllocationResultsMaxSize, what a request for All devices counts as.")
+
+(defun quota-device-class-name (name)
+  "The DeviceClass a <class>.deviceclass.resource.k8s.io/devices quota NAME counts, or NIL."
+  (when (and (> (length name) (length +quota-device-class-suffix+))
+             (uiop:string-suffix-p name +quota-device-class-suffix+))
+    (subseq name 0 (- (length name) (length +quota-device-class-suffix+)))))
+
+(defun quota-device-request-count (request)
+  "The devices one exact device REQUEST counts for: its count, or the most an allocation
+holds for All."
+  (if (equal "All" (gethash "allocationMode" request "ExactCount"))
+      +allocation-results-max-size+
+      (let ((count (gethash "count" request 1))) (if (integerp count) count 1))))
+
+(defun quota-resource-claim-usage (name object)
+  "Return the amount of hard resource NAME one ResourceClaim OBJECT uses, as upstream's claim
+evaluator counts it: each request's devices of the quota's DeviceClass, and of a request
+with alternatives the most any alternative of that class asks for."
+  (let ((class (quota-device-class-name name))
+        (requests (let* ((spec (gethash "spec" object)) (devices (and (hash-table-p spec) (gethash "devices" spec))))
+                    (and (hash-table-p devices) (gethash "requests" devices)))))
+    (cond ((member name '("count/resourceclaims.resource.k8s.io") :test #'equal) 1)
+          ((null class) 0)
+          (t (loop for request across (or requests #())
+                   sum (let ((alternatives (gethash "firstAvailable" request))
+                             (exactly (gethash "exactly" request)))
+                         (cond ((and (vectorp alternatives) (plusp (length alternatives)))
+                                (loop for alternative across alternatives
+                                      when (equal class (gethash "deviceClassName" alternative))
+                                        maximize (quota-device-request-count alternative)))
+                               ((and (hash-table-p exactly) (equal class (gethash "deviceClassName" exactly)))
+                                (quota-device-request-count exactly))
+                               (t 0))))))))
 
 (defun quota-pod-charged-p (store pod)
   "Return whether POD still consumes quota: not terminal and not stuck past its deletion grace."
@@ -141,6 +182,7 @@
         ((quota-spec-scopes spec) 0)
         ((equal resource "services") (quota-service-usage name object))
         ((equal resource "persistentvolumeclaims") (quota-claim-usage name object))
+        ((equal resource "resourceclaims") (quota-resource-claim-usage name object))
         (t 1)))
 
 (defvar *quota-resource-index* nil
