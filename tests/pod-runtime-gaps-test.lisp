@@ -1036,3 +1036,59 @@
                    (vector (gr8s.resources::core-object "name" "setup" "state" (gr8s.resources::core-object "running" (gr8s.resources::core-object))
                                                         "resources" (gap-resources "100m" "10Mi"))))))
       (is-true (gr8s.kubelet::pod-resize-in-progress-p resized status)))))
+
+;; KEP-5419: pod-level resources resize in place.
+(test pod-level-resources-resize-in-place
+  (flet ((spec (resources) (gr8s.resources::core-object "resources" resources))
+         (merge-into (old new)
+           (let ((spec (gr8s.resources::core-object "resources" old)))
+             (gr8s.kubelet::merge-pod-level-resize spec (gr8s.resources::core-object "resources" new))
+             (gethash "resources" spec)))
+         (refused (old new)
+           (handler-case (progn (gr8s.kubelet::merge-pod-level-resize (gr8s.resources::core-object "resources" old)
+                                                                      (gr8s.resources::core-object "resources" new))
+                                nil)
+             (kubernetes-error (condition) (gr8s.model::kubernetes-error-message condition)))))
+    (declare (ignore #'spec))
+    (is (equal "2" (gethash "cpu" (gethash "limits" (merge-into (gap-resources "1" "64Mi") (gap-resources "2" "64Mi"))))))
+    (is (equal "pod-level resources cannot be removed" (refused (gap-resources "1" "64Mi") nil)))
+    (is (equal "pod-level resource limits cannot be removed"
+               (refused (gap-resources "1" "64Mi")
+                        (gr8s.resources::core-object "requests" (gr8s.resources::core-object "cpu" "1" "memory" "64Mi")
+                                                     "limits" (gr8s.resources::core-object "cpu" "1")))))
+    (is (equal "only cpu and memory resources are mutable at pod-level"
+               (refused (gap-resources "1" "64Mi")
+                        (let ((resources (gap-resources "1" "64Mi")))
+                          (setf (gethash "hugepages-2Mi" (gethash "limits" resources)) "2Mi")
+                          resources)))))
+  ;; On the node: the containers taking their limits from the Pod get the new ones, the sandbox is
+  ;; told, and the new resources are recorded as applied.
+  (with-temporary-store (store directory)
+    (let* ((runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root directory))
+           (pod (create-pod store (parse-pod (gap-pod-object "resources" (gap-resources "1" "64Mi")
+                                                             "containers" (vector (gap-container "main"))))))
+           (state (gr8s.resources::core-object))
+           (calls '()))
+      ;; First seen, the resources are only recorded.
+      (is-true (gr8s.kubelet::reconcile-pod-level-resources runtime pod state))
+      (is-false (gr8s.kubelet::reconcile-pod-level-resources runtime pod state))
+      (setf (gethash "resources" (gethash "spec" (pod-to-object pod))) (gap-resources "2" "128Mi"))
+      (with-replaced-functions ((gr8s.runtime.containerd::containerd-owned-sandbox
+                                 (lambda (runtime uid) (declare (ignore runtime uid))
+                                   (gr8s.runtime.containerd::make-cri-pod-sandbox-info :id "sandbox-1")))
+                                (gr8s.runtime.containerd::containerd-containers
+                                 (lambda (runtime sandbox) (declare (ignore runtime sandbox))
+                                   (list (gr8s.runtime.containerd::make-cri-container-summary
+                                          :id "main-1" :state gr8s.cri.v1::+containerstate-container_running+
+                                          :labels (list (cons gr8s.runtime.containerd::+gr8s-container-label+ "main"))))))
+                                (gr8s.kubelet::cri-update-container-resources
+                                 (lambda (socket id resources &rest options)
+                                   (declare (ignore socket options))
+                                   (push (list :container id (gr8s.cri.v1::memory-limit-in-bytes resources)) calls)))
+                                (gr8s.kubelet::cri-update-pod-sandbox-resources
+                                 (lambda (socket id resources &rest options)
+                                   (declare (ignore socket resources options))
+                                   (push (list :sandbox id) calls))))
+        (is-true (gr8s.kubelet::reconcile-pod-level-resources runtime pod state)))
+      (is (equal (list (list :container "main-1" (* 128 1024 1024)) (list :sandbox "sandbox-1")) (reverse calls)))
+      (is (equal "2" (gethash "cpu" (gethash "limits" (gethash "appliedPodResources" state))))))))
