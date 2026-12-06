@@ -537,3 +537,55 @@
     (is-false (gr8s.kubelet::memory-mask-usable-p groups '(1 2)))
     (is-false (gr8s.kubelet::memory-mask-usable-p groups '(2 3)))
     (is-false (gr8s.kubelet::memory-mask-usable-p groups '(0 1 2)))))
+
+;;; KEP-693 container scope, upstream's default.
+
+(defun rm-two-socket-manager (path policy &optional (scope "container"))
+  (gr8s.kubelet::make-node-resource-manager
+   (ensure-directories-exist (merge-pathnames (format nil "~A-~A/" policy scope) path))
+   :policy "static" :topology-policy policy :topology-scope scope
+   :topology (rm-two-socket-topology) :reserved-cpus "0"))
+
+(test container-scope-aligns-each-container-to-its-own-numa-node
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let ((first (rm-test-container "first" "3" "32Mi")) (second (rm-test-container "second" "3" "32Mi")))
+      ;; Six CPUs fit no single NUMA node, so one hint for the whole Pod is refused...
+      (is (equal "TopologyAffinityError"
+                 (rm-admission-reason (rm-two-socket-manager path "single-numa-node" "pod")
+                                      (rm-test-pod "split" (list first second)))))
+      ;; ...while each container fits a node of its own.
+      (let* ((manager (rm-two-socket-manager path "single-numa-node")) (pod (rm-test-pod "split" (list first second))))
+        (is (null (rm-admission-reason manager pod)))
+        (let ((one (gr8s.kubelet::node-container-resources manager pod first))
+              (two (gr8s.kubelet::node-container-resources manager pod second))
+              (plan (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager))))
+          (is (equal "1-3" (gr8s.cri.v1::cpuset-cpus one)))
+          (is (equal "0" (gr8s.cri.v1::cpuset-mems one)))
+          (is (= 3 (length (intersection '(4 5 6 7) (gr8s.kubelet::parse-cpu-set (gr8s.cri.v1::cpuset-cpus two))))))
+          (is (equal "1" (gr8s.cri.v1::cpuset-mems two)))
+          (is (equal '(((0) . 33554432) ((1) . 33554432))
+                     (sort (mapcar (lambda (group) (cons (car group) (gethash "memory" (cdr group))))
+                                   (gr8s.kubelet::resource-plan-memory-groups plan))
+                           #'< :key #'caar))))))))
+
+(test container-scope-reuses-a-finished-init-containers-cpus
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let* ((manager (rm-two-socket-manager path "single-numa-node"))
+           (init (rm-test-container "setup" "3" "32Mi")) (main (rm-test-container "main" "3" "32Mi"))
+           (pod (rm-test-pod "reuse" (list main) (list init))))
+      (is (null (rm-admission-reason manager pod)))
+      ;; The init container's CPUs must be in the application container's hint, so it reuses them.
+      (is (equal (gr8s.cri.v1::cpuset-cpus (gr8s.kubelet::node-container-resources manager pod init))
+                 (gr8s.cri.v1::cpuset-cpus (gr8s.kubelet::node-container-resources manager pod main))))
+      (is (= 3 (length (gethash "cpus" (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager))))))
+      ;; Memory the init container held is the application's again: one group's worth, not two.
+      (is (equal '(((0) . 33554432))
+                 (mapcar (lambda (group) (cons (car group) (gethash "memory" (cdr group))))
+                         (gr8s.kubelet::resource-memory-groups manager)))))))
+
+(test topology-manager-scope-is-checked
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (signals error (rm-two-socket-manager path "restricted" "node"))))

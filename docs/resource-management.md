@@ -12,7 +12,7 @@ gr8s serve --runtime containerd \
   --state-directory /var/tmp/gr8s-resources/state \
   --kubeconfig /var/tmp/gr8s-resources/kubeconfig \
   --cpu-manager-policy static --reserved-cpus 0 \
-  --topology-manager-policy single-numa-node --topology-manager-scope pod
+  --topology-manager-policy single-numa-node --topology-manager-scope container
 ```
 
 The same policy arguments work with `gr8s agent`. CPU policy defaults to `none`;
@@ -55,10 +55,19 @@ devices are taken from the chosen NUMA nodes first, and from the others only und
 
 Memory may be pinned to one NUMA node or to a group of them. As in upstream's static
 memory manager, a group isn't shared with Pods pinned to other nodes or other groups.
-A Guaranteed Pod's containers are confined to the CPUs and memory of its NUMA nodes.
-The scope is the Pod, so one placement covers all its containers;
-`--topology-manager-scope` accepts only `pod`. NUMA memory entries represent request
-reservations; they are not RSS measurements or pre-faulted physical memory.
+A Guaranteed Pod's containers are confined to the CPUs and memory of their NUMA
+nodes.
+
+`--topology-manager-scope` is `container` by default, as upstream's is.
+- **`container`:** each container, init containers first, gets its own placement from
+  the managers' hints for it alone, so one Pod's containers may sit on different NUMA
+  nodes. An application container may reuse the CPUs a finished init container held,
+  and that init container's memory counts only while it runs.
+- **`pod`:** one placement covers all of a Pod's containers. A Pod with a Pod-level CPU
+  budget is always placed this way, because its containers share that budget.
+
+NUMA memory entries represent request reservations; they are not RSS measurements or
+pre-faulted physical memory.
 
 Regular init containers reuse the Pod's exclusive CPU pool; restartable init
 sidecars retain their slice while later containers run. Pod-level CPU budgets
