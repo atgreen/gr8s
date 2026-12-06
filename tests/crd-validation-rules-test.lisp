@@ -639,12 +639,13 @@
     (remhash borrower gr8s.apiserver::*flowcontrol-seats*)))
 
 (test wide-list-requests-take-more-seats
-  ;; Upstream's list work estimator: one seat per 100 objects, between 1 and 10, within the level.
-  (is (= 1 (gr8s.apiserver::flowcontrol-list-width 0 100)))
-  (is (= 1 (gr8s.apiserver::flowcontrol-list-width 100 100)))
-  (is (= 3 (gr8s.apiserver::flowcontrol-list-width 201 100)))
-  (is (= 10 (gr8s.apiserver::flowcontrol-list-width 50000 100)))
-  (is (= 4 (gr8s.apiserver::flowcontrol-list-width 50000 4)))
+  ;; Upstream's size-based list estimate, served from memory: a seat per 100KB the objects
+  ;; take, at most 1MB of them, at least one and within the level.
+  (is (= 1 (gr8s.apiserver::flowcontrol-list-width 0 0 100)))
+  (is (= 1 (gr8s.apiserver::flowcontrol-list-width 100 1000 100)))
+  (is (= 3 (gr8s.apiserver::flowcontrol-list-width 201 1000 100)))
+  (is (= 10 (gr8s.apiserver::flowcontrol-list-width 50000 1000 100)))
+  (is (= 4 (gr8s.apiserver::flowcontrol-list-width 50000 1000 4)))
   (with-temporary-store (store path)
     (values path)
     (dotimes (index 3)
@@ -652,7 +653,9 @@
        store "configmaps" (gr8s.resources::core-object "apiVersion" "v1" "kind" "ConfigMap"
                                                        "metadata" (gr8s.resources::core-object "name" (format nil "c~D" index)))
        "default"))
-    (is (= 3 (gr8s.apiserver::flowcontrol-stored-object-count store "configmaps"))))
+    (is (= 3 (gr8s.apiserver::flowcontrol-stored-object-count store "configmaps")))
+    (let ((size (gr8s.apiserver::flowcontrol-average-object-size store "configmaps")))
+      (is (< 50 size 500))))
   ;; A wide request takes as many seats, and one wider than what is free waits for them.
   (let* ((level (format nil "test-wide-~A" (gr8s.store::generate-uid)))
          (entry '(4 1 4 1 0 nil))
@@ -678,6 +681,22 @@
       (gr8s.apiserver::flowcontrol-release-seat level entry narrow)
       (is (= 0 (gr8s.apiserver::flowcontrol-state-executing state))))
     (remhash level gr8s.apiserver::*flowcontrol-seats*)))
+
+(test mutating-requests-take-seats-for-their-watchers
+  ;; Upstream's mutating work estimator: nothing extra below ten watchers, then a seat per ten,
+  ;; at most ten and the level's seats, held 5ms per seat of the whole work after the request.
+  (is (equal '(0 0) (multiple-value-list (gr8s.apiserver::flowcontrol-mutating-estimate 9 100))))
+  (is (equal '(1 1/200) (multiple-value-list (gr8s.apiserver::flowcontrol-mutating-estimate 10 100))))
+  (is (equal '(3 1/200) (multiple-value-list (gr8s.apiserver::flowcontrol-mutating-estimate 25 100))))
+  (is (equal '(10 1/100) (multiple-value-list (gr8s.apiserver::flowcontrol-mutating-estimate 200 100))))
+  (is (equal '(2 1/20) (multiple-value-list (gr8s.apiserver::flowcontrol-mutating-estimate 200 2))))
+  ;; Watches are counted per resource, not per subresource, while they are open.
+  (let ((inside nil))
+    (gr8s.apiserver::call-with-flowcontrol-watch-counted
+     "apps" "deployments/status"
+     (lambda () (setf inside (gr8s.apiserver::flowcontrol-watch-count "apps" "deployments"))))
+    (is (= 1 inside))
+    (is (= 0 (gr8s.apiserver::flowcontrol-watch-count "apps" "deployments")))))
 
 (test priority-levels-queue-flows-fairly
   ;; Upstream's shuffle-sharding dealer: distinct queues, as its Deal computes them.
