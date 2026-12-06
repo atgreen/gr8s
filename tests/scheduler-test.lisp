@@ -1795,31 +1795,68 @@
                                                             "resources" (gr8s.resources::core-object
                                                                          "limits" (gr8s.resources::core-object "example.com/gpu" "2")
                                                                          "requests" (gr8s.resources::core-object "example.com/gpu" "2")))))))))
-           (requests (gr8s.controllers::pod-dra-extended-requests store pod)))
+           (requests (gr8s.controllers::pod-dra-extended-requests
+                      store pod (gr8s.controllers::get-node store "worker-a"))))
       (is (equal '(("c" "container-0-request-0" "example.com/gpu" 2 "accelerator")) requests))
-      ;; Unscheduled, it gets its claim, recorded in its status.
+      ;; As upstream, nothing makes its claim before it is scheduled.
       (gr8s.controllers::reconcile-pod-resource-claims store pod)
-      (gr8s.controllers::reconcile-pod-resource-claims store pod)
-      (let* ((status (gethash "extendedResourceClaimStatus"
-                              (gethash (gr8s.model:pod-uid pod) (gr8s.store::pod-store-pod-client-statuses store))))
-             (claims (gr8s.resources::list-core-resources store "resourceclaims" "default"))
-             (claim (first claims)))
-        (is (= 1 (length claims)))
-        (is (equal (gethash "name" (gethash "metadata" claim)) (gethash "resourceClaimName" status)))
-        (is (equal "true" (gethash "resource.kubernetes.io/extended-resource-claim"
-                                   (gethash "annotations" (gethash "metadata" claim)))))
-        (let ((mapping (aref (gethash "requestMappings" status) 0)))
-          (is (equal "c" (gethash "containerName" mapping)))
-          (is (equal "example.com/gpu" (gethash "resourceName" mapping)))
-          (is (equal "container-0-request-0" (gethash "requestName" mapping)))))
-      ;; The node doesn't advertise example.com/gpu, yet the Pod is scheduled, its claim
-      ;; allocated two devices and reserved for it.
+      (is (null (gr8s.resources::list-core-resources store "resourceclaims" "default")))
+      ;; The node doesn't advertise example.com/gpu, yet the Pod is scheduled: binding it makes
+      ;; its claim, allocated two devices, reserved for it and recorded in its status.
       (let ((node (gr8s.controllers::schedule-pod store pod)))
         (is (equal "worker-a" (and node (gr8s.model:node-record-name node)))))
-      (let* ((claim (first (gr8s.resources::list-core-resources store "resourceclaims" "default")))
-             (status (gethash "status" claim)))
+      (let* ((claims (gr8s.resources::list-core-resources store "resourceclaims" "default"))
+             (claim (first claims))
+             (status (gethash "status" claim))
+             (recorded (gethash "extendedResourceClaimStatus"
+                                (gethash (gr8s.model:pod-uid pod) (gr8s.store::pod-store-pod-client-statuses store)))))
+        (is (= 1 (length claims)))
+        (is (equal (gethash "name" (gethash "metadata" claim)) (gethash "resourceClaimName" recorded)))
+        (is (uiop:string-prefix-p "trainer-extended-resources-" (gethash "name" (gethash "metadata" claim))))
+        (is (equal "true" (gethash "resource.kubernetes.io/extended-resource-claim"
+                                   (gethash "annotations" (gethash "metadata" claim)))))
+        (let ((mapping (aref (gethash "requestMappings" recorded) 0)))
+          (is (equal "c" (gethash "containerName" mapping)))
+          (is (equal "example.com/gpu" (gethash "resourceName" mapping)))
+          (is (equal "container-0-request-0" (gethash "requestName" mapping))))
         (is (= 2 (length (gethash "results" (gethash "devices" (gethash "allocation" status))))))
         (is (equal "trainer" (gethash "name" (aref (gethash "reservedFor" status) 0))))))))
+
+;; KEP-5004: a DeviceClass-provided extended resource is DRA-backed only on a node that doesn't
+;; advertise it; a node that does serves it as a device-plugin resource.
+(test dra-backed-extended-resources-are-decided-per-node
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (dolist (spec '(("worker-a" "node-a" "10.64.0.0/20") ("worker-b" "node-b" "10.64.16.0/20")))
+      (gr8s.controllers::register-node store (apply #'make-test-node spec))
+      (gr8s.controllers::mark-node-ready store (first spec) 100))
+    (gr8s.controllers::update-node-extended-resources store "worker-b" (gr8s.resources::core-object "example.com/gpu" "1"))
+    (gr8s.resources::create-core-resource
+     store "deviceclasses"
+     (gr8s.resources::core-object "apiVersion" "resource.k8s.io/v1" "kind" "DeviceClass"
+                                  "metadata" (gr8s.resources::core-object "name" "accelerator")
+                                  "spec" (gr8s.resources::core-object "selectors" #() "extendedResourceName" "example.com/gpu"))
+     nil)
+    (let ((pod (create-pod store
+                           (parse-pod
+                            (gr8s.resources::core-object
+                             "apiVersion" "v1" "kind" "Pod"
+                             "metadata" (gr8s.resources::core-object "name" "trainer" "namespace" "default")
+                             "spec" (gr8s.resources::core-object
+                                     "containers" (vector (gr8s.resources::core-object
+                                                           "name" "c" "image" "busybox"
+                                                           "resources" (gr8s.resources::core-object
+                                                                        "limits" (gr8s.resources::core-object "example.com/gpu" "2")
+                                                                        "requests" (gr8s.resources::core-object "example.com/gpu" "2")))))))))
+          (a (gr8s.controllers::get-node store "worker-a")) (b (gr8s.controllers::get-node store "worker-b")))
+      ;; DRA serves it on the node that doesn't advertise it, and the plugin on the one that does.
+      (is (= 1 (length (gr8s.controllers::pod-dra-extended-requests store pod a))))
+      (is (null (gr8s.controllers::pod-dra-extended-requests store pod b)))
+      (gr8s.store::with-store-lock (store)
+        ;; So the node's one advertised device can't hold two...
+        (is-false (gr8s.resources::pod-fits-node-unlocked store pod b))
+        ;; ...while the other node's room is the DRA allocation's to judge.
+        (is-true (gr8s.resources::pod-fits-node-unlocked store pod a))))))
 
 ;; KEP-5004 on the node: the extended-resource claim goes to the node with its Pod, which
 ;; prepares it and gives each container the devices its requestMappings name.

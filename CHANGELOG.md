@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Changed
 
+DRA-backed extended resources (KEP-5004) are decided per node, as upstream decides them. A node that advertises the resource serves it as a device-plugin resource; on any other node a DeviceClass serves it. The scheduler creates the Pod's extended-resource ResourceClaim when it binds the Pod, already allocated. Before, the claim was made before scheduling whenever no node in the cluster advertised the resource.
 Topology manager container scope (KEP-693), upstream's default for `--topology-manager-scope`. Each container, init containers first, gets its own NUMA placement, so one Pod's containers may sit on different NUMA nodes. An application container may reuse a finished init container's CPUs. `--topology-manager-scope pod` keeps one placement per Pod.
 
 ### Added
