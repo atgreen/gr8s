@@ -1119,7 +1119,9 @@ put on it (KEP-5055)."
   "The claim POD's DRA extended resources need on NODE (KEP-5004), not yet created, or NIL when
 NODE serves them all as device-plugin resources or POD's claim already exists. As upstream's
 scheduler, a claim that ResourceQuota would refuse makes NODE unfit."
-  (unless (pod-extended-resource-claim-recorded-p store pod)
+  ;; A Pod bound to a node with no record (a direct binding to a node not yet registered)
+  ;; has nothing to decide against: as before, it gets no claim.
+  (unless (or (null node) (pod-extended-resource-claim-recorded-p store pod))
     (let ((requests (pod-dra-extended-requests store pod node)))
       (when requests
         (let ((claim (extended-resource-claim-object pod requests)))
