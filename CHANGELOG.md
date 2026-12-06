@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+A higher-priority Pod preempts a lower-priority Pod holding a ReadWriteOncePod claim it needs, on that Pod's node, as upstream's scheduler does (KEP-2485). Before, the conflict made the node ineligible even for preemption.
+
 ### Changed
 
 API Priority and Fairness reallocates seats among priority levels every 10 seconds from measured demand, as upstream does (KEP-1040). This replaces gr8s's per-request borrowing. Each level's seat demand is integrated and smoothed. Exempt levels keep what they used. Limited levels share the nominal seats by demand within their lendable and borrowing limits, and run within the resulting limit.

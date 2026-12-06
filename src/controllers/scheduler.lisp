@@ -1578,7 +1578,9 @@ Each call for an unbound Pod is a scheduling attempt, measured as kube-scheduler
             (progn
               (remhash (pod-uid pod) (pod-store-nominated-nodes store))
               (persist-pod-assignment store pod (node-record-name node)))
-            (let ((plan (choose-preemption-unlocked store pod placeable)))
+            (let ((plan (choose-preemption-unlocked
+                         store pod (loop for candidate being the hash-values of (pod-store-nodes store)
+                                         when (gr8s.resources::node-preemptable-p store pod candidate) collect candidate))))
               (cond (plan
                      (setf victims (cdr plan)
                            (gethash (pod-uid pod) (pod-store-nominated-nodes store)) (node-record-name (car plan))))

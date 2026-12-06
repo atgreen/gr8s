@@ -72,6 +72,13 @@ quota waits, to be tried again on a later pass, as upstream's ephemeral volume c
                     (equal (gethash "namespace" metadata) (pod-namespace pod))
                     (member (gethash "name" metadata) (storage-pod-claim-names pod) :test #'equal)) collect pod)))
 
+(defun pod-read-write-once-pod-holders-unlocked (store pod)
+  "The Pods assigned to a node that hold a ReadWriteOncePod claim POD uses."
+  (loop for name in (storage-pod-claim-names pod)
+        for claim = (gethash (core-resource-key "persistentvolumeclaims" (pod-namespace pod) name) (pod-store-resources store))
+        when (and claim (find "ReadWriteOncePod" (gethash "accessModes" (gethash "spec" claim) #()) :test #'equal))
+          append (remove-if-not #'pod-node-name (storage-claim-consumers-unlocked store claim (pod-uid pod)))))
+
 (defun storage-claim-ref-matches-p (volume claim &key allow-unbound)
   "Match PV reservation namespace/name and optionally its unfilled UID."
   (let* ((ref (gethash "claimRef" (gethash "spec" volume)))
@@ -272,7 +279,8 @@ wording, or NIL when they allow it. Call with STORE locked."
           ((not (storage-class-topology-matches-p (storage-claim-class index claim) node))
            (return "node(s) didn't find available persistent volumes to bind")))
         (let* ((modes (gethash "accessModes" (gethash "spec" claim)))
-               (others (storage-claim-consumers-unlocked store claim (pod-uid pod))))
+               (others (set-difference (storage-claim-consumers-unlocked store claim (pod-uid pod))
+                                       *preemption-removed-pods*)))
           ;; As upstream's VolumeRestrictions plugin, only a Pod already assigned to a node holds
           ;; the claim; counting pending ones too let two pending Pods block each other forever.
           (when (and (find "ReadWriteOncePod" modes :test #'equal) (some #'pod-node-name others))

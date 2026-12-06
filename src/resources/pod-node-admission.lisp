@@ -145,7 +145,7 @@ refuses is not asked of the later ones. Call with STORE's lock held."
 a node refusing POD for a reason no eviction resolves is not helpful; one where removing every
 lower-priority Pod still leaves it short reports REASONS, why it refuses POD now; one with no such Pod
 has no victims. Call with STORE's lock held."
-  (cond ((not (pod-node-placeable-p store pod node)) '("Preemption is not helpful for scheduling."))
+  (cond ((not (node-preemptable-p store pod node)) '("Preemption is not helpful for scheduling."))
         ((nth-value 1 (node-preemption-victims-unlocked store pod node)) nil)
         ((notany (lambda (other) (< (pod-spec-priority other) (pod-spec-priority pod)))
                  (node-charged-pods-unlocked store (node-record-name node)))
