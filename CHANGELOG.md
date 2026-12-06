@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Changed
 
+API Priority and Fairness queues requests by virtual finish time, as upstream's queue set does (KEP-1040). A request joins the queue in its hand with the least work waiting. The queue whose next request would finish first in virtual time is served next, so a cheap request no longer waits behind an expensive one from another flow.
 API Priority and Fairness estimates work as v1.37 does (KEP-1040). A create, update, patch or delete takes one seat for every ten watches open on its resource, up to ten. It holds those seats a few milliseconds after it ends, while its events go out. A list takes one seat per 100KB of memory its objects use (`SizeBasedListCostEstimate`), up to ten, instead of one seat per 100 objects.
 DRA-backed extended resources (KEP-5004) are decided per node, as upstream decides them. A node that advertises the resource serves it as a device-plugin resource; on any other node a DeviceClass serves it. The scheduler creates the Pod's extended-resource ResourceClaim when it binds the Pod, already allocated. Before, the claim was made before scheduling whenever no node in the cluster advertised the resource.
 Topology manager container scope (KEP-693), upstream's default for `--topology-manager-scope`. Each container, init containers first, gets its own NUMA placement, so one Pod's containers may sit on different NUMA nodes. An application container may reuse a finished init container's CPUs. `--topology-manager-scope pod` keeps one placement per Pod.
