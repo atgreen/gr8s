@@ -229,6 +229,32 @@
       (is-true (gr8s.controllers::schedule-pod store first))
       (is (null (gr8s.controllers::schedule-pod store second))))))
 
+(test a-higher-priority-pod-preempts-the-holder-of-its-read-write-once-pod-claim
+  ;; KEP-2485: as upstream's VolumeRestrictions in preemption, a lower-priority Pod on the node
+  ;; holding the claim is a victim, and the preemptor is nominated there.
+  (with-temporary-store (store path)
+    (gr8s.resources::create-core-resource
+     store "persistentvolumes" (storage-test-volume "single" (merge-pathnames "single/" path) :modes #("ReadWriteOncePod")) nil)
+    (gr8s.resources::create-core-resource
+     store "persistentvolumeclaims" (storage-test-claim "only" :modes #("ReadWriteOncePod")) "default")
+    (gr8s.resources::reconcile-storage-bindings store)
+    (let ((node (make-test-node "worker-a" "a" "10.64.0.0/20")))
+      (gr8s.controllers::register-node store node) (gr8s.controllers::mark-node-ready store "worker-a" 1))
+    (flet ((pod (name priority)
+             (let ((pod (storage-test-pod name "only")))
+               (setf (gethash "priority" (gethash "spec" (pod-to-object pod))) priority)
+               (create-pod store pod))))
+      (let ((holder (pod "holder" 0)))
+        (is-true (gr8s.controllers::schedule-pod store holder))
+        ;; A Pod of the same priority waits; preempting can't help it.
+        (is (null (gr8s.controllers::schedule-pod store (pod "peer" 0))))
+        (is-false (gr8s.kubelet::deletion-requested-p (get-pod store "default" "holder")))
+        ;; A more important one preempts the holder and is nominated for its node.
+        (let ((important (pod "important" 1000)))
+          (is (null (gr8s.controllers::schedule-pod store important)))
+          (is (equal "worker-a" (gethash (pod-uid important) (gr8s.store::pod-store-nominated-nodes store))))
+          (is-true (gr8s.kubelet::deletion-requested-p (get-pod store "default" "holder"))))))))
+
 (test pv-status-input-cannot-fabricate-binding-and-source-updates-are-immutable
   (with-temporary-store (store path)
     (let ((volume (storage-test-volume "provided" (merge-pathnames "provided/" path))))

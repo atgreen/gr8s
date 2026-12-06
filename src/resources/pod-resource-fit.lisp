@@ -247,6 +247,24 @@ a budget of another namespace and one with an empty selector match nothing."
                               (setf violated t)))))))
             collect pod)))
 
+(defvar *preemption-removed-pods* '()
+  "The Pods a preemption plan being weighed would remove. The volume filters don't count them as
+holding a claim, as upstream's VolumeRestrictions RemovePod takes a victim's claims away.")
+
+(defun node-read-write-once-pod-holders-unlocked (store pod node)
+  "The Pods on NODE holding a ReadWriteOncePod claim POD uses, which preempting there must remove."
+  (remove-if-not (lambda (holder) (equal (pod-node-name holder) (node-record-name node)))
+                 (pod-read-write-once-pod-holders-unlocked store pod)))
+
+(defun node-preemptable-p (store pod node)
+  "Whether preempting on NODE could place POD: it is placeable there, or would be once the
+lower-priority Pods there holding a ReadWriteOncePod claim it uses are gone (KEP-2485)."
+  (or (pod-node-placeable-p store pod node)
+      (let ((holders (node-read-write-once-pod-holders-unlocked store pod node)))
+        (and holders
+             (every (lambda (holder) (< (pod-spec-priority holder) (pod-spec-priority pod))) holders)
+             (let ((*preemption-removed-pods* holders)) (pod-node-placeable-p store pod node))))))
+
 (defun node-preemption-victims-unlocked (store pod node &key budgets)
   "Return the fewest lower-priority Pods to remove so POD fits NODE; second value is success.
 As upstream's SelectVictimsOnNode, Pods whose removal would violate one of BUDGETS, the
@@ -254,7 +272,10 @@ PodDisruptionBudgets, are reprieved first, and the third value counts those stil
   (let* ((priority (pod-spec-priority pod))
          (requests (pod-requests-table pod))
          (allocatable (node-allocatable-table node))
-         (occupants (node-charged-pods-unlocked store (node-record-name node)))
+         ;; As upstream's VolumeRestrictions: a Pod here holding a ReadWriteOncePod claim POD uses
+         ;; is always a victim, since reprieving it would bring the conflict back.
+         (holders (node-read-write-once-pod-holders-unlocked store pod node))
+         (occupants (set-difference (node-charged-pods-unlocked store (node-record-name node)) holders))
          ;; As upstream's SelectVictimsOnNode does, a lower-priority Pod already terminating
          ;; (another preemptor's victim) can be one of this Pod's victims too; it is
          ;; reprieved last, so live Pods are kept in preference to it.
@@ -266,9 +287,10 @@ PodDisruptionBudgets, are reprieved first, and the third value counts those stil
                                   right-going)))))
          (kept (append (set-difference occupants removable)
                        (nominated-pods-unlocked store (node-record-name node) pod))))
-    (unless (resource-fit-p requests allocatable kept)
+    (unless (and (every (lambda (holder) (< (pod-spec-priority holder) priority)) holders)
+                 (resource-fit-p requests allocatable kept))
       (return-from node-preemption-victims-unlocked (values nil nil)))
-    (let* ((victims nil)
+    (let* ((victims (reverse holders))
            (violating (pdb-violating-pods removable budgets))
            (violations 0))
       (dolist (candidate (append violating (remove-if (lambda (pod) (member pod violating :test #'eq)) removable)))
