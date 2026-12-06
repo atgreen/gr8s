@@ -10,10 +10,9 @@
 
 (in-package #:gr8s.resources)
 
-(defparameter +node-declared-features+ '("RestartAllContainersOnContainerExits")
+(defparameter +node-declared-features+ '("InPlacePodVerticalScalingInitContainers" "RestartAllContainersOnContainerExits")
   "The features of upstream's registry that a gr8s node of this build implements and declares.
-The others, InPlacePodLevelResourcesVerticalScaling, InPlacePodVerticalScalingInitContainers,
-InPlacePodVerticalScalingMemoryBackedVolumes, ExtendWebSocketsToKubelet and the alpha ones,
+The others, InPlacePodLevelResourcesVerticalScaling, InPlacePodVerticalScalingMemoryBackedVolumes, ExtendWebSocketsToKubelet and the alpha ones,
 gr8s doesn't, so its nodes don't declare them.")
 
 (defun pod-spec-containers-list (spec)

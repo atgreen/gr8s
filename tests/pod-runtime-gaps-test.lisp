@@ -1008,3 +1008,31 @@
   (signals error (gr8s.server::parse-go-duration-seconds "--image-maximum-gc-age" "1d"))
   (is (= 85 (gr8s.server::parse-image-gc-percent "--image-gc-high-threshold" "85")))
   (signals error (gr8s.server::parse-image-gc-percent "--image-gc-high-threshold" "101")))
+
+;; InPlacePodVerticalScalingInitContainers, GA in v1.37: ordinary init containers resize too.
+(test ordinary-init-containers-resize-unless-their-policy-restarts-them
+  (flet ((pod (resources &optional policy)
+           (let ((init (gap-container "setup" "resources" resources)))
+             (when policy (setf (gethash "resizePolicy" init) policy))
+             (parse-pod (gap-pod-object "initContainers" (vector init)
+                                        "containers" (vector (gap-container "c" "resources" (gap-resources "100m" "10Mi"))))))))
+    (let ((base (pod (gap-resources "100m" "10Mi"))))
+      (is (null (gr8s.kubelet::validate-pod-resize base (pod (gap-resources "200m" "20Mi")))))
+      (handler-case (progn (gr8s.kubelet::validate-pod-resize
+                            base (pod (gap-resources "200m" "10Mi")
+                                      (vector (gr8s.resources::core-object "resourceName" "cpu" "restartPolicy" "RestartContainer"))))
+                           (is-false t "a restarting resize of an ordinary init container was allowed"))
+        (kubernetes-error (condition)
+          (is (search "non-sidecar init containers with a resize policy of RestartContainer cannot be resized"
+                      (gr8s.model::kubernetes-error-message condition)))))
+      ;; Unchanged, its policy doesn't matter.
+      (is (null (gr8s.kubelet::validate-pod-resize
+                 base (pod (gap-resources "100m" "10Mi")
+                           (vector (gr8s.resources::core-object "resourceName" "cpu" "restartPolicy" "RestartContainer")))))))
+    ;; A running ordinary init container whose resources differ is a resize in progress.
+    (let ((resized (pod (gap-resources "200m" "20Mi")))
+          (status (gr8s.resources::core-object
+                   "initContainerStatuses"
+                   (vector (gr8s.resources::core-object "name" "setup" "state" (gr8s.resources::core-object "running" (gr8s.resources::core-object))
+                                                        "resources" (gap-resources "100m" "10Mi"))))))
+      (is-true (gr8s.kubelet::pod-resize-in-progress-p resized status)))))
