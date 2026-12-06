@@ -178,3 +178,48 @@ gigabytes. No quantity means more than 2^63-1 in Kubernetes, so a total stops th
     (is (= 0 (gr8s.cri.v1::cpu-shares overhead))))
   ;; A CPU limit without a request takes its shares from the limit.
   (is (= 1024 (gr8s.cri.v1::cpu-shares (gr8s.kubelet::cri-sandbox-linux-resources nil 1 nil)))))
+
+;; KEP-2400: LimitedSwap gives a Burstable container a share of the node's swap.
+(test limited-swap-gives-burstable-containers-their-share
+  (flet ((container (requests limits)
+           (gr8s.resources::core-object "name" "c" "resources"
+                                        (gr8s.resources::core-object "requests" requests "limits" limits)))
+         (memory (amount) (gr8s.resources::core-object "memory" amount)))
+    (let* ((burstable (container (memory "1Gi") (memory "2Gi")))
+           (spec (gr8s.resources::core-object "containers" (vector burstable))))
+      ;; NoSwap, the default, gives none.
+      (is-false (gr8s.kubelet::container-limited-swap-p spec burstable))
+      (let ((gr8s.kubelet::*memory-swap-behavior* "LimitedSwap"))
+        (is-true (gr8s.kubelet::container-limited-swap-p spec burstable))
+        ;; Not when the request is the limit, nor without memory, nor for a critical Pod.
+        (let ((equal (container (memory "1Gi") (memory "1Gi"))))
+          (is-false (gr8s.kubelet::container-limited-swap-p
+                     (gr8s.resources::core-object "containers" (vector burstable equal)) equal)))
+        (let ((none (container (gr8s.resources::core-object "cpu" "100m") (gr8s.resources::core-object))))
+          (is-false (gr8s.kubelet::container-limited-swap-p
+                     (gr8s.resources::core-object "containers" (vector none)) none)))
+        (is-false (gr8s.kubelet::container-limited-swap-p
+                   (gr8s.resources::core-object "containers" (vector burstable) "priority" 2000001000) burstable))
+        ;; Nor in a Guaranteed or BestEffort Pod.
+        (let ((guaranteed (container (gr8s.resources::core-object "cpu" "1" "memory" "1Gi")
+                                     (gr8s.resources::core-object "cpu" "1" "memory" "1Gi"))))
+          (is-false (gr8s.kubelet::container-limited-swap-p
+                     (gr8s.resources::core-object "containers" (vector guaranteed)) guaranteed))))))
+  ;; Its share: its request's part of the node's memory, of the node's swap.
+  (is (= 512 (gr8s.kubelet::limited-swap-bytes 1024 4096 2048)))
+  (is (null (gr8s.kubelet::limited-swap-bytes 8192 4096 2048)))
+  (is (null (gr8s.kubelet::limited-swap-bytes 1024 0 2048))))
+
+(test nodes-publish-the-swap-their-agents-report
+  (with-temporary-store (store path)
+    (declare (ignore path))
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :name "worker-a" :id "node-a" :pod-cidr "10.64.0.0/20"))
+    (flet ((swap () (gethash "swap" (gethash "nodeInfo" (gethash "status" (gr8s.controllers::node-api-object
+                                                                           (gr8s.controllers::get-node store "worker-a")))))))
+      ;; An agent too old to report it shows none.
+      (is (null (swap)))
+      (gr8s.controllers::update-node-agent-info store "worker-a" "v1.37.2" "amd64" nil 2147483648)
+      (is (= 2147483648 (gethash "capacity" (swap))))
+      ;; No swap at all is a capacity of 0, not none.
+      (gr8s.controllers::update-node-agent-info store "worker-a" "v1.37.2" "amd64" nil 0)
+      (is (= 0 (gethash "capacity" (swap)))))))

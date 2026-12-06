@@ -772,7 +772,8 @@ groups count every container of the Pod, and free memory those that run beside i
 (defun node-container-resources (manager pod container &optional resources)
   "Overlay CPU/memory affinities on every CRI create and update, including resize."
   (let* ((resources (or resources (cri-linux-container-resources
-                                 (container-with-pod-level-limits (resource-pod-spec pod) container))))
+                                 (container-with-pod-level-limits (resource-pod-spec pod) container)
+                                 (resource-pod-spec pod))))
          (plan (gethash (pod-uid pod) (node-resource-manager-allocations manager)))
          (allocation (and plan (gethash (gethash "name" container) (gethash "containers" plan))))
          (debug (find (gethash "name" container) (gethash "ephemeralContainers" (resource-pod-spec pod) #())

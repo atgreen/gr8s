@@ -943,6 +943,9 @@ node-pressure signals the control plane surfaces as the kubelet Node conditions.
                               :register-with-taints (gethash node-name *agent-registration-taints*)
                               ;; KEP-5328: the node features this agent implements.
                               :declared-features gr8s.resources::+node-declared-features+
+                              ;; KEP-2400: the node's swap, for status.nodeInfo.swap.
+                              :swap (make-instance 'gr8s.node.v1::node-swap-status
+                                                   :capacity-bytes (or (gr8s.kubelet::node-swap-bytes) 0))
                               :underlay-address
                               (if (gethash node-name *virtual-agents*)
                                   ""

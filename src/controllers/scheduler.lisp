@@ -1249,7 +1249,7 @@ Call with STORE's lock held."
           (setf (node-record-kubelet-port node) port)
           (publish-node-change-unlocked store old node))))))
 
-(defun update-node-agent-info (store node-name version architecture &optional declared-features)
+(defun update-node-agent-info (store node-name version architecture &optional declared-features swap-capacity)
   "Persist the gr8s VERSION, executable ARCHITECTURE and DECLARED-FEATURES (KEP-5328)
 NODE-NAME's agent reported on connecting, which its Node advertises. An agent too old to
 report them sends the version \"gr8s\", no architecture and no features: it is recorded as
@@ -1264,16 +1264,19 @@ not knowing (NIL) and declaring nothing."
       (let ((node (get-node-unlocked store node-name)))
         (when (and node (not (and (equal version (node-record-agent-version node))
                                   (equal architecture (node-record-agent-architecture node))
-                                  (equal features (gr8s.model::node-record-declared-features node)))))
+                                  (equal features (gr8s.model::node-record-declared-features node))
+                                  (eql swap-capacity (gr8s.model::node-record-swap-capacity node)))))
           (let ((updated (copy-node-record node))
                 (old (node-api-object node)))
             (setf (node-record-agent-version updated) version
                   (node-record-agent-architecture updated) architecture
-                  (gr8s.model::node-record-declared-features updated) features)
+                  (gr8s.model::node-record-declared-features updated) features
+                  (gr8s.model::node-record-swap-capacity updated) swap-capacity)
             (persist-node store updated)
             (setf (node-record-agent-version node) version
                   (node-record-agent-architecture node) architecture
-                  (gr8s.model::node-record-declared-features node) features)
+                  (gr8s.model::node-record-declared-features node) features
+                  (gr8s.model::node-record-swap-capacity node) swap-capacity)
             (publish-node-change-unlocked store old node)))))))
 
 (defparameter +uninitialized-cloud-taint-key+ "node.cloudprovider.kubernetes.io/uninitialized"

@@ -2118,7 +2118,9 @@
            (REGISTER-WITH-TAINTS :INITARG :REGISTER-WITH-TAINTS :ACCESSOR
             GR8S.NODE.V1::REGISTER-WITH-TAINTS :INITFORM NIL :TYPE LIST)
            (DECLARED-FEATURES :INITARG :DECLARED-FEATURES :ACCESSOR
-            GR8S.NODE.V1::DECLARED-FEATURES :INITFORM NIL :TYPE LIST))
+            GR8S.NODE.V1::DECLARED-FEATURES :INITFORM NIL :TYPE LIST)
+           (SWAP :INITARG :SWAP :ACCESSOR GR8S.NODE.V1::SWAP :INITFORM NIL
+            :TYPE T))
           (:DOCUMENTATION "Proto message: NodeHello"))
 
 
@@ -2228,6 +2230,11 @@
       (AG-PROTO::WRITE-FIELD-TAG 18 2 AG-PROTO::BUFFER)
       (AG-PROTO::WRITE-LENGTH-DELIMITED
        (AG-PROTO::STRING-TO-UTF8 AG-PROTO::ELEM) AG-PROTO::BUFFER))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'SWAP)))
+      (WHEN AG-PROTO::VALUE
+        (AG-PROTO::WRITE-FIELD-TAG 19 2 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-LENGTH-DELIMITED
+         (AG-PROTO:SERIALIZE-TO-BYTES AG-PROTO::VALUE) AG-PROTO::BUFFER)))
     AG-PROTO::BUFFER))
 
 
@@ -2398,6 +2405,23 @@
                    (AG-PROTO::UTF8-TO-STRING
                     (AG-PROTO::READ-LENGTH-DELIMITED AG-PROTO::BUFFER))
                    (SLOT-VALUE AG-PROTO::OBJ 'DECLARED-FEATURES)))
+                 (19
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'SWAP)
+                          (LET ((AG-PROTO::DATA
+                                 (AG-PROTO::READ-LENGTH-DELIMITED
+                                  AG-PROTO::BUFFER)))
+                            (WHEN
+                                (AND AG-PROTO:*MAX-RECURSION-DEPTH*
+                                     (>= AG-PROTO:*CURRENT-RECURSION-DEPTH*
+                                         AG-PROTO:*MAX-RECURSION-DEPTH*))
+                              (ERROR 'AG-PROTO:WIRE-FORMAT-ERROR :MESSAGE
+                                     (FORMAT NIL
+                                             "Maximum recursion depth ~D exceeded"
+                                             AG-PROTO:*MAX-RECURSION-DEPTH*)))
+                            (LET ((AG-PROTO:*CURRENT-RECURSION-DEPTH*
+                                   (1+ AG-PROTO:*CURRENT-RECURSION-DEPTH*)))
+                              (AG-PROTO:DESERIALIZE-FROM-BYTES
+                               'NODE-SWAP-STATUS AG-PROTO::DATA)))))
                  (OTHERWISE
                   (AG-PROTO::SKIP-FIELD AG-PROTO::BUFFER
                                         AG-PROTO::WIRE-TYPE)))))
@@ -2413,6 +2437,42 @@
             (NREVERSE (SLOT-VALUE AG-PROTO::OBJ 'REGISTER-WITH-TAINTS)))
     (SETF (SLOT-VALUE AG-PROTO::OBJ 'DECLARED-FEATURES)
             (NREVERSE (SLOT-VALUE AG-PROTO::OBJ 'DECLARED-FEATURES)))
+    AG-PROTO::OBJ))
+
+
+(DEFCLASS GR8S.NODE.V1::NODE-SWAP-STATUS (AG-PROTO:PROTO-MESSAGE)
+          ((CAPACITY-BYTES :INITARG :CAPACITY-BYTES :ACCESSOR
+            GR8S.NODE.V1::CAPACITY-BYTES :INITFORM 0 :TYPE (UNSIGNED-BYTE 64)))
+          (:DOCUMENTATION "Proto message: NodeSwapStatus"))
+
+
+(DEFMETHOD AG-PROTO:SERIALIZE-TO-BYTES
+           ((AG-PROTO::OBJ GR8S.NODE.V1::NODE-SWAP-STATUS))
+  (LET ((AG-PROTO::BUFFER
+         (MAKE-ARRAY 64 :ELEMENT-TYPE '(UNSIGNED-BYTE 8) :FILL-POINTER 0
+                     :ADJUSTABLE T)))
+    (LET ((AG-PROTO::VALUE (SLOT-VALUE AG-PROTO::OBJ 'CAPACITY-BYTES)))
+      (WHEN (AND AG-PROTO::VALUE (NOT (EQL AG-PROTO::VALUE 0)))
+        (AG-PROTO::WRITE-FIELD-TAG 1 0 AG-PROTO::BUFFER)
+        (AG-PROTO::WRITE-VARINT AG-PROTO::VALUE AG-PROTO::BUFFER)))
+    AG-PROTO::BUFFER))
+
+
+(DEFMETHOD AG-PROTO:DESERIALIZE-FROM-BYTES
+           ((TYPE (EQL 'GR8S.NODE.V1::NODE-SWAP-STATUS)) AG-PROTO::DATA)
+  (LET ((AG-PROTO::OBJ (MAKE-INSTANCE 'GR8S.NODE.V1::NODE-SWAP-STATUS))
+        (AG-PROTO::BUFFER (CONS AG-PROTO::DATA 0)))
+    (LOOP AG-PROTO::WHILE (< (REST AG-PROTO::BUFFER) (LENGTH AG-PROTO::DATA))
+          DO (LET* ((AG-PROTO::TAG (AG-PROTO::READ-VARINT AG-PROTO::BUFFER))
+                    (AG-PROTO::FIELD-NUMBER (ASH AG-PROTO::TAG -3))
+                    (AG-PROTO::WIRE-TYPE (LOGAND AG-PROTO::TAG 7)))
+               (CASE AG-PROTO::FIELD-NUMBER
+                 (1
+                  (SETF (SLOT-VALUE AG-PROTO::OBJ 'CAPACITY-BYTES)
+                          (AG-PROTO::READ-VARINT AG-PROTO::BUFFER)))
+                 (OTHERWISE
+                  (AG-PROTO::SKIP-FIELD AG-PROTO::BUFFER
+                                        AG-PROTO::WIRE-TYPE)))))
     AG-PROTO::OBJ))
 
 
