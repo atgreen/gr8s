@@ -358,11 +358,43 @@ and the exec, attach, port-forward and log subresources."
     (setf (hunchentoot:header-out "Retry-After") "1"))
   (core-resource-error 429 "TooManyRequests" "Too many requests, please try again later."))
 
-(defparameter +flowcontrol-objects-per-seat+ 100
-  "How many objects a list request may return per seat it takes, as upstream's ObjectsPerSeat.")
+(defparameter +flowcontrol-bytes-per-seat+ 100000
+  "How many bytes of listed objects one seat covers, as upstream's size-based list estimate.")
 
-(defparameter +flowcontrol-maximum-seats+ 10
-  "The most seats one request takes, as upstream's MaximumSeatsLimit.")
+(defparameter +flowcontrol-cached-list-max-bytes+ 1000000
+  "The most memory a list served from memory is charged for, as upstream's
+cacheWithStreamingMaxMemoryUsage: gr8s serves every list as upstream's watch cache does.")
+
+(defparameter +flowcontrol-maximum-list-seats+ 100
+  "The most seats one list request takes, as upstream's MaximumListSeatsLimit.")
+
+(defparameter +flowcontrol-maximum-mutating-seats+ 10
+  "The most seats one mutating request takes, as upstream's MaximumMutatingSeatsLimit.")
+
+(defparameter +flowcontrol-watches-per-seat+ 10
+  "How many watchers one seat of a mutating request's event delivery covers, as upstream's WatchesPerSeat.")
+
+(defparameter +flowcontrol-event-seconds+ 5/1000
+  "How long delivering one event to one seat's watchers takes, as upstream's EventAdditionalDuration.")
+
+(defvar *flowcontrol-watch-counts* (make-hash-table :test #'equal)
+  "From \"group/resource\" to the watches open on it, which upstream's mutating work estimator reads.")
+
+(defvar *flowcontrol-watch-lock* (bt:make-lock "gr8s flowcontrol watches"))
+
+(defvar *flowcontrol-object-sizes* (make-hash-table :test #'equal)
+  "From resource to (measured-at . average serialized bytes), the storage stats upstream reads.")
+
+(defparameter +flowcontrol-object-size-seconds+ 10 "How long a measured average object size stands.")
+
+(defparameter +flowcontrol-object-size-sample+ 50 "How many objects an average size is measured from.")
+
+(defun flowcontrol-stored-objects (store resource)
+  "The objects of RESOURCE STORE holds."
+  (if (equal resource "pods")
+      (loop for pod being the hash-values of (pod-store-pods store) collect pod)
+      (loop for key being the hash-keys of (pod-store-resources store) using (hash-value object)
+            when (equal resource (first key)) collect object)))
 
 (defun flowcontrol-stored-object-count (store resource)
   "How many objects of RESOURCE STORE holds, as the storage object counts upstream's list
@@ -372,28 +404,88 @@ estimator reads."
       (loop for key being the hash-keys of (pod-store-resources store)
             count (equal resource (first key)))))
 
-(defun flowcontrol-request-width (store path method entry)
-  "The seats a request takes, as upstream's work estimator charges them: a list request
-ceil(objects/100) of the objects it will return, at most limit= without selectors, between 1 and
-10 and no more than its level's seats; any other request one."
-  (multiple-value-bind (verb group resource) (kubernetes-authorization-target path method)
-    (declare (ignore group))
-    (if (not (and (equal verb "list") (stringp resource)))
-        1
-        (let* ((count (with-store-lock (store) (flowcontrol-stored-object-count store resource)))
-               (limit (ignore-errors (parse-integer (hunchentoot:get-parameter "limit"))))
-               (selected (or (hunchentoot:get-parameter "labelSelector") (hunchentoot:get-parameter "fieldSelector")))
-               (objects (if (and limit (plusp limit) (not selected)) (min limit count) count)))
-          (flowcontrol-list-width objects (first entry))))))
+(defun flowcontrol-average-object-size (store resource)
+  "The average serialized size of RESOURCE's objects, measured from a sample and kept a while,
+as upstream's storage stats estimate it."
+  (let ((now (get-internal-real-time)) (cached (gethash resource *flowcontrol-object-sizes*)))
+    (if (and cached (< (- now (car cached)) (* +flowcontrol-object-size-seconds+ internal-time-units-per-second)))
+        (cdr cached)
+        (let* ((objects (flowcontrol-stored-objects store resource))
+               (sample (subseq objects 0 (min (length objects) +flowcontrol-object-size-sample+)))
+               (average (if sample
+                            (ceiling (loop for object in sample
+                                           sum (length (gr8s.resources:stringify-to-utf-8-bytes
+                                                        (if (hash-table-p object) object (pod-to-object object)))))
+                                     (length sample))
+                            0)))
+          (setf (gethash resource *flowcontrol-object-sizes*) (cons now average))
+          average))))
 
-(defun flowcontrol-list-width (objects level-seats)
-  "The seats a list returning OBJECTS takes in a level of LEVEL-SEATS: ceil(OBJECTS/100), at
-least one, at most ten and at most the level's seats."
-  (max 1 (min (ceiling objects +flowcontrol-objects-per-seat+) +flowcontrol-maximum-seats+ (max 1 level-seats))))
+(defun flowcontrol-list-width (objects average-size level-seats)
+  "The seats a list returning OBJECTS of AVERAGE-SIZE bytes takes in a level of LEVEL-SEATS, as
+upstream's size-based estimate for a list served from its watch cache: the memory they use, at
+most 1MB, per 100KB, at least one and at most the level's seats and 100."
+  (max 1 (min (ceiling (min (* objects average-size) +flowcontrol-cached-list-max-bytes+) +flowcontrol-bytes-per-seat+)
+              +flowcontrol-maximum-list-seats+ (max 1 level-seats))))
+
+(defun flowcontrol-watch-key (group resource)
+  "The key watches of RESOURCE in GROUP are counted under: the resource without its subresource."
+  (format nil "~A/~A" (or group "") (subseq resource 0 (or (position #\/ resource) (length resource)))))
+
+(defun flowcontrol-watch-count (group resource)
+  (bt:with-lock-held (*flowcontrol-watch-lock*)
+    (gethash (flowcontrol-watch-key group resource) *flowcontrol-watch-counts* 0)))
+
+(defun call-with-flowcontrol-watch-counted (group resource function)
+  "Call FUNCTION, a watch of RESOURCE in GROUP, counting it among the open watches meanwhile."
+  (let ((key (flowcontrol-watch-key group resource)))
+    (bt:with-lock-held (*flowcontrol-watch-lock*) (incf (gethash key *flowcontrol-watch-counts* 0)))
+    (unwind-protect (funcall function)
+      (bt:with-lock-held (*flowcontrol-watch-lock*)
+        (when (<= (decf (gethash key *flowcontrol-watch-counts* 0)) 0)
+          (remhash key *flowcontrol-watch-counts*))))))
+
+(defun flowcontrol-mutating-estimate (watchers level-seats)
+  "(values final-seats additional-seconds) for a mutating request whose events WATCHERS watches
+receive, as upstream's mutating work estimator: none below ten watchers, else a seat per ten,
+at most ten and the level's seats, held as long after the request as delivering the events
+takes, five milliseconds per seat of the whole work."
+  (if (< watchers +flowcontrol-watches-per-seat+)
+      (values 0 0)
+      (let* ((seats (ceiling watchers +flowcontrol-watches-per-seat+))
+             (capped (max 1 (min seats +flowcontrol-maximum-mutating-seats+ (max 1 level-seats)))))
+        (values capped (/ (* seats +flowcontrol-event-seconds+) capped)))))
+
+(defun flowcontrol-request-estimate (store path method entry)
+  "(values seats additional-seconds) for a request, as upstream's work estimator charges it. A
+list takes seats for the memory its objects use. A create, update, patch or delete takes one,
+or the seats delivering its events to the resource's watchers takes, held that much longer;
+creating a ServiceAccount token makes no event. Anything else takes one."
+  (multiple-value-bind (verb group resource) (kubernetes-authorization-target path method)
+    (cond
+      ((not (stringp resource)) (values 1 0))
+      ((equal verb "list")
+       (let* ((count (with-store-lock (store) (flowcontrol-stored-object-count store resource)))
+              (limit (ignore-errors (parse-integer (hunchentoot:get-parameter "limit"))))
+              (objects (if (and limit (plusp limit)) (min limit count) count))
+              (size (if (plusp objects) (with-store-lock (store) (flowcontrol-average-object-size store resource)) 0)))
+         (values (flowcontrol-list-width objects size (first entry)) 0)))
+      ((and (member verb '("create" "update" "patch" "delete") :test #'equal)
+            (not (equal resource "serviceaccounts/token")))
+       (multiple-value-bind (final seconds) (flowcontrol-mutating-estimate (flowcontrol-watch-count group resource) (first entry))
+         (values (max 1 final) seconds)))
+      (t (values 1 0)))))
 
 (defun flowcontrol-call-with-seat (store path method function)
   "Call FUNCTION holding the seats the current request takes in its priority level, when that
-level is limited."
+level is limited. A mutating request with watchers keeps its seats a little after it ends, as
+upstream's queue set does while its events go out, and a watch is counted while it is open."
+  (when (and (eq method :get) (flowcontrol-long-running-p path method))
+    (multiple-value-bind (verb group resource)
+        (ignore-errors (kubernetes-authorization-target (remove-watch-segment path) method :watch t))
+      (when (and (equal verb "watch") (stringp resource) (apiserver-watch-request-p path))
+        (return-from flowcontrol-call-with-seat
+          (call-with-flowcontrol-watch-counted group resource function)))))
   (let* ((level *flowcontrol-request-level*)
          (limits (and level (not (flowcontrol-long-running-p path method))
                       (call-with-brief-store-access
@@ -402,13 +494,22 @@ level is limited."
          (entry (and limits (gethash level limits))))
     (if (null entry)
         (funcall function)
-        (let ((ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits
-                                                (or (ignore-errors
-                                                     (call-with-brief-store-access
-                                                      store path (lambda () (flowcontrol-request-width store path method entry))))
-                                                    1))))
-          (unwind-protect (funcall function)
-            (flowcontrol-release-seat level entry ticket limits))))))
+        (destructuring-bind (&optional (width 1) (seconds 0))
+            (ignore-errors
+             (multiple-value-list
+              (call-with-brief-store-access
+               store path (lambda () (flowcontrol-request-estimate store path method entry)))))
+          (let ((ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits (or width 1)))
+                (released nil))
+            (unwind-protect
+                 (prog1 (funcall function)
+                   (when (and seconds (plusp seconds))
+                     (setf released t)
+                     (sb-ext:schedule-timer
+                      (sb-ext:make-timer (lambda () (flowcontrol-release-seat level entry ticket limits))
+                                         :name "gr8s flowcontrol event delivery" :thread t)
+                      seconds)))
+              (unless released (flowcontrol-release-seat level entry ticket limits))))))))
 
 ;;; Mandatory objects and status
 
