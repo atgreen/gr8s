@@ -742,3 +742,45 @@
       (dolist (pod highs) (is-true (gr8s.controllers::schedule-pod store pod)))
       (is (= 2 (count-if (lambda (pod) (loop repeat 2 thereis (gr8s.controllers::schedule-pod store (get-pod store "team" (pod-name pod)))))
                          mediums))))))
+
+;; KEP-4381 and KEP-5004: ResourceQuota counts the devices ResourceClaims request by DeviceClass.
+(test quota-counts-resource-claim-devices-by-device-class
+  (with-temporary-store (store path)
+    (values path)
+    (policy-test-quota store "devices" '("gpu.deviceclass.resource.k8s.io/devices" "3"
+                                         "count/resourceclaims.resource.k8s.io" "5"))
+    (flet ((claim (name &rest requests)
+             (gr8s.resources::create-core-resource
+              store "resourceclaims"
+              (gr8s.resources::core-object
+               "metadata" (gr8s.resources::core-object "name" name)
+               "spec" (gr8s.resources::core-object
+                       "devices" (gr8s.resources::core-object "requests" (coerce requests 'vector))))
+              "team"))
+           (exactly (name class &key (count 1) (mode "ExactCount"))
+             (let ((exact (gr8s.resources::core-object "deviceClassName" class "allocationMode" mode)))
+               ;; A request for All devices has no count.
+               (unless (equal mode "All") (setf (gethash "count" exact) count))
+               (gr8s.resources::core-object "name" name "exactly" exact)))
+           (alternatives (name &rest choices)
+             (gr8s.resources::core-object
+              "name" name
+              "firstAvailable" (coerce (loop for (sub class count) in choices
+                                             collect (gr8s.resources::core-object "name" sub "deviceClassName" class
+                                                                                  "allocationMode" "ExactCount" "count" count))
+                                       'vector))))
+      (claim "two" (exactly "a" "gpu" :count 2) (exactly "b" "nic" :count 4))
+      (let ((used (policy-test-used store "devices")))
+        (is (equal "2" (gethash "gpu.deviceclass.resource.k8s.io/devices" used)))
+        (is (equal "1" (gethash "count/resourceclaims.resource.k8s.io" used))))
+      ;; Of a request's alternatives, the most any of the class asks for counts: 2 more is 4.
+      (is-true (policy-test-forbidden-p
+                (lambda () (claim "choice" (alternatives "a" '("big" "gpu" 2) '("small" "gpu" 1))))))
+      ;; All devices counts as the most an allocation can hold.
+      (is-true (policy-test-forbidden-p (lambda () (claim "all" (exactly "a" "gpu" :mode "All")))))
+      ;; Other classes aren't this quota's business.
+      (claim "nics" (exactly "a" "nic" :count 8))
+      (claim "one" (exactly "a" "gpu"))
+      (is (equal "3" (gethash "gpu.deviceclass.resource.k8s.io/devices" (policy-test-used store "devices"))))
+      (gr8s.resources::delete-core-resource store "resourceclaims" "team" "two")
+      (is (equal "1" (gethash "gpu.deviceclass.resource.k8s.io/devices" (policy-test-used store "devices")))))))
