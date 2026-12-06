@@ -204,7 +204,8 @@ reported a resource is neutral for it (podster-ooc4)."
        (null (pod-topology-spread-failure-unlocked store pod node))
        (pod-host-ports-free-p store pod node)
        (pod-node-storage-compatible-p store pod node)
-       (pod-dra-node-compatible-p store pod node)))
+       (pod-dra-node-compatible-p store pod node)
+       (pod-node-declared-features-match-p pod node)))
 
 (defun pod-more-important-p (left right)
   "Order Pods by descending priority, then earliest creation, as the scheduler's reprieve does."

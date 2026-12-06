@@ -111,6 +111,9 @@
   ;; it runs and its executable's architecture, or NIL from an agent too old to say.
   agent-version
   agent-architecture
+  ;; The features the node's agent declared when it last connected (KEP-5328), sorted; NIL
+  ;; from an agent too old to declare any.
+  (declared-features nil)
   ;; The cloud provider's ID for the machine (spec.providerID), or NIL. Set once,
   ;; by the node's agent or an API write, and never changed afterwards.
   provider-id

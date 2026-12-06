@@ -213,6 +213,10 @@ message NodeHello {
   // Taints the Node is given when it first registers, as KEY=VALUE:EFFECT or
   // KEY:EFFECT (the agent's --register-with-taints), and never again.
   repeated string register_with_taints = 17;
+  // The node features the agent implements (KEP-5328), published as the Node's
+  // status.declaredFeatures. An older agent declares none, so Pods that need a
+  // feature aren't placed on it, nor updated in a way it can't carry out.
+  repeated string declared_features = 18;
 }
 
 message Heartbeat {

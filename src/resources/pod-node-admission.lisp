@@ -126,7 +126,10 @@ refuses is not asked of the later ones. Call with STORE's lock held."
         (let ((failure (or (pod-node-storage-failure store pod node)
                            (pod-topology-spread-failure-unlocked store pod node)
                            (pod-affinity-failure-unlocked store pod node))))
-          (when failure (list failure))))))
+          (when failure (list failure)))
+        ;; Upstream runs its NodeDeclaredFeatures filter after the default ones.
+        (unless (pod-node-declared-features-match-p pod node)
+          '("node(s) didn't match Pod's required features")))))
 
 (defun reasons-histogram (reasons)
   "Return REASONS counted, as \"N reason\" strings in upstream's sorted order."
