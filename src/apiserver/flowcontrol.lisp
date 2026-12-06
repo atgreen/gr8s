@@ -698,6 +698,49 @@ creating a ServiceAccount token makes no event. Anything else takes one."
          (values (max 1 final) seconds)))
       (t (values 1 0)))))
 
+(defvar *flowcontrol-watch-initialized* nil
+  "A function a watch handler calls once it has sent its initial events, as upstream's watch
+initialization signal, giving back the seats its initialization took; NIL outside a watch.")
+
+(defun flowcontrol-note-watch-initialized ()
+  "Tell API Priority and Fairness the current watch has finished initializing."
+  (let ((signal *flowcontrol-watch-initialized*))
+    (when signal (funcall signal))))
+
+(defun flowcontrol-watch-estimate (store resource entry)
+  "The seats a watch of RESOURCE takes while it initializes, as upstream's list work estimator
+charges a watch: a list's worth, from the watch cache, when it sends initial events
+(sendInitialEvents, or resourceVersion unset or 0), else one."
+  (let ((send-initial (hunchentoot:get-parameter "sendInitialEvents"))
+        (version (or (hunchentoot:get-parameter "resourceVersion") "")))
+    (if (or (true-parameter-p send-initial) (member version '("" "0") :test #'equal))
+        (let* ((count (with-store-lock (store) (flowcontrol-stored-object-count store resource)))
+               (size (if (plusp count) (with-store-lock (store) (flowcontrol-average-object-size store resource)) 0)))
+          (flowcontrol-list-width count size (first entry)))
+        1)))
+
+(defun flowcontrol-call-with-watch (store path level limits entry group resource function)
+  "Call FUNCTION, a watch of RESOURCE in GROUP, counted among the open watches. In a limited
+level it holds the seats its initialization takes until the handler signals that it has sent
+its initial events, or ends, as upstream's filter holds them."
+  (call-with-flowcontrol-watch-counted
+   group resource
+   (lambda ()
+     (if (or (null entry) (eq :exempt (seventh entry)))
+         (funcall function)
+         (let* ((width (or (ignore-errors
+                            (call-with-brief-store-access
+                             store path (lambda () (flowcontrol-watch-estimate store (subseq resource 0 (or (position #\/ resource) (length resource))) entry))))
+                           1))
+                (ticket (flowcontrol-acquire-seat level entry *flowcontrol-request-flow* limits width))
+                (released nil)
+                (release (lambda ()
+                           (unless released
+                             (setf released t)
+                             (flowcontrol-release-seat level entry ticket limits)))))
+           (unwind-protect (let ((*flowcontrol-watch-initialized* release)) (funcall function))
+             (funcall release)))))))
+
 (defun flowcontrol-call-with-seat (store path method function)
   "Call FUNCTION holding the seats the current request takes in its priority level, when that
 level is limited. A mutating request with watchers keeps its seats a little after it ends, as
@@ -706,8 +749,13 @@ upstream's queue set does while its events go out, and a watch is counted while 
     (multiple-value-bind (verb group resource)
         (ignore-errors (kubernetes-authorization-target (remove-watch-segment path) method :watch t))
       (when (and (equal verb "watch") (stringp resource) (apiserver-watch-request-p path))
-        (return-from flowcontrol-call-with-seat
-          (call-with-flowcontrol-watch-counted group resource function)))))
+        (let* ((level *flowcontrol-request-level*)
+               (limits (and level (call-with-brief-store-access
+                                   store path
+                                   (lambda () (flowcontrol-table store) (fifth *flowcontrol-snapshot*))))))
+          (return-from flowcontrol-call-with-seat
+            (flowcontrol-call-with-watch store path level limits (and limits (gethash level limits))
+                                         group resource function))))))
   (let* ((level *flowcontrol-request-level*)
          (limits (and level (not (flowcontrol-long-running-p path method))
                       (call-with-brief-store-access

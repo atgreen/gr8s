@@ -823,3 +823,31 @@
         ;; The cheap request would finish first, so it goes first though it came later.
         (is (equal (list heavy light) order))))
     (remhash level gr8s.apiserver::*flowcontrol-seats*)))
+
+(test watches-hold-seats-only-while-they-initialize
+  ;; As upstream's filter: a watch in a limited level takes its seats until it signals that it
+  ;; has sent its initial events, and is counted as an open watch until it ends.
+  (with-temporary-store (store path)
+    (values path)
+    (let* ((level (format nil "test-watch-~A" (gr8s.store::generate-uid)))
+           (entry '(2 1 4 1 0 nil))
+           (limits (make-hash-table :test #'equal))
+           (seen '()))
+      (setf (gethash level limits) entry)
+      (flet ((executing () (gr8s.apiserver::flowcontrol-state-executing (gethash level gr8s.apiserver::*flowcontrol-seats*))))
+        (gr8s.apiserver::flowcontrol-call-with-watch
+         store "/api/v1/configmaps" level limits entry "" "configmaps"
+         (lambda ()
+           (push (list :initializing (executing) (gr8s.apiserver::flowcontrol-watch-count "" "configmaps")) seen)
+           (gr8s.apiserver::flowcontrol-note-watch-initialized)
+           ;; Signalled twice, it gives the seats back once.
+           (gr8s.apiserver::flowcontrol-note-watch-initialized)
+           (push (list :streaming (executing) (gr8s.apiserver::flowcontrol-watch-count "" "configmaps")) seen)))
+        (is (equal '((:initializing 1 1) (:streaming 0 1)) (reverse seen)))
+        (is (= 0 (executing)))
+        (is (= 0 (gr8s.apiserver::flowcontrol-watch-count "" "configmaps")))
+        ;; A handler that ends without signalling still gives them back.
+        (gr8s.apiserver::flowcontrol-call-with-watch store "/api/v1/configmaps" level limits entry "" "configmaps"
+                                                     (lambda () nil))
+        (is (= 0 (executing))))
+      (remhash level gr8s.apiserver::*flowcontrol-seats*))))

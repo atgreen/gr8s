@@ -17,6 +17,7 @@ Topology manager container scope (KEP-693), upstream's default for `--topology-m
 
 ### Added
 
+API Priority and Fairness charges a watch for its initialization, as upstream does (KEP-1040). In a limited priority level, a watch holds seats until it has sent its initial events: a list's worth when it sends them, otherwise one.
 ResourceQuota counts the devices ResourceClaims request from each DeviceClass, `<class>.deviceclass.resource.k8s.io/devices`, as upstream does: a request's count, the most of a request's alternatives, and 32 for All. This includes the claims made for DRA-backed extended resources.
 `--topology-manager-policy-options` with upstream's `prefer-closest-numa-nodes` (KEP-3545), which uses NUMA distances from sysfs, and `max-allowable-numa-nodes` (KEP-4622). As upstream does, a topology policy other than `none` now refuses to start on a machine with more than 8 NUMA nodes, unless `max-allowable-numa-nodes` raises the limit.
 Topology manager `best-effort` and `restricted` policies (KEP-693). The CPU, memory and device managers give NUMA hints, which are merged as upstream merges them. Placements may span NUMA nodes: memory can be pinned to a group of nodes that no other Pod shares, and CPUs and devices are taken from the chosen nodes first. `single-numa-node` now uses the same hints.
