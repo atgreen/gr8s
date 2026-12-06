@@ -32,6 +32,7 @@
           (hunchentoot:content-type*) "application/json")
     (let ((out (hunchentoot:send-headers))
           (watcher nil))
+      (flowcontrol-note-watch-initialized)
       ;; Flows stream for as long as the reader watches; the store was only needed to start.
       (gr8s.store::release-store-request)
       (extend-api-connection-idle-timeout)

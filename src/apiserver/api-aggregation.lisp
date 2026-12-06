@@ -446,7 +446,9 @@ Local entries win name collisions, matching the aggregator's ownership of its bu
         (:content-length (setf (hunchentoot:header-out name) (parse-integer (cdr header))))
         (:content-type (setf (hunchentoot:header-out name) (cdr header)))
         (t (push (cons name (cdr header)) (slot-value hunchentoot:*reply* 'hunchentoot::headers-out))))))
-  (hunchentoot:send-headers))
+  (prog1 (hunchentoot:send-headers)
+    ;; A proxied watch has initialized once the aggregated server answers.
+    (flowcontrol-note-watch-initialized)))
 
 (defun aggregator-track-connection (aggregator socket)
   "Remember SOCKET so that stopping can end a watch blocked reading it."

@@ -169,6 +169,8 @@ PAGE-READER and EVENT-READER replace the durable journal for separately stored r
               (when (and send-initial (true-parameter-p (hunchentoot:parameter "allowWatchBookmarks"))) (bookmark t))
               ;; Flush headers even for an initially empty watch.
               (send-pending t)
+              ;; Initialized: the seats API Priority and Fairness charged for it go back.
+              (flowcontrol-note-watch-initialized)
               (loop while (and (< (get-internal-real-time) deadline)
                                (not (api-watch-client-departed-p)))
                     do (check-watch-store-access store)
