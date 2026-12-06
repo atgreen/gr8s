@@ -284,9 +284,43 @@ Unless POD-LEVEL is false, the Pod's own spec.resources replace those sums for w
 no limit, upstream's default. Upstream's kubelet limits each Pod's cgroup; gr8s leaves the
 cgroup layout to the runtime, so it sets the limit on each container.")
 
-(defun cri-linux-container-resources (container)
-  "Derive actual CFS and memory cgroup settings with the kubelet's formulas.
-A container without a CPU request gets the minimum share, as a kubelet gives it."
+(defvar *memory-swap-behavior* "NoSwap"
+  "The kubelet's memorySwap.swapBehavior, from --memory-swap-behavior: NoSwap, upstream's default,
+or LimitedSwap.")
+
+(defun container-limited-swap-p (spec container)
+  "Whether LimitedSwap gives CONTAINER of a Pod with SPEC swap, as upstream's
+GetContainerSwapBehavior: a Burstable Pod's container that isn't critical and requests memory
+other than its limit."
+  (let ((request (container-resource-quantity container "requests" "memory"))
+        (limit (container-resource-quantity container "limits" "memory")))
+    (and spec
+         (equal "LimitedSwap" *memory-swap-behavior*)
+         (equal "Burstable" (pod-spec-qos-class spec))
+         (< (or (gethash "priority" spec) 0) 2000000000)
+         (or (and request (plusp (container-quantity-integer request)))
+             (and limit (plusp (container-quantity-integer limit))))
+         (not (and request limit
+                   (= (container-quantity-integer request) (container-quantity-integer limit)))))))
+
+(defun limited-swap-bytes (request memory swap)
+  "Upstream's calcSwapForBurstablePods: the share of the node's SWAP that a container requesting
+REQUEST of the node's MEMORY gets, or NIL when it can't be worked out."
+  (when (and memory (plusp memory) swap (<= request memory))
+    (floor (* (/ request memory) swap))))
+
+(defun container-swap-max (spec container)
+  "The memory.swap.max for CONTAINER of a Pod with SPEC on a node with swap: its share under
+LimitedSwap, else 0, as NoSwap gives every container."
+  (or (and (container-limited-swap-p spec container)
+           (let ((request (container-resource-quantity container "requests" "memory")))
+             (limited-swap-bytes (if request (container-quantity-integer request) 0)
+                                 (node-memory-capacity-bytes) (node-swap-bytes))))
+      0))
+
+(defun cri-linux-container-resources (container &optional spec)
+  "Derive actual CFS and memory cgroup settings with the kubelet's formulas, for CONTAINER of a Pod
+with SPEC. A container without a CPU request gets the minimum share, as a kubelet gives it."
   (let* ((cpu-limit (container-resource-quantity container "limits" "cpu"))
          (cpu-request (container-resource-quantity container "requests" "cpu"))
          (memory-limit (container-resource-quantity container "limits" "memory"))
@@ -300,8 +334,10 @@ A container without a CPU request gets the minimum share, as a kubelet gives it.
      :memory-limit-in-bytes (if memory-limit (container-quantity-integer memory-limit) 0)
      :unified (append
                (when *pod-pids-limit* (list (cons "pids.max" (princ-to-string *pod-pids-limit*))))
-               ;; Upstream's default swapBehavior, NoSwap: on a node with swap, no container uses it.
-               (when (node-swap-enabled-p) (list (cons "memory.swap.max" "0"))))
+               ;; On a node with swap: none, under NoSwap, upstream's default; under LimitedSwap, a
+               ;; Burstable container's share (KEP-2400).
+               (when (node-swap-enabled-p)
+                 (list (cons "memory.swap.max" (princ-to-string (container-swap-max spec container))))))
      :hugepage-limits
      (let ((amounts (node-hugepage-capacity)))
        ;; Unrequested sizes must be zero, or an ordinary container can consume

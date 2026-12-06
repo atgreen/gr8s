@@ -536,6 +536,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        (remove "" (uiop:split-string value :separator ",") :test #'string=))))
                ((string= option "--max-parallel-image-pulls")
                 (setf (getf options :max-parallel-image-pulls) (parse-max-parallel-image-pulls value)))
+               ((string= option "--memory-swap-behavior")
+                (unless (member value '("NoSwap" "LimitedSwap") :test #'string=)
+                  (error "--memory-swap-behavior must be NoSwap or LimitedSwap"))
+                (setf (getf options :memory-swap-behavior) value))
                ((string= option "--seccomp-default")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--seccomp-default must be true or false"))
@@ -854,6 +858,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                        (remove "" (uiop:split-string value :separator ",") :test #'string=))))
                ((string= option "--max-parallel-image-pulls")
                 (setf (getf options :max-parallel-image-pulls) (parse-max-parallel-image-pulls value)))
+               ((string= option "--memory-swap-behavior")
+                (unless (member value '("NoSwap" "LimitedSwap") :test #'string=)
+                  (error "--memory-swap-behavior must be NoSwap or LimitedSwap"))
+                (setf (getf options :memory-swap-behavior) value))
                ((string= option "--seccomp-default")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--seccomp-default must be true or false"))
@@ -2888,6 +2896,8 @@ podPidsLimit."
   (setf gr8s.kubelet::*serialize-image-pulls* (getf options :serialize-image-pulls)
         gr8s.kubelet::*max-parallel-image-pulls* (getf options :max-parallel-image-pulls))
   (setf gr8s.kubelet::*seccomp-default* (getf options :seccomp-default))
+  ;; KEP-2400: NoSwap unless asked for, as upstream's swapBehavior.
+  (setf gr8s.kubelet::*memory-swap-behavior* (getf options :memory-swap-behavior "NoSwap"))
   (cond
     ;; A runtime made for the agent, such as a browser node's (podster-57fv).
     ((getf options :runtime-object)

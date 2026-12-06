@@ -217,6 +217,13 @@ message NodeHello {
   // status.declaredFeatures. An older agent declares none, so Pods that need a
   // feature aren't placed on it, nor updated in a way it can't carry out.
   repeated string declared_features = 18;
+  // The node's swap, published as status.nodeInfo.swap (KEP-2400); absent from an
+  // agent too old to report it.
+  NodeSwapStatus swap = 19;
+}
+
+message NodeSwapStatus {
+  uint64 capacity_bytes = 1;
 }
 
 message Heartbeat {

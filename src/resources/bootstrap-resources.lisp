@@ -780,9 +780,13 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                    ;; What the node's agent reported. An agent too old to report its version
                    ;; shows none, rather than the control plane's: a node that hasn't been
                    ;; upgraded must not look as if it had (podster-igs).
-                   "nodeInfo" (core-object "operatingSystem" "linux"
-                                           "architecture" (or (node-record-agent-architecture node) (native-node-architecture))
-                                           "kubeletVersion" (or (node-record-agent-version node) "v0.0.0-unknown")))))
+                   "nodeInfo" (let ((info (core-object "operatingSystem" "linux"
+                                                       "architecture" (or (node-record-agent-architecture node) (native-node-architecture))
+                                                       "kubeletVersion" (or (node-record-agent-version node) "v0.0.0-unknown"))))
+                                ;; KEP-2400: the swap its agent reported.
+                                (when (gr8s.model::node-record-swap-capacity node)
+                                  (setf (gethash "swap" info) (core-object "capacity" (gr8s.model::node-record-swap-capacity node))))
+                                info))))
                  ;; The attachable volumes its agent has mounted, which aren't detached until it unmounts them.
                  ;; KEP-127, KEP-3857: what each of the runtime's handlers implements.
                  (when (node-record-runtime-handlers node)
