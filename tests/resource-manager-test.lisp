@@ -653,3 +653,67 @@
                  (gr8s.cri.v1::cpuset-cpus (gr8s.kubelet::node-container-resources manager pod container)))))
         (is (equal "0-1" (cpus nil)))
         (is (equal "0,2" (cpus "prefer-closest-numa-nodes=true")))))))
+
+;;; A synthetic two-socket machine, read from a fake sysfs as a real node's is.
+
+(defun write-sysfs-file (root relative text)
+  (let ((path (merge-pathnames relative root)))
+    (ensure-directories-exist path)
+    (with-open-file (out path :direction :output :if-exists :supersede) (write-string text out))))
+
+(defun make-synthetic-sysfs (root)
+  "Two NUMA nodes of four CPUs and 1Gi each, 20 apart: CPUs 0-3 on node 0, 4-7 on node 1."
+  (write-sysfs-file root "cpu/online" (format nil "0-7~%"))
+  (dotimes (cpu 8)
+    (write-sysfs-file root (format nil "cpu/cpu~D/topology/core_id" cpu) (format nil "~D~%" cpu))
+    (write-sysfs-file root (format nil "cpu/cpu~D/topology/physical_package_id" cpu) (format nil "~D~%" (floor cpu 4))))
+  (dotimes (node 2)
+    (write-sysfs-file root (format nil "node/node~D/cpulist" node) (format nil "~D-~D~%" (* 4 node) (+ 3 (* 4 node))))
+    (write-sysfs-file root (format nil "node/node~D/meminfo" node) (format nil "Node ~D MemTotal:        1048576 kB~%" node))
+    (write-sysfs-file root (format nil "node/node~D/distance" node) (if (zerop node) (format nil "10 20~%") (format nil "20 10~%")))))
+
+(defun synthetic-machine-topology (root)
+  (make-synthetic-sysfs root)
+  (let ((gr8s.kubelet::*cpu-topology-directory* (merge-pathnames "cpu/" root))
+        (gr8s.kubelet::*numa-topology-directory* (merge-pathnames "node/" root))
+        (gr8s.kubelet::*hugepage-sysfs-directory* (merge-pathnames "no-hugepages/" root)))
+    (gr8s.kubelet::discover-resource-topology)))
+
+(test policies-place-pods-on-a-synthetic-two-socket-machine
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let ((topology (synthetic-machine-topology (merge-pathnames "sys/" path))) (cases 0))
+      ;; Discovery reads what a real node's sysfs says.
+      (is (equalp #(0 1 2 3 4 5 6 7) (gethash "online" topology)))
+      (is (equal '(0 1) (gr8s.kubelet::topology-node-ids topology)))
+      (is (equal '(4 5 6 7) (gr8s.kubelet::topology-node-cpus topology 1)))
+      (is (= (* 1024 1024 1024) (gr8s.kubelet::topology-node-memory topology 0 "memory")))
+      (is (equalp #(10 20) (gethash "distances" (aref (gethash "nodes" topology) 0))))
+      (flet ((place (policy scope containers)
+               "Admit a Guaranteed Pod of CONTAINERS, (name cpus) each, under POLICY and SCOPE on a fresh
+node reserving CPU 0: its refusal reason, or each container's (cpuset mems)."
+               (let* ((manager (gr8s.kubelet::make-node-resource-manager
+                                (ensure-directories-exist (merge-pathnames (format nil "case-~D/" (incf cases)) path))
+                                :policy "static" :topology-policy policy :topology-scope scope
+                                :topology topology :reserved-cpus "0"))
+                      (specs (loop for (name cpus) in containers collect (rm-test-container name cpus "64Mi")))
+                      (pod (rm-test-pod "guaranteed" specs)))
+                 (or (rm-admission-reason manager pod)
+                     (loop for spec in specs
+                           collect (let ((config (gr8s.kubelet::node-container-resources manager pod spec)))
+                                     (list (gr8s.cri.v1::cpuset-cpus config) (gr8s.cri.v1::cpuset-mems config))))))))
+        ;; Two CPUs fit node 0 beside the reserved CPU: every aligning policy pins them there.
+        (dolist (policy '("best-effort" "restricted" "single-numa-node"))
+          (is (equal '(("1-2" "0")) (place policy "container" '(("main" "2"))))))
+        (is (equal '(("1-2" "")) (place "none" "container" '(("main" "2")))))
+        ;; Five CPUs need both nodes while 64Mi fits one: only best-effort admits it.
+        (is (equal "TopologyAffinityError" (place "single-numa-node" "container" '(("main" "5")))))
+        (is (equal "TopologyAffinityError" (place "restricted" "container" '(("main" "5")))))
+        (let ((placed (place "best-effort" "container" '(("main" "5")))))
+          (is (equal "0-1" (second (first placed))))
+          (is (= 5 (length (gr8s.kubelet::parse-cpu-set (first (first placed)))))))
+        ;; Two containers of three CPUs: one node each at container scope, refused at Pod scope.
+        (is (equal '(("1-3" "0") ("4-6" "1"))
+                   (place "single-numa-node" "container" '(("first" "3") ("second" "3")))))
+        (is (equal "TopologyAffinityError"
+                   (place "single-numa-node" "pod" '(("first" "3") ("second" "3")))))))))
