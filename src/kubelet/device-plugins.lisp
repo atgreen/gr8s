@@ -328,9 +328,9 @@ render node and NVIDIA-NODES, read-write."
                      for reservation = (gethash resource container)
                      when reservation append (coerce (gethash "ids" reservation) 'list))))
 
-(defun allocate-plugin-devices (manager pod container &key numa-node)
+(defun allocate-plugin-devices (manager pod container &key numa-node strict)
   "Allocate once per Pod UID/container/resource, retaining device identity on retries."
-  (reserve-pod-plugin-devices manager pod numa-node (list container))
+  (reserve-pod-plugin-devices manager pod numa-node :selected-containers (list container) :strict strict)
   (let ((responses nil) (uid (pod-uid pod)) (name (gethash "name" container)))
     (bt:with-lock-held ((device-plugin-manager-allocation-lock manager))
       (maphash
@@ -373,10 +373,10 @@ render node and NVIDIA-NODES, read-write."
     (when (remhash (pod-uid pod) (device-plugin-manager-allocations manager))
       (save-device-plugin-checkpoint manager))))
 
-(defun device-plugin-container-config (manager pod container &key numa-node)
+(defun device-plugin-container-config (manager pod container &key numa-node strict)
   "Validate plugin artifacts and translate them into a CRI configuration fragment."
   (let ((env nil) (mounts nil) (devices nil) (annotations nil) (cdi nil))
-    (dolist (response (allocate-plugin-devices manager pod container :numa-node numa-node))
+    (dolist (response (allocate-plugin-devices manager pod container :numa-node numa-node :strict strict))
       (setf env (append env (dp::envs response)) annotations (append annotations (dp::annotations response)))
       (dolist (mount (dp::mounts response))
         (unless (and (storage-absolute-path-p (dp::host-path mount)) (storage-absolute-path-p (dp::container-path mount)))
@@ -392,10 +392,12 @@ render node and NVIDIA-NODES, read-write."
       (dolist (device (dp::cdi-devices response)) (push (dp::name device) cdi)))
     (list :env env :mounts (nreverse mounts) :devices (nreverse devices) :annotations annotations :cdi-device-ids (nreverse cdi))))
 
-(defun device-on-numa-node-p (device node)
-  "An absent topology hint imposes no NUMA restriction."
-  (or (null node) (null (dp::topology device)) (null (dp::nodes (dp::topology device)))
-      (find node (dp::nodes (dp::topology device)) :key #'dp::id)))
+(defun device-on-numa-node-p (device nodes)
+  "Whether DEVICE is local to any of the NUMA NODES, a list or one node. An absent topology
+hint imposes no NUMA restriction, and neither do no NODES."
+  (or (null nodes) (null (dp::topology device)) (null (dp::nodes (dp::topology device)))
+      (some (lambda (numa) (member (dp::id numa) (if (listp nodes) nodes (list nodes))))
+            (dp::nodes (dp::topology device)))))
 
 (defun device-container-conflicts-p (pod left right)
   "Regular init devices are reusable; sidecars coexist with subsequent containers."
@@ -436,8 +438,10 @@ answer is taken within CANDIDATES, and any shortfall is filled from the rest in 
                 (subseq (remove-if (lambda (id) (member id chosen :test #'equal)) candidates)
                         0 (- count (length chosen)))))))
 
-(defun reserve-pod-plugin-devices (manager pod node &optional selected-containers)
-  "Checkpoint topology-aligned IDs atomically before making any plugin RPC."
+(defun reserve-pod-plugin-devices (manager pod node &key selected-containers strict)
+  "Checkpoint topology-aligned IDs atomically before making any plugin RPC. NODE is the NUMA
+nodes the devices align to: only devices on them when STRICT, as restricted and
+single-numa-node admit only an aligned Pod, else those first and then any others (KEP-693)."
   (bt:with-lock-held ((device-plugin-manager-allocation-lock manager))
     (let* ((uid (pod-uid pod)) (old (gethash uid (device-plugin-manager-allocations manager)))
            (working (if old (copy-core-object old) (core-object))))
@@ -458,22 +462,33 @@ answer is taken within CANDIDATES, and any shortfall is filled from the rest in 
                              (progn
                                (unless (= count (length (gethash "ids" reservation)))
                                  (device-plugin-error "Device request changed for ~A/~A" uid name))
-                               (when node
+                               (when (and node strict)
                                  (bt:with-lock-held ((device-plugin-manager-lock manager))
                                    (unless (every (lambda (id)
                                                     (let ((device (find id (device-plugin-devices plugin) :key #'dp::id :test #'equal)))
                                                       (and device (device-on-numa-node-p device node))))
                                                   (gethash "ids" reservation))
-                                     (device-plugin-error "Reserved ~A devices no longer match NUMA node ~D" resource node)))))
+                                     (device-plugin-error "Reserved ~A devices no longer match NUMA node~:[s~;~] ~{~D~^,~}"
+                                                          resource (atom node) (if (listp node) node (list node)))))))
                              (let* ((used (device-plugin-conflicting-ids manager resource pod name))
-                                    (ids (bt:with-lock-held ((device-plugin-manager-lock manager))
-                                           (loop for device in (device-plugin-devices plugin)
-                                                 when (and (equal "Healthy" (dp::health device))
-                                                           (not (member (dp::id device) used :test #'equal))
-                                                           (device-on-numa-node-p device node)) collect (dp::id device)))))
-                               (unless (>= (length ids) count) (device-plugin-error "Insufficient NUMA-aligned ~A devices" resource))
+                                    (free (bt:with-lock-held ((device-plugin-manager-lock manager))
+                                            (remove-if-not (lambda (device)
+                                                             (and (equal "Healthy" (dp::health device))
+                                                                  (not (member (dp::id device) used :test #'equal))))
+                                                           (device-plugin-devices plugin))))
+                                    (aligned (mapcar #'dp::id (remove-if-not (lambda (device) (device-on-numa-node-p device node)) free)))
+                                    (others (unless strict
+                                              (mapcar #'dp::id (remove-if (lambda (device) (device-on-numa-node-p device node)) free)))))
+                               (unless (>= (+ (length aligned) (length others)) count)
+                                 (device-plugin-error "Insufficient NUMA-aligned ~A devices" resource))
+                               ;; As upstream's devicesToAllocate: the plugin chooses among aligned
+                               ;; devices when they suffice, and the rest come from the others.
                                (setf (gethash resource allocations)
-                                     (core-object "ids" (coerce (preferred-plugin-devices plugin ids count) 'vector)))))))))
+                                     (core-object "ids" (coerce (if (>= (length aligned) count)
+                                                                    (preferred-plugin-devices plugin aligned count)
+                                                                    (append aligned
+                                                                            (preferred-plugin-devices plugin others (- count (length aligned)))))
+                                                                'vector)))))))))
                  (gethash "limits" (gethash "resources" container (core-object)) (core-object)))))
             (save-device-plugin-checkpoint manager))
         (error (condition)

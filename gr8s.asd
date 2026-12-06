@@ -383,6 +383,7 @@
                              (:file "kubelet/dra-node")
                              (:file "kubelet/device-plugins")
                              (:file "kubelet/resource-topology")
+                             (:file "kubelet/topology-manager")
                              (:file "kubelet/resource-manager")
                              (:file "kubelet/local-resource-server")
                              (:file "kubelet/pod-resources")
