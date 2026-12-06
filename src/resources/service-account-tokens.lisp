@@ -252,7 +252,9 @@ The caller must hold STORE's credential lock."
   (- (get-universal-time) 2208988800))
 
 (defun sign-service-account-claims (store claims)
-  "Return the compact ES256 token carrying CLAIMS."
+  "Return the compact ES256 token carrying CLAIMS, or the external signer's (KEP-740)."
+  (when *external-jwt-signer*
+    (return-from sign-service-account-claims (external-jwt-sign claims)))
   (with-service-account-signing-key-lock (store)
     (let* ((path (service-account-signing-key-path store))
            (record (read-service-account-signing-key-set store))
@@ -280,6 +282,8 @@ The caller must hold STORE's credential lock."
 Returns the token and its Unix expiry."
   (let* ((metadata (gethash "metadata" account))
          (namespace (gethash "namespace" metadata)) (name (gethash "name" metadata))
+         ;; An external signer bounds how long its tokens live, as its Metadata says.
+         (seconds (if *external-jwt-max-seconds* (min seconds *external-jwt-max-seconds*) seconds))
          (now (unix-time-now)) (expiry (+ now seconds))
          (kubernetes (core-object "namespace" namespace
                                   "serviceaccount" (core-object "name" name "uid" (gethash "uid" metadata)))))
@@ -315,7 +319,10 @@ Returns the token and its Unix expiry."
           claims))))
 
 (defun verify-service-account-jwt-signature (store token)
-  "Return TOKEN's claims when a published cluster key signed it, otherwise NIL."
+  "Return TOKEN's claims when a published cluster key signed it, otherwise NIL. With an external
+signer, its keys are the published ones."
+  (when *external-jwt-signer*
+    (return-from verify-service-account-jwt-signature (external-jwt-verify token)))
   (let ((parts (uiop:split-string token :separator '(#\.))))
     (when (= 3 (length parts))
       (let* ((header (base64url-decode (first parts)))
@@ -479,10 +486,13 @@ must be the same live one. It authenticates to this API server only, which is it
                               "jwks_uri" (concatenate 'string +service-account-issuer+ "/openid/v1/jwks")
                               "response_types_supported" #("id_token")
                               "subject_types_supported" #("public")
-                              "id_token_signing_alg_values_supported" #("ES256"))))
+                              "id_token_signing_alg_values_supported"
+                              (if *external-jwt-signer* (coerce (external-jwt-signing-algorithms) 'vector) #("ES256")))))
 
 (defun service-account-jwks-object (store)
   "Return every verification JWK in stable key-id order."
+  (when *external-jwt-signer*
+    (return-from service-account-jwks-object (external-jwt-jwks-object)))
   (let ((entries
           (bt:with-lock-held ((pod-store-credential-lock store))
             (sort (copy-list (coerce (gethash "keys" (read-service-account-signing-key-set store)) 'list))

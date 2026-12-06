@@ -572,6 +572,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                       (setf (getf options :authentication-config) value))
                      ((string= option "--tracing-config-file")
                       (setf (getf options :tracing-config-file) value))
+                     ((string= option "--service-account-signing-endpoint")
+                      (when (uiop:string-prefix-p "@" value)
+                        (error "--service-account-signing-endpoint must be a Unix socket path; abstract sockets aren't supported"))
+                      (setf (getf options :service-account-signing-endpoint) value))
                      ((string= option "--image-credential-provider-config")
                       (setf (getf options :image-credential-provider-config) value))
                      ((string= option "--image-credential-provider-bin-dir")
@@ -3748,6 +3752,8 @@ between later ones. An ordinary restart recovers within the first.")
   (require-serve-state-ownership options)
   ;; KEP-647: the API server traces requests only with a --tracing-config-file.
   (setf gr8s.otel::*apiserver-tracing* (getf options :tracing-configuration))
+  ;; KEP-740: an external signer signs service account tokens, and its keys verify them.
+  (gr8s.resources::configure-external-jwt-signer (getf options :service-account-signing-endpoint))
   ;; KEP-3221: the authorizer chain --authorization-config orders, or gr8s's fixed one.
   (gr8s.apiserver::install-authorization-configuration (getf options :authorizers))
   (when (getf options :authorization-config)

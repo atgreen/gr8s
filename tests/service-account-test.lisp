@@ -785,3 +785,86 @@
       (token-secret "orphan-token" "nobody")
       (gr8s.resources::reconcile-legacy-token-secrets store)
       (is (null (secret "orphan-token"))))))
+
+;;; KEP-740: an external service account token signer.
+
+(defun external-signer-test-header (alg kid &optional (typ "JWT"))
+  (gr8s.resources::jwt-json-segment (gr8s.resources::core-object "alg" alg "kid" kid "typ" typ)))
+
+(test an-external-signer-signs-and-its-keys-verify-and-are-published
+  (with-temporary-store (store path)
+    (multiple-value-bind (private public) (ironclad:generate-key-pair :secp256r1)
+      (let* ((other (nth-value 1 (ironclad:generate-key-pair :secp256r1)))
+             (socket (namestring (merge-pathnames "signer.sock" path)))
+             (header-kid "signing")
+             (server (gr8s.kubelet::start-local-resource-server
+                      socket
+                      (lambda (server)
+                        (gr8s.externaljwt.v1::register-external-jwt-signer-service
+                         server
+                         :sign-handler
+                         (lambda (request context)
+                           (declare (ignore context))
+                           (let* ((header (external-signer-test-header "ES256" header-kid))
+                                  (signed (concatenate 'string header "." (gr8s.externaljwt.v1::claims request))))
+                             (make-instance 'gr8s.externaljwt.v1::sign-jwt-response
+                                            :header header
+                                            :signature (gr8s.resources::base64url-encode
+                                                        (ironclad:sign-message
+                                                         private (ironclad:digest-sequence
+                                                                  :sha256 (trivial-utf-8:string-to-utf-8-bytes signed)))))))
+                         :fetch-keys-handler
+                         (lambda (request context)
+                           (declare (ignore request context))
+                           (make-instance 'gr8s.externaljwt.v1::fetch-keys-response
+                                          :keys (list (make-instance 'gr8s.externaljwt.v1::key
+                                                                     :key-id "signing"
+                                                                     :key (pure-tls/acme::encode-ec-public-key public))
+                                                      (make-instance 'gr8s.externaljwt.v1::key
+                                                                     :key-id "hidden"
+                                                                     :key (pure-tls/acme::encode-ec-public-key other)
+                                                                     :exclude-from-oidc-discovery t))
+                                          :refresh-hint-seconds 60))
+                         :metadata-handler
+                         (lambda (request context)
+                           (declare (ignore request context))
+                           (make-instance 'gr8s.externaljwt.v1::metadata-response :max-token-expiration-seconds 7200)))))))
+        (unwind-protect
+             (progn
+               (gr8s.resources::configure-external-jwt-signer socket)
+               (is (= 7200 gr8s.resources::*external-jwt-max-seconds*))
+               (let ((account (gr8s.resources::create-core-resource
+                               store "serviceaccounts"
+                               (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "builder"))
+                               "default")))
+                 ;; A day asked for is capped at what the signer allows.
+                 (multiple-value-bind (token expiry) (gr8s.resources::mint-service-account-token store account :seconds 86400)
+                   (is (<= (- expiry (gr8s.resources::unix-time-now)) 7200))
+                   (let ((claims (gr8s.resources::verify-service-account-jwt-signature store token)))
+                     (is (equal "system:serviceaccount:default:builder" (and claims (gethash "sub" claims)))))
+                   ;; Altered, it no longer verifies.
+                   (is (null (gr8s.resources::verify-service-account-jwt-signature store (concatenate 'string token "x"))))))
+               ;; Only the discoverable key is published.
+               (let ((keys (gethash "keys" (gr8s.resources::service-account-jwks-object store))))
+                 (is (equal '("signing") (map 'list (lambda (key) (gethash "kid" key)) keys)))
+                 (is (equal "P-256" (gethash "crv" (aref keys 0)))))
+               (is (equal '("ES256") (gr8s.resources::external-jwt-signing-algorithms)))
+               ;; Signing with a key hidden from discovery is refused, as upstream's plugin refuses it.
+               (setf header-kid "hidden")
+               (signals error (gr8s.resources::mint-service-account-token
+                               store (gr8s.resources::get-core-resource store "serviceaccounts" "default" "builder"))))
+          (gr8s.resources::configure-external-jwt-signer nil)
+          (gr8s.kubelet::stop-local-resource-server server))))))
+
+(test an-external-signers-header-is-checked-as-upstream
+  (flet ((refused (header)
+           (handler-case (progn (gr8s.resources::external-jwt-validate-header header) nil)
+             (error (condition) (princ-to-string condition)))))
+    (let ((gr8s.resources::*external-jwt-keys* '())
+          (gr8s.resources::*external-jwt-keys-fetched* (get-internal-real-time)))
+      (is (null (refused (external-signer-test-header "RS256" "k"))))
+      (is (equal "bad type" (refused (external-signer-test-header "RS256" "k" "JWS"))))
+      (is (equal "key id missing" (refused (external-signer-test-header "RS256" ""))))
+      (is (search "bad signing algorithm" (refused (external-signer-test-header "HS256" "k"))))
+      (is (search "unknown field" (refused (gr8s.resources::jwt-json-segment
+                                            (gr8s.resources::core-object "alg" "RS256" "kid" "k" "typ" "JWT" "x5c" #()))))))))

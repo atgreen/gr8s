@@ -24,6 +24,9 @@
 (defpackage #:gr8s.otlp.trace.v1
   (:use #:cl))
 
+(defpackage #:gr8s.externaljwt.v1
+  (:use #:cl))
+
 (defpackage #:gr8s.deviceplugin.v1beta1
   (:use #:cl))
 
