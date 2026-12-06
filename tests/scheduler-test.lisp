@@ -1981,14 +1981,11 @@
              (gr8s.resources::core-object
               "spec" (gr8s.resources::core-object
                       "nodeName" "worker-a"
-                      "initContainers" (vector (gr8s.resources::core-object
-                                                "name" "setup" "resources"
-                                                (gr8s.resources::core-object "requests" (gr8s.resources::core-object "cpu" cpu))))))))
-      (handler-case (progn (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "100m") (bound "200m"))
+                      "resources" (gr8s.resources::core-object "limits" (gr8s.resources::core-object "cpu" cpu))))))
+      (handler-case (progn (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "1") (bound "2"))
                            (is-false t "the resize was allowed"))
         (kubernetes-error (condition)
           (is (= 403 (gr8s.model::kubernetes-error-status-code condition)))
-          (is (equal "pod update requires features InPlacePodVerticalScalingInitContainers which are not available on node \"worker-a\""
+          (is (equal "pod update requires features InPlacePodLevelResourcesVerticalScaling which are not available on node \"worker-a\""
                      (gr8s.model::kubernetes-error-message condition)))))
-      ;; Nothing it needs, nothing refused.
-      (is (null (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "100m") (bound "100m")))))))
+      (is (null (gr8s.resources::refuse-pod-update-beyond-node-features store (bound "1") (bound "1")))))))

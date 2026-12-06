@@ -17,6 +17,7 @@ Topology manager container scope (KEP-693), upstream's default for `--topology-m
 
 ### Added
 
+Running ordinary (non-sidecar) init containers can be resized in place (`InPlacePodVerticalScalingInitContainers`, GA in v1.37), and nodes declare the feature. As upstream, such a resize is refused when the container's resize policy is `RestartContainer`.
 Node declared features (KEP-5328). Each agent declares the node features it implements, published as the Node's `status.declaredFeatures`; an older agent declares none. The scheduler places a Pod only on a node that declares every feature the Pod needs: today, a container restart rule with the `RestartAllContainers` action. A resize that needs a feature the Pod's node doesn't declare is refused with upstream's message.
 API Priority and Fairness charges a watch for its initialization, as upstream does (KEP-1040). In a limited priority level, a watch holds seats until it has sent its initial events: a list's worth when it sends them, otherwise one.
 ResourceQuota counts the devices ResourceClaims request from each DeviceClass, `<class>.deviceclass.resource.k8s.io/devices`, as upstream does: a request's count, the most of a request's alternatives, and 32 for All. This includes the claims made for DRA-backed extended resources.

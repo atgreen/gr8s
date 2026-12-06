@@ -94,15 +94,19 @@
     object))
 
 (defun validate-pod-resize (pod replacement)
-  "Refuse a resize of ordinary init containers or one that would change the Pod's QoS class."
+  "Refuse a resize upstream's ValidatePodResize refuses: one that would change the Pod's QoS
+class, or of an ordinary init container whose resize policy restarts it. Ordinary init
+containers resize like the others (InPlacePodVerticalScalingInitContainers, GA in v1.37)."
   (let ((old (gethash "spec" (pod-to-object pod)))
         (new (gethash "spec" (pod-to-object replacement))))
     (loop for before across (gethash "initContainers" old #())
           for after = (find (gethash "name" before) (gethash "initContainers" new #()) :test #'equal
                             :key (lambda (item) (gethash "name" item)))
-          do (unless (or (equal "Always" (gethash "restartPolicy" before))
-                         (container-resources-equal-p (gethash "resources" before) (gethash "resources" after)))
-               (invalid-pod "only regular containers and sidecars can be resized")))
+          do (when (and (not (equal "Always" (gethash "restartPolicy" before)))
+                        (not (container-resources-equal-p (gethash "resources" before) (gethash "resources" after)))
+                        (some (lambda (policy) (equal "RestartContainer" (gethash "restartPolicy" policy)))
+                              (gethash "resizePolicy" after #())))
+               (invalid-pod "non-sidecar init containers with a resize policy of RestartContainer cannot be resized")))
     (loop for field in '("containers" "initContainers")
           do (loop for before across (gethash field old #())
                    for after = (find (gethash "name" before) (gethash field new #()) :test #'equal
@@ -284,8 +288,13 @@ always may, since waiting could not help."
 A node that cannot take a resize keeps the old resources and says why, as PodResizePending."
   (let* ((uid (pod-uid pod)) (state (load-container-lifecycle-state runtime uid)) (changed nil)
          (reason nil) (message nil) (judged nil))
-    (dolist (object (pod-probed-container-objects pod))
+    ;; Running ordinary init containers take new resources too, though not new images.
+    (dolist (object (append (pod-probed-container-objects pod)
+                            (remove-if (lambda (object) (equal "Always" (gethash "restartPolicy" object)))
+                                       (coerce (gethash "initContainers" (gethash "spec" (pod-to-object pod)) #()) 'list))))
       (let* ((name (gethash "name" object))
+             (ordinary-init (and (find object (gethash "initContainers" (gethash "spec" (pod-to-object pod)) #()))
+                                 (not (equal "Always" (gethash "restartPolicy" object)))))
              (entry (gethash name (gethash "containers" state)))
              (status (find name (container-lifecycle-all-statuses observed) :test #'equal
                            :key (lambda (item) (gethash "name" item))))
@@ -300,7 +309,7 @@ A node that cannot take a resize keeps the old resources and says why, as PodRes
             ;; Attempts from before these were recorded are taken as they are.
             ((null applied-image)
              (record-container-applied-spec state name object) (setf changed t))
-            ((not (equal applied-image (gethash "image" object)))
+            ((and (not ordinary-init) (not (equal applied-image (gethash "image" object))))
              (request-container-update-restart pod state name id) (setf changed t))
             ((container-resources-equal-p applied desired))
             ((progn
@@ -331,5 +340,4 @@ A node that cannot take a resize keeps the old resources and says why, as PodRes
       (or (some (lambda (object) (differs-p object (gethash "containerStatuses" status #())))
                 (gethash "containers" spec #()))
           (some (lambda (object) (differs-p object (gethash "initContainerStatuses" status #())))
-                (remove-if-not (lambda (object) (equal "Always" (gethash "restartPolicy" object)))
-                               (gethash "initContainers" spec #())))))))
+                (gethash "initContainers" spec #()))))))
