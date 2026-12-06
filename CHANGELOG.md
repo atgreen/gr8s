@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Changed
+
+Topology manager container scope (KEP-693), upstream's default for `--topology-manager-scope`. Each container, init containers first, gets its own NUMA placement, so one Pod's containers may sit on different NUMA nodes. An application container may reuse a finished init container's CPUs. `--topology-manager-scope pod` keeps one placement per Pod.
+
 ### Added
 
 Topology manager `best-effort` and `restricted` policies (KEP-693). The CPU, memory and device managers give NUMA hints, which are merged as upstream merges them. Placements may span NUMA nodes: memory can be pinned to a group of nodes that no other Pod shares, and CPUs and devices are taken from the chosen nodes first. `single-numa-node` now uses the same hints.

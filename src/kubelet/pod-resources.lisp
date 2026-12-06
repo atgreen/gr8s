@@ -78,7 +78,8 @@
             collect (make-instance 'pr::container-resources :name name
                       :cpu-ids (when (and allocation (not (eq t (gethash "shared" allocation))))
                                  (coerce (gethash "cpus" allocation) 'list))
-                      :memory (when allocation (podresources-memory (gethash "memory" allocation) node))
+                      :memory (when allocation (podresources-memory (gethash "memory" allocation)
+                                                                    (and plan (resource-container-plan-nodes plan name))))
                       :devices (podresources-devices (node-resource-manager-devices manager) (pod-uid pod) name)
                       :dynamic-resources (podresources-dynamic-resources dra pod container))))))
 

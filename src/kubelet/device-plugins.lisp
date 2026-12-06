@@ -441,7 +441,8 @@ answer is taken within CANDIDATES, and any shortfall is filled from the rest in 
 (defun reserve-pod-plugin-devices (manager pod node &key selected-containers strict)
   "Checkpoint topology-aligned IDs atomically before making any plugin RPC. NODE is the NUMA
 nodes the devices align to: only devices on them when STRICT, as restricted and
-single-numa-node admit only an aligned Pod, else those first and then any others (KEP-693)."
+single-numa-node admit only an aligned Pod, else those first and then any others (KEP-693);
+a function of each container gives that container's nodes."
   (bt:with-lock-held ((device-plugin-manager-allocation-lock manager))
     (let* ((uid (pod-uid pod)) (old (gethash uid (device-plugin-manager-allocations manager)))
            (working (if old (copy-core-object old) (core-object))))
@@ -450,6 +451,7 @@ single-numa-node admit only an aligned Pod, else those first and then any others
           (progn
             (dolist (container (or selected-containers (resource-pod-containers pod)))
               (let* ((name (gethash "name" container))
+                     (node (if (functionp node) (funcall node container) node))
                      (allocations (or (gethash name working) (setf (gethash name working) (core-object)))))
                 (maphash
                  (lambda (resource amount)
