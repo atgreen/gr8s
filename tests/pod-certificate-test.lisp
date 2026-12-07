@@ -30,9 +30,14 @@
                                                 "credentialBundlePath" "creds.pem")))
     ;; signerName is required.
     (signals gr8s.model::kubernetes-error (validate (pod-certificate-source "keyType" "ECDSAP256" "keyPath" "k")))
-    ;; Only ECDSAP256 is issued.
-    (signals gr8s.model::kubernetes-error (validate (pod-certificate-source "signerName" "s" "keyType" "RSA3072"
-                                                                     "keyPath" "k")))
+    ;; Every keyType upstream allows is accepted; any other is not.
+    (dolist (key-type '("RSA3072" "RSA4096" "ECDSAP256" "ECDSAP384" "ECDSAP521" "ED25519"))
+      (finishes (validate (pod-certificate-source "signerName" "s" "keyType" key-type "keyPath" "k"))))
+    (handler-case (progn (validate (pod-certificate-source "signerName" "s" "keyType" "RSA2048" "keyPath" "k"))
+                         (fail "RSA2048 was accepted"))
+      (gr8s.model::kubernetes-error (condition)
+        (is (search "keyType: Unsupported value: \"RSA2048\": supported values: \"RSA3072\", \"RSA4096\""
+                    (princ-to-string condition)))))
     ;; At least one output path is required.
     (signals gr8s.model::kubernetes-error (validate (pod-certificate-source "signerName" "s" "keyType" "ECDSAP256")))
     ;; maxExpirationSeconds is bounded below by one hour.
@@ -61,6 +66,26 @@
       ;; It parses back as a valid PKCS#8 key.
       (finishes (pure-tls::parse-pkcs8-private-key
                  (pure-tls::pem-decode (trivial-utf-8:string-to-utf-8-bytes pem) "PRIVATE KEY"))))))
+
+;;; Every keyType the node generates gives a stub request that verifies, with the algorithm
+;;; Go picks for the key, and a PKCS#8 key that parses back. RSA4096 is left out only to keep
+;;; the suite quick; it is RSA3072's code with a larger modulus.
+(test pod-certificate-key-types-give-verifiable-requests-and-pkcs8-keys
+  (dolist (key-type '("RSA3072" "ECDSAP256" "ECDSAP384" "ECDSAP521" "ED25519"))
+    (let* ((key (gr8s.kubelet::generate-pod-certificate-key key-type))
+           (pem (gr8s.kubelet::pod-certificate-key-pkcs8-pem key))
+           (der (gr8s.kubelet::pod-certificate-stub-pkcs10-request key)))
+      (is (uiop:string-prefix-p "-----BEGIN PRIVATE KEY-----" pem) "~A key PEM" key-type)
+      (finishes (pure-tls::parse-pkcs8-private-key
+                 (pure-tls::pem-decode (trivial-utf-8:string-to-utf-8-bytes pem) "PRIVATE KEY")))
+      (is (equalp (gr8s.kubelet::pod-certificate-key-spki key)
+                  (gr8s.security::parsed-certificate-request-spki-der
+                   (gr8s.security::parse-and-verify-certificate-request
+                    (trivial-utf-8:string-to-utf-8-bytes (pure-tls/acme::wrap-pem "CERTIFICATE REQUEST" der)))))
+          "~A stub request verifies and carries its key" key-type)
+      (when (eq :rsa (getf key :type))
+        (is (= 65537 (getf key :e)))
+        (is (= 3072 (integer-length (getf key :n))))))))
 
 ;;; --- node: claim, gating, projection -----------------------------------------
 
