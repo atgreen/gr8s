@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A ValidatingAdmissionPolicy's CEL expressions are compiled when the policy is written, as upstream does (KEP-3488). A policy with an expression that doesn't parse, refers to an undeclared variable (such as `params` without a `paramKind`) or has the wrong result type is refused with a `compilation failed` error on its field. Before, such a policy was stored and then failed every matching request.
 - In-place Pod resize no longer lowers a memory limit to or below what the container, or the Pod, is using (KEP-1287). As upstream does, the resize stays in progress with a `PodResizeInProgress` condition with reason `Error` and upstream's message, and goes ahead once usage drops. Before, the lower limit was applied and could OOM-kill the container. A failed CRI update now reports the same condition instead of failing the Pod's sync.
 - PodCertificateRequest status writes are validated as upstream validates them (KEP-4317), and the writer needs `sign` permission for the request's signer. The built-in signer's certificates no longer outlive `spec.maxExpirationSeconds`: their five-minute backdating counted on top of the lifetime.
 - A node writes only its own ResourceSlices (KEP-4381), as upstream's node authorizer and NodeRestriction admission allow. A node identity may create slices, but only with its own `spec.nodeName`; it may get, update, patch and delete only the slices that name it.
