@@ -217,3 +217,8 @@ afterwards (`changelog-place.py`). This happened to KEP-2799's entry after v1.37
 Calling `list-core-resources` (a generic function in gr8s.resources) unqualified from
 gr8s.controllers passed `make check-undefined` but failed at run time with "#:LIST-CORE-RESOURCES
 is undefined". Qualify cross-package calls by habit, and run the tests that exercise the new path.
+
+## New validation: run every test that writes the resource
+When a change adds validation to a resource, run every test file that writes it
+(`grep -ln RESOURCE tests/`), not just the area's suite: #939's status validation broke
+`csr-api-test.lisp`, whose status write had no terminal condition.
