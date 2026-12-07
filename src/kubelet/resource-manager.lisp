@@ -995,9 +995,18 @@ when it has moved past the hysteresis, so a report that wobbles isn't rewritten.
   "CORES as a quantity: whole cores as a count, else millicores."
   (if (integerp cores) (write-to-string cores) (format nil "~Dm" (round (* 1000 cores)))))
 
+(defun node-ephemeral-storage-allocatable (capacity)
+  "Ephemeral storage allocatable from CAPACITY, a quantity string: the node filesystem less the
+amount below which the kubelet evicts for disk pressure, as upstream's allocatable subtracts the
+hard nodefs.available eviction threshold, so Pods aren't placed on the space eviction keeps free
+(KEP-361)."
+  (let ((bytes (ignore-errors (container-quantity-value (parse-container-quantity capacity)))))
+    (and (realp bytes)
+         (policy-value-string (max 0 (- (floor bytes) +disk-eviction-threshold-bytes+)) :binary))))
+
 (defun node-resource-capacity-entries (manager &key allocatable)
   "Report actual capacity; allocatable subtracts explicit CPU reservations and what
-gr8s itself uses on this node."
+gr8s itself uses on this node, and from ephemeral storage the disk eviction threshold."
   (when manager
     (let* ((topology (node-resource-manager-topology manager))
            (cpus (length (gethash "online" topology)))
@@ -1007,7 +1016,11 @@ gr8s itself uses on this node."
           (multiple-value-bind (self-cpu self-memory) (note-self-usage)
             (setf (gethash "cpu" capacity)
                   (cpu-quantity-string (max 0 (- cpus (length (node-resource-manager-reserved manager)) self-cpu)))
-                  (gethash "memory" capacity) (write-to-string (max 0 (- memory self-memory)))))
+                  (gethash "memory" capacity) (write-to-string (max 0 (- memory self-memory))))
+            (let ((storage (gethash "ephemeral-storage" capacity)))
+              (when storage
+                (let ((left (node-ephemeral-storage-allocatable storage)))
+                  (when left (setf (gethash "ephemeral-storage" capacity) left))))))
           (setf (gethash "cpu" capacity) (write-to-string cpus)
                 (gethash "memory" capacity) (write-to-string memory)))
       (loop for name being the hash-keys of capacity using (hash-value amount) collect (cons name amount)))))
