@@ -3,7 +3,8 @@
 ;;;;
 ;;;; Purpose:
 ;;;; Serve a node's kubelet endpoints over HTTPS, as the kubelet does on port 10250:
-;;;; /metrics/resource, /metrics/cadvisor, /stats/summary, /metrics, /metrics/probes and /healthz, for
+;;;; /metrics/resource, /metrics/cadvisor, /stats/summary, /metrics, /metrics/probes, /metrics/slis and
+;;;; /healthz, for
 ;;;; metrics-server, Prometheus and the API
 ;;;; server's Node proxy. The serving certificate is signed by the cluster CA for the
 ;;;; node's address, so clients that trust the in-cluster CA verify it. Requests are
@@ -372,7 +373,10 @@ own subresource and fall back to proxy; /stats and /metrics have only theirs."
    (pods-function :initarg :pods-function :initform (constantly nil) :reader kubelet-acceptor-pods-function)
    (running-pods-function :initarg :running-pods-function :initform (constantly nil)
                           :reader kubelet-acceptor-running-pods-function)
-   (config :initarg :config :initform nil :reader kubelet-acceptor-config))
+   (config :initarg :config :initform nil :reader kubelet-acceptor-config)
+   ;; KEP-3466: each health check's last result and how often it has passed or failed.
+   (health-checks :initform (make-hash-table :test #'equal) :reader kubelet-acceptor-health-checks)
+   (health-checks-lock :initform (bt:make-lock "kubelet health checks") :reader kubelet-acceptor-health-checks-lock))
   (:documentation "Serve a node's kubelet endpoints to authenticated, authorized callers over TLS.")
   (:default-initargs
    :taskmaster (make-instance 'hunchentoot:one-thread-per-connection-taskmaster :max-thread-count 64
@@ -793,7 +797,11 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
     ;; The kubelet's log and sync-loop health checks report ok while it runs, as /healthz does.
     ((and (member path '("/healthz" "/healthz/ping" "/healthz/log" "/healthz/syncloop") :test #'equal)
           (member method '(:get :head)))
+     ;; Upstream's /healthz records each check it ran for /metrics/slis; a single check's path doesn't.
+     (when (equal path "/healthz") (record-kubelet-health-checks acceptor))
      (kubelet-text-response 200 "ok"))
+    ((and (equal path "/metrics/slis") (member method '(:get :head)))
+     (kubelet-text-response 200 (kubelet-sli-metrics-text acceptor) "text/plain; version=0.0.4; charset=utf-8"))
     (t (kubelet-text-response 404 (format nil "404 page not found~%")))))
 
 (defun kubelet-pod-list (pods)
@@ -822,11 +830,45 @@ of a UID) knows the Pod, image."
                                  'vector))
                  "status" (core-object))))
 
+(defparameter +kubelet-health-checks+ '("ping" "log" "syncloop")
+  "The checks the kubelet's /healthz runs, as upstream installs them.")
+
+(defun record-kubelet-health-checks (acceptor)
+  "Count one run of each of the kubelet's health checks, all passing while it serves, for
+/metrics/slis."
+  (bt:with-lock-held ((kubelet-acceptor-health-checks-lock acceptor))
+    (dolist (name +kubelet-health-checks+)
+      (let ((entry (or (gethash name (kubelet-acceptor-health-checks acceptor))
+                       (setf (gethash name (kubelet-acceptor-health-checks acceptor)) (list nil 0 0)))))
+        (setf (first entry) "success")
+        (incf (second entry))))))
+
+(defun kubelet-sli-metrics-text (acceptor)
+  "The kubelet's /metrics/slis (KEP-3466): kubernetes_healthcheck, each /healthz check's last
+result, and kubernetes_healthchecks_total, how often each has passed or failed, as upstream's
+slis registry has them once the checks have run."
+  (let (current totals)
+    (bt:with-lock-held ((kubelet-acceptor-health-checks-lock acceptor))
+      (loop for name being the hash-keys of (kubelet-acceptor-health-checks acceptor)
+              using (hash-value (status successes errors))
+            do (push (list (list (cons "name" name) (cons "type" "healthz")) (if (equal status "success") 1 0)) current)
+               (when (plusp successes)
+                 (push (list (list (cons "name" name) (cons "status" "success") (cons "type" "healthz")) successes) totals))
+               (when (plusp errors)
+                 (push (list (list (cons "name" name) (cons "status" "error") (cons "type" "healthz")) errors) totals))))
+    (with-output-to-string (out)
+      (gr8s.kubelet::write-prometheus-family out "kubernetes_healthcheck"
+                                             "[STABLE] This metric records the result of a single healthcheck."
+                                             "gauge" current)
+      (gr8s.kubelet::write-prometheus-family out "kubernetes_healthchecks_total"
+                                             "[STABLE] This metric records the results of all healthcheck."
+                                             "counter" totals))))
+
 (defun kubelet-request-route (path method)
   "The kubelet route serving a request of METHOD on PATH, as upstream's restful container names
 it (/logs/{logpath:*} for a log file), or NIL when none does."
   (cond ((and (uiop:string-prefix-p "/logs/" path) (member method '(:get :head))) "/logs/{logpath:*}")
-        ((member path '("/logs" "/metrics" "/metrics/probes" "/metrics/cadvisor" "/metrics/resource"
+        ((member path '("/logs" "/metrics" "/metrics/probes" "/metrics/cadvisor" "/metrics/resource" "/metrics/slis"
                         "/stats/summary" "/pods" "/runningpods" "/configz" "/healthz" "/healthz/ping"
                         "/healthz/log" "/healthz/syncloop")
                  :test #'equal)

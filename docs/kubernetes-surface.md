@@ -463,7 +463,7 @@ CPU, memory and I/O pressure stalls (`container_pressure_*_waiting_seconds_total
 and `container_pressure_*_stalled_seconds_total`). CFS throttling series appear
 only for containers with a CPU limit;
 `/metrics` carries the kubelet's own CRI-operation, Pod-start/sync-latency, and
-`process_*` series; `/metrics/probes` carries `prober_probe_*`.
+`process_*` series; `/metrics/probes` carries `prober_probe_*`; `/metrics/slis` carries `kubernetes_healthcheck` and `kubernetes_healthchecks_total` for the `/healthz` checks.
 
 The API server's `/metrics` carries upstream's `apiserver_request_total`,
 `apiserver_request_duration_seconds`, `apiserver_longrunning_requests`,

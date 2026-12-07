@@ -186,6 +186,12 @@ case-insensitive scheme matching."
                  ;; KEP-2862: the kubelet's other health checks answer as /healthz does.
                  (dolist (path '("/healthz/log" "/healthz/syncloop"))
                    (is (= 200 (kubelet-test-get pki port path :client (list client client-key)))))
+                 ;; KEP-3466: /metrics/slis has each check /healthz ran, twice above.
+                 (multiple-value-bind (code text) (kubelet-test-get pki port "/metrics/slis" :client (list client client-key))
+                   (is (= 200 code))
+                   (is (search (format nil "kubernetes_healthcheck{name=\"syncloop\",type=\"healthz\"} 1~%") text))
+                   (is (search (format nil "kubernetes_healthchecks_total{name=\"ping\",status=\"success\",type=\"healthz\"} 2~%") text))
+                   (is (search "# TYPE kubernetes_healthchecks_total counter" text)))
                  (is (= 404 (kubelet-test-get pki port "/nothing" :client (list client client-key))))
                  (multiple-value-bind (code text) (kubelet-test-get pki port "/metrics" :client (list client client-key))
                    (is (= 200 code))
