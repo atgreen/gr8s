@@ -13,17 +13,19 @@ interceptor, which gives each CRI call a span and passes its trace context to th
 
 #+sbcl
 (defun make-unix-grpc-channel (path &key (timeout 30) cri)
-  "Open an ag-gRPC channel over the filesystem Unix socket at PATH. CRI says the channel
-carries CRI calls, which *CRI-CHANNEL-HOOK* sees."
+  "Open an ag-gRPC channel over the Unix socket at PATH: a filesystem path, or an abstract socket
+named after a leading @, as upstream's gRPC dialer takes \"@name\". CRI says the channel carries
+CRI calls, which *CRI-CHANNEL-HOOK* sees."
   (let ((native-socket
-          (make-instance 'sb-bsd-sockets:local-socket
-                         :type :stream :protocol 0))
+          (if (uiop:string-prefix-p "@" path)
+              (make-instance 'sb-bsd-sockets:local-abstract-socket :type :stream)
+              (make-instance 'sb-bsd-sockets:local-socket :type :stream :protocol 0)))
         (wrapped-socket nil)
         (channel nil)
         (ready nil))
     (unwind-protect
         (progn
-          (sb-bsd-sockets:socket-connect native-socket path)
+          (sb-bsd-sockets:socket-connect native-socket (if (uiop:string-prefix-p "@" path) (subseq path 1) path))
           (let ((stream
                   (sb-bsd-sockets:socket-make-stream
                    native-socket :input t :output t

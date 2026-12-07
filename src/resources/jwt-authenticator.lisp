@@ -243,18 +243,20 @@ goes to *AUTHENTICATION-ANONYMOUS*."
   "Fetch a URL's JSON over verified HTTPS; tests replace it.")
 
 (defun jwk-public-key (jwk)
-  "A (kind . key) for the JSON Web Key JWK: (:rsa n e) or (:ec256 point), or NIL for one not usable."
+  "A (kind . key) for the JSON Web Key JWK: (:rsa n e), or (:ec256 point), (:ec384 point) or
+(:ec521 point), or NIL for one not usable."
   (flet ((integer (field) (let ((octets (base64url-decode (gethash field jwk ""))))
                             (and octets (plusp (length octets)) (ironclad:octets-to-integer octets)))))
     (cond
       ((equal "RSA" (gethash "kty" jwk))
        (let ((n (integer "n")) (e (integer "e")))
          (and n e (list :rsa n e))))
-      ((and (equal "EC" (gethash "kty" jwk)) (member (gethash "crv" jwk) '("P-256" "P-384") :test #'equal))
-       (let ((x (base64url-decode (gethash "x" jwk ""))) (y (base64url-decode (gethash "y" jwk "")))
-             (size (if (equal "P-256" (gethash "crv" jwk)) 32 48)))
+      ((and (equal "EC" (gethash "kty" jwk)) (member (gethash "crv" jwk) '("P-256" "P-384" "P-521") :test #'equal))
+       (let* ((x (base64url-decode (gethash "x" jwk ""))) (y (base64url-decode (gethash "y" jwk "")))
+              (curve (gethash "crv" jwk))
+              (size (cond ((equal "P-256" curve) 32) ((equal "P-384" curve) 48) (t 66))))
          (and (= size (length x)) (= size (length y))
-              (list (if (= size 32) :ec256 :ec384) (concatenate '(vector (unsigned-byte 8)) #(4) x y))))))))
+              (list (case size (32 :ec256) (48 :ec384) (t :ec521)) (concatenate '(vector (unsigned-byte 8)) #(4) x y))))))))
 
 (defun fetch-jwt-issuer-keys (issuer)
   "ISSUER's keys by ID, from its discovery document's jwks_uri."
@@ -370,7 +372,10 @@ and a salt as long as the digest, as JWA's PS256, PS384 and PS512 use (RFC 8017 
                                    (ironclad:digest-sequence :sha256 message) signature))
        ((and (eq :ec384 (first key)) (equal alg "ES384") (= 96 (length signature)))
         (ironclad:verify-signature (ironclad:make-public-key :secp384r1 :y (coerce (second key) '(simple-array (unsigned-byte 8) (*))))
-                                   (ironclad:digest-sequence :sha384 message) signature))))))
+                                   (ironclad:digest-sequence :sha384 message) signature))
+       ((and (eq :ec521 (first key)) (equal alg "ES512") (= 132 (length signature)))
+        (ironclad:verify-signature (ironclad:make-public-key :secp521r1 :y (coerce (second key) '(simple-array (unsigned-byte 8) (*))))
+                                   (ironclad:digest-sequence :sha512 message) signature))))))
 
 ;;; Tokens
 
