@@ -1361,3 +1361,33 @@
         (set-attached nil)
         (gr8s.controllers::reconcile-node-volumes-attached store)
         (is (null (attached)))))))
+
+;; KEP-3756: a Pod the node no longer knows -- its store lost, its sandbox gone -- still has its
+;; CSI volume records on disk; they are found and the volumes unpublished and removed, as
+;; upstream's kubelet reconstructs and cleans up orphaned Pod volumes.
+(test orphaned-pod-volumes-are-found-and-cleaned-up
+  (with-temporary-store (store directory)
+    (with-fake-csi-driver (calls directory)
+      (setf (gethash "csi.example.test" gr8s.kubelet::*csi-plugins*)
+            (gr8s.kubelet::make-csi-plugin :name "csi.example.test" :endpoint "/run/csi.sock" :stage-unstage-p nil))
+      (gr8s.resources::create-core-resource store "csidrivers" (csi-test-driver-object "csi.example.test" :attach-required nil) nil)
+      (gr8s.kubelet::materialize-persistent-csi-volume store (csi-test-pod "kept" "uid-kept") "data" (bound-csi-volume))
+      (gr8s.kubelet::materialize-persistent-csi-volume store (csi-test-pod "lost" "uid-lost") "data" (bound-csi-volume))
+      (let ((runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root (merge-pathnames "logs/" directory)))
+            (gr8s.kubelet::*pod-has-sandbox-p* (lambda (runtime uid) (declare (ignore runtime)) (equal uid "uid-sandboxed"))))
+        (setf (gr8s.runtime.containerd:containerd-runtime-kubelet-root runtime)
+              (uiop:ensure-directory-pathname gr8s.kubelet::*csi-kubelet-root*))
+        ;; A Pod still running elsewhere in the runtime is left to its sandbox's removal.
+        (ensure-directories-exist (format nil "~Apods/uid-sandboxed/volumes/" gr8s.kubelet::*csi-kubelet-root*))
+        (is (equal '("uid-lost" "uid-sandboxed") (gr8s.kubelet::orphaned-pod-volume-uids runtime '("uid-kept"))))
+        (setf calls nil)
+        (is (equal '("uid-lost") (gr8s.kubelet::cleanup-orphaned-pod-volumes runtime '("uid-kept"))))
+        (is (equal '(:unpublish) (csi-operations calls)))
+        (is (equal (format nil "~Apods/uid-lost/volumes/kubernetes.io~~csi/data/mount" gr8s.kubelet::*csi-kubelet-root*)
+                   (gr8s.csi.v1::target-path (third (first calls)))))
+        (is (null (probe-file (format nil "~Apods/uid-lost/" gr8s.kubelet::*csi-kubelet-root*))))
+        ;; The known Pod's volume is untouched, and a second pass finds nothing more to do.
+        (is (= 1 (length (gr8s.kubelet::csi-volume-records))))
+        (setf calls nil)
+        (is (null (gr8s.kubelet::cleanup-orphaned-pod-volumes runtime '("uid-kept"))))
+        (is (null calls))))))

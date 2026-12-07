@@ -407,6 +407,52 @@ The Pod's user namespace block is free again once nothing it owns remains."
         (error 'runtime-error :message (format nil "Pod volumes under ~A are still mounted" directory)))
       (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
 
+(defun orphaned-pod-volume-uids (runtime known-uids)
+  "The UIDs with volume state on this node, under the kubelet root's pods/ or the log root's
+UID/volumes/, that KNOWN-UIDS doesn't name."
+  (let ((uids '()))
+    (flet ((note (directory)
+             (let ((uid (car (last (pathname-directory directory)))))
+               (when (and (stringp uid) (not (member uid known-uids :test #'equal)))
+                 (pushnew uid uids :test #'equal)))))
+      (let ((root (gr8s.runtime.containerd:containerd-runtime-kubelet-root runtime)))
+        (when root
+          (dolist (directory (ignore-errors (uiop:subdirectories (merge-pathnames "pods/" root))))
+            (note directory))))
+      (let ((logs (containerd-runtime-log-root runtime)))
+        (when logs
+          (dolist (directory (ignore-errors (uiop:subdirectories logs)))
+            (when (uiop:directory-exists-p (merge-pathnames "volumes/" directory))
+              (note directory))))))
+    (sort uids #'string<)))
+
+(defvar *pod-has-sandbox-p* (lambda (runtime uid) (and (containerd-owned-sandbox runtime uid) t))
+  "Whether the runtime still has a sandbox for UID; tests replace it.")
+
+(defun cleanup-orphaned-pod-volumes (runtime known-uids)
+  "Unmount and remove the volumes of Pods this node no longer knows -- after a lost store, or a
+reboot that took their sandboxes -- as upstream's kubelet reconstructs and cleans up orphaned Pod
+volume directories (KEP-3756): CSI volumes from their vol_data.json records, then the rest. A Pod
+that still has a sandbox is left to the sandbox's own removal. Failures are logged and retried on
+the next pass. Returns the UIDs cleaned."
+  (let ((cleaned '()))
+    (dolist (uid (orphaned-pod-volume-uids runtime known-uids))
+      (unless (ignore-errors (funcall *pod-has-sandbox-p* runtime uid))
+        (handler-case
+            (progn
+              (cleanup-pod-volumes runtime uid)
+              (let ((root (gr8s.runtime.containerd:containerd-runtime-kubelet-root runtime)))
+                (when root
+                  (let ((directory (merge-pathnames (format nil "pods/~A/" uid) root)))
+                    ;; Only an emptied tree goes; anything still mounted keeps it for a retry.
+                    (when (and (uiop:directory-exists-p directory)
+                               (null (pod-volume-mount-targets directory)))
+                      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore)))))
+              (push uid cleaned))
+          (error (condition)
+            (format *error-output* "gr8s orphaned volumes of Pod ~A: ~A~%" uid condition)))))
+    (nreverse cleaned)))
+
 (defun volume-setup-failure-cause (volume condition)
   "Return what stops VOLUME being set up, worded as a kubelet words it."
   (let ((missing (and (typep condition 'gr8s.model:kubernetes-error)
