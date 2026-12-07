@@ -116,6 +116,15 @@ An APPLIED write brings the ownership it recorded; any other write's manager com
 (defun workload-scale-apply-configuration (resource namespace name)
   "Read an applied autoscaling/v1 Scale and return it as the parent's own configuration: its
 spec.replicas, which is all a Scale apply can own."
+  (declare (ignore namespace))
+  (let ((replicas (applied-scale-replicas name)))
+    (core-object "apiVersion" (core-resource-api-version resource) "kind" (core-resource-kind resource)
+                 "metadata" (core-object "name" name)
+                 "spec" (if replicas (core-object "replicas" replicas) (core-object)))))
+
+(defun applied-scale-replicas (name)
+  "Read the request's applied autoscaling/v1 Scale for the object NAME, checked as upstream checks
+it, and return the replicas it declares, or NIL when it declares none."
   (let ((scale (parse-yaml (hunchentoot:raw-post-data :force-text t))))
     (unless (and (hash-table-p scale) (equal "autoscaling/v1" (gethash "apiVersion" scale))
                  (equal "Scale" (gethash "kind" scale)))
@@ -130,9 +139,7 @@ spec.replicas, which is all a Scale apply can own."
            (replicas (and (hash-table-p spec) (gethash "replicas" spec))))
       (unless (or (null replicas) (and (integerp replicas) (<= 0 replicas 2147483647)))
         (core-resource-error 422 "Invalid" "spec.replicas: Invalid value: must be a non-negative int32"))
-      (core-object "apiVersion" (core-resource-api-version resource) "kind" (core-resource-kind resource)
-                   "metadata" (core-object "name" name)
-                   "spec" (if replicas (core-object "replicas" replicas) (core-object))))))
+      replicas)))
 
 (defun dispatch-workload-subresource (store path method)
   "Serve independently authorized scale and status without accepting spec writes through status."

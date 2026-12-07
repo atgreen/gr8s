@@ -1216,6 +1216,41 @@ Return its port, a function to read the records, and a function to stop it."
           (is (equal "Update" (gethash "operation" hpa)))
           (is (equal "scale" (gethash "subresource" hpa))))))))
 
+;; KEP-555: a custom resource's /scale takes apply, owning its specReplicasPath, and its other
+;; Scale writes record their manager, as a workload's do.
+(test custom-resource-scale-apply-owns-the-replicas-path
+  (with-crd-api (store path)
+    (values store path)
+    (let ((definition (crd-fixture)))
+      (setf (gethash "scale" (gethash "subresources" (aref (gethash "versions" (gethash "spec" definition)) 0)))
+            (gr8s.resources::core-object "specReplicasPath" ".spec.count" "statusReplicasPath" ".status.replicas"))
+      (crd-api-request 201 "/apis/apiextensions.k8s.io/v1/customresourcedefinitions" :method :post :object definition))
+    (let ((item "/apis/widgets.example.test/v1/namespaces/default/widgets/one")
+          (scale "/apis/widgets.example.test/v1/namespaces/default/widgets/one/scale"))
+      (flet ((entry (manager)
+               (find manager (gethash "managedFields" (gethash "metadata" (crd-api-request 200 item)))
+                     :test #'equal :key (lambda (entry) (gethash "manager" entry))))
+             (scale-document (replicas)
+               (format nil "apiVersion: autoscaling/v1~%kind: Scale~%metadata:~%  name: one~%spec:~%  replicas: ~D~%" replicas)))
+        (apply-request 201 item (format nil "apiVersion: widgets.example.test/v1~%kind: Widget~%metadata:~%  name: one~%spec:~%  count: 2~%")
+                       :manager "kubectl")
+        (apply-request 409 scale (scale-document 3) :manager "scaler" :validation nil)
+        (is (= 3 (gethash "replicas" (gethash "spec" (apply-request 200 scale (scale-document 3)
+                                                                    :manager "scaler" :validation nil :force t)))))
+        (is (= 3 (gethash "count" (gethash "spec" (crd-api-request 200 item)))))
+        (let ((scaler (entry "scaler")))
+          (is (equal "Apply" (gethash "operation" scaler)))
+          (is (equal "scale" (gethash "subresource" scaler)))
+          (is (hash-table-p (gethash "f:count" (gethash "f:spec" (gethash "fieldsV1" scaler))))))
+        (multiple-value-bind (body status)
+            (drakma:http-request (crd-api-url scale) :method :patch :content-type "application/merge-patch+json"
+                                 :content "{\"spec\":{\"replicas\":4}}" :parameters '(("fieldManager" . "hpa")))
+          (declare (ignore body))
+          (is (= 200 status)))
+        (let ((hpa (entry "hpa")))
+          (is (equal "Update" (and hpa (gethash "operation" hpa))))
+          (is (equal "scale" (and hpa (gethash "subresource" hpa)))))))))
+
 ;; KEP-2885: merge and strategic-merge patches of built-in kinds honour fieldValidation as creates do.
 (test patches-of-built-in-kinds-honour-field-validation
   (with-crd-api (store path)
