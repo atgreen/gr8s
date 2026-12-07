@@ -140,6 +140,10 @@
 (defun quota-scope-valid-for-resource-p (scope name)
   "Return whether a quota SCOPE can meaningfully track the hard resource NAME."
   (cond ((equal scope "BestEffort") (member name '("pods" "count/pods") :test #'equal))
+        ;; As upstream's IsResourceQuotaScopeValidForResource: claim counts and storage requests;
+        ;; names with a slash aren't standard and aren't checked.
+        ((equal scope "VolumeAttributesClass")
+         (or (position #\/ name) (member name '("persistentvolumeclaims" "requests.storage") :test #'equal)))
         ((equal scope "PriorityClass")
          (or (member name +quota-compute-resources+ :test #'equal)
              (member name '("ephemeral-storage" "requests.ephemeral-storage" "limits.ephemeral-storage") :test #'equal)
@@ -164,7 +168,7 @@
                  (values (gethash "values" term #())))
              (unless (member operator '("In" "NotIn" "Exists" "DoesNotExist") :test #'equal)
                (core-resource-error 422 "Invalid" "Invalid scopeSelector operator ~S" operator))
-             (if (equal scope "PriorityClass")
+             (if (member scope '("PriorityClass" "VolumeAttributesClass") :test #'equal)
                  (if (member operator '("In" "NotIn") :test #'equal)
                      (when (zerop (length values))
                        (core-resource-error 422 "Invalid" "scopeSelector values are required for operator ~A" operator))
@@ -196,7 +200,7 @@
     (let ((scopes (quota-spec-scopes spec)))
       (dolist (scope scopes)
         (unless (member scope '("Terminating" "NotTerminating" "BestEffort" "NotBestEffort" "PriorityClass"
-                                "CrossNamespacePodAffinity")
+                                "CrossNamespacePodAffinity" "VolumeAttributesClass")
                         :test #'equal)
           (core-resource-error 422 "Invalid" "ResourceQuota scope ~S is not implemented" scope))
         (when (gethash "hard" spec)

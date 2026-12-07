@@ -784,3 +784,58 @@
       (is (equal "3" (gethash "gpu.deviceclass.resource.k8s.io/devices" (policy-test-used store "devices"))))
       (gr8s.resources::delete-core-resource store "resourceclaims" "team" "two")
       (is (equal "1" (gethash "gpu.deviceclass.resource.k8s.io/devices" (policy-test-used store "devices")))))))
+
+;; KEP-3751: the VolumeAttributesClass quota scope counts the claims that refer to a class -- in
+;; their spec, as current, or as a modification's target -- and only claims.
+(test volume-attributes-class-quota-scope-counts-matching-claims
+  (with-temporary-store (store path)
+    (values path)
+    (gr8s.resources::create-core-resource store "namespaces"
+                                          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "team")) nil)
+    (flet ((quota (name count &rest selector)
+             (gr8s.resources::create-core-resource
+              store "resourcequotas"
+              (gr8s.resources::core-object
+               "metadata" (gr8s.resources::core-object "name" name)
+               "spec" (gr8s.resources::core-object
+                       "hard" (gr8s.resources::core-object "persistentvolumeclaims" count "requests.storage" "10Gi")
+                       "scopeSelector" (gr8s.resources::core-object "matchExpressions" (vector (apply #'gr8s.resources::core-object selector)))))
+              "team"))
+           (claim (name vac)
+             (let ((spec (gr8s.resources::core-object "accessModes" #("ReadWriteOnce")
+                                                      "resources" (gr8s.resources::core-object
+                                                                   "requests" (gr8s.resources::core-object "storage" "1Gi")))))
+               (when vac (setf (gethash "volumeAttributesClassName" spec) vac))
+               (gr8s.resources::create-core-resource
+                store "persistentvolumeclaims"
+                (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" name) "spec" spec)
+                "team")))
+           (used (name)
+             (gr8s.resources::with-store-lock (store)
+               (gethash "used" (gr8s.resources::quota-desired-status-unlocked
+                                store (gr8s.resources::get-core-resource-unlocked store "resourcequotas" "team" name))))))
+      (quota "gold-only" "2" "scopeName" "VolumeAttributesClass" "operator" "In" "values" #("gold"))
+      (quota "any-class" "10" "scopeName" "VolumeAttributesClass" "operator" "Exists")
+      (claim "plain" nil)
+      (claim "gold-1" "gold")
+      (claim "silver" "silver")
+      (is (equal "1" (gethash "persistentvolumeclaims" (used "gold-only"))))
+      (is (equal "1Gi" (gethash "requests.storage" (used "gold-only"))))
+      (is (equal "2" (gethash "persistentvolumeclaims" (used "any-class"))))
+      ;; Enforced at admission: the gold quota allows two claims.
+      (claim "gold-2" "gold")
+      (signals kubernetes-error (claim "gold-3" "gold"))
+      (finishes (claim "plain-2" nil))
+      ;; Validation: values as for PriorityClass, and only claim resources.
+      (signals kubernetes-error (quota "no-values" "2" "scopeName" "VolumeAttributesClass" "operator" "In"))
+      (signals kubernetes-error
+        (gr8s.resources::create-core-resource
+         store "resourcequotas"
+         (gr8s.resources::core-object
+          "metadata" (gr8s.resources::core-object "name" "pods-too")
+          "spec" (gr8s.resources::core-object
+                  "hard" (gr8s.resources::core-object "pods" "2")
+                  "scopeSelector" (gr8s.resources::core-object
+                                   "matchExpressions" (vector (gr8s.resources::core-object
+                                                               "scopeName" "VolumeAttributesClass" "operator" "Exists")))))
+         "team")))))
