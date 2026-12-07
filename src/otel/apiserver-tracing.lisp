@@ -89,6 +89,26 @@ names, or NIL when the API server isn't traced."
                                                     (cons "url.path" path)
                                                     (and user-agent (cons "user_agent.original" user-agent))))))))))
 
+(defvar *apiserver-current-span* nil
+  "The API server span the current request is inside, the parent of the spans it starts.")
+
+(defun start-apiserver-child-span (name &key (parent *apiserver-current-span*) attributes)
+  "An INTERNAL span NAME with ATTRIBUTES, an alist, under PARENT, sampled as PARENT is; NIL
+without a parent, as an untraced request starts none."
+  (when parent
+    (%make-span :trace-id (span-trace-id parent) :span-id (otel-random-id 8)
+                :parent-span-id (span-span-id parent) :sampled-p (span-sampled-p parent)
+                :name name :kind 1 :start-ns (otel-now-ns)
+                :attributes (reverse (remove nil attributes :key #'cdr)))))
+
+(defun end-apiserver-child-span (span &key error message)
+  "Finish child SPAN, an error when ERROR, and queue it when sampled."
+  (when span
+    (setf (span-end-ns span) (otel-now-ns))
+    (when error (setf (span-status-code span) 2 (span-status-message span) message))
+    (when (span-sampled-p span) (otel-enqueue *apiserver-span-queue* span))
+    span))
+
 (defun end-apiserver-span (span status-code)
   "Finish SPAN with the response's STATUS-CODE, an error for a 5xx, and queue it when sampled."
   (when span

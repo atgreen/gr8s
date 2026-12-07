@@ -428,14 +428,21 @@ Local entries win name collisions, matching the aggregator's ownership of its bu
         ("X-Remote-Group" . "system:authenticated"))))
 
 (defun aggregator-forwarded-headers ()
-  "Keep end-to-end request headers, dropping what only this server may interpret."
-  (remove-if (lambda (header)
-               (or (uiop:string-prefix-p "impersonate-" (car header))
-                   (uiop:string-prefix-p "x-remote-" (car header))))
-             (pod-proxy-end-to-end-headers
-              (mapcar (lambda (header) (cons (string-downcase (string (car header))) (cdr header)))
-                      (hunchentoot:headers-in*))
-              :request t)))
+  "Keep end-to-end request headers, dropping what only this server may interpret. A traced
+request's traceparent names the API server's span, so the aggregated server joins the trace as
+its child (KEP-647)."
+  (let ((headers (remove-if (lambda (header)
+                              (or (uiop:string-prefix-p "impersonate-" (car header))
+                                  (uiop:string-prefix-p "x-remote-" (car header))))
+                            (pod-proxy-end-to-end-headers
+                             (mapcar (lambda (header) (cons (string-downcase (string (car header))) (cdr header)))
+                                     (hunchentoot:headers-in*))
+                             :request t)))
+        (span gr8s.otel:*apiserver-current-span*))
+    (if span
+        (cons (cons "traceparent" (gr8s.otel:span-traceparent span))
+              (remove "traceparent" headers :test #'equal :key #'car))
+        headers)))
 
 (defun aggregator-send-response-head (code headers)
   "Start the client's response with the aggregated server's status and end-to-end headers."

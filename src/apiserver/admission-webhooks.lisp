@@ -341,7 +341,7 @@ Configuration resources are exempt so a bad webhook can always be removed."
              :certificates (admission-ca-certificates (core-base64-bytes bundle "caBundle")))))
     context))
 
-(defun admission-https-post (&key address port server-name host-header target body bundle timeout dial)
+(defun admission-https-post (&key address port server-name host-header target body bundle timeout dial traceparent)
   "POST BODY over verified TLS to SERVER-NAME at ADDRESS, through DIAL when given, within TIMEOUT seconds,
 returning the status code and body octets.  A thin wrapper over the shared HTTP
 client: it trusts exactly the webhook's caBundle (or the system roots without one)
@@ -351,7 +351,9 @@ cache, address/verify-name split and socket-close-on-deadline live in the client
       (gr8s.http-client:https-request
        :host address :port port :server-name server-name :host-header host-header
        :method :post :target target
-       :headers '(("Content-Type" . "application/json") ("Accept" . "application/json"))
+       :headers (append '(("Content-Type" . "application/json") ("Accept" . "application/json"))
+                        ;; KEP-647: the webhook joins the request's trace.
+                        (and traceparent (list (cons "traceparent" traceparent))))
        :body (trivial-utf-8:string-to-utf-8-bytes body)
        :trust-certificates (and bundle (admission-ca-certificates (core-base64-bytes bundle "caBundle")))
        :auto-load-system-ca (null bundle)
@@ -370,8 +372,9 @@ cache, address/verify-name split and socket-close-on-deadline live in the client
     (declare (ignore headers))
     (values code response)))
 
-(defun admission-call-webhook (store webhook body)
-  "POST BODY to WEBHOOK's backend, returning the parsed AdmissionReview or signaling a call failure."
+(defun admission-call-webhook (store webhook body &key span)
+  "POST BODY to WEBHOOK's backend, returning the parsed AdmissionReview or signaling a call failure.
+SPAN, the call's trace span, gives the webhook its traceparent."
   (let* ((config (gethash "clientConfig" webhook))
          (service (gethash "service" config))
          (timeout (gethash "timeoutSeconds" webhook))
@@ -395,7 +398,8 @@ cache, address/verify-name split and socket-close-on-deadline live in the client
                 (admission-https-post :address address :port port :server-name server-name :target target
                                       :host-header (format nil "~A:~D" server-name visible-port)
                                       :body body :bundle (gethash "caBundle" config) :timeout timeout
-                                      :dial (pod-network-dial node store address)))
+                                      :dial (pod-network-dial node store address)
+                                      :traceparent (and span (gr8s.otel:span-traceparent span))))
             (admission-call-failure (condition) (failure (admission-call-failure-message condition)))
             (cl-cancel:deadline-exceeded () (failure "context deadline exceeded"))
             (sb-sys:deadline-timeout () (failure "context deadline exceeded"))
@@ -410,6 +414,24 @@ cache, address/verify-name split and socket-close-on-deadline live in the client
           (error (condition)
             (error 'admission-call-failure
                    :message (format nil "received invalid webhook response: ~A" condition))))))))
+
+(defun call-admission-webhook-traced (store hook webhook body attributes mutating &optional (parent gr8s.otel:*apiserver-current-span*))
+  "Call WEBHOOK inside upstream's \"Call mutating webhook\" or \"Call validating webhook\" span,
+a child of PARENT with its configuration, webhook, resource, subresource, operation and UID."
+  (let ((span (gr8s.otel:start-apiserver-child-span
+               (if mutating "Call mutating webhook" "Call validating webhook")
+               :parent parent
+               :attributes (list (cons "configuration" (and hook (hook-config hook)))
+                                 (cons "webhook" (gethash "name" webhook))
+                                 (cons "resource" (admission-plural attributes))
+                                 (cons "subresource" (or (admission-subresource attributes) ""))
+                                 (cons "operation" (admission-operation attributes))
+                                 (cons "UID" (admission-uid attributes)))))
+        (done nil))
+    (unwind-protect
+         (multiple-value-prog1 (admission-call-webhook store webhook body :span span)
+           (setf done t))
+      (gr8s.otel:end-apiserver-child-span span :error (not done) :message (unless done "webhook call failed")))))
 
 (defun admission-verified-response (review webhook expected-uid mutating)
   "Apply upstream VerifyAdmissionResponse to REVIEW, returning its response object."
@@ -523,7 +545,7 @@ as upstream does, once per webhook that failurePolicy: Ignore lets through."
            (response
              (handler-case
                  (admission-verified-response
-                  (admission-call-webhook store webhook (admission-review-body hook attributes))
+                  (call-admission-webhook-traced store hook webhook (admission-review-body hook attributes) attributes t)
                   webhook (admission-uid attributes) t)
                (admission-call-failure (condition)
                  (when (equal "Fail" (gethash "failurePolicy" webhook))
@@ -581,10 +603,15 @@ one reinvocation round, not a fixed point: changes made in it are not re-reviewe
 
 ;;; Validating fan-out
 
-(defun admission-validating-outcome (store webhook body uid)
-  "Call one validating webhook without signaling, for use on a worker thread."
+(defun admission-validating-outcome (store webhook body uid &optional hook attributes parent)
+  "Call one validating webhook without signaling, for use on a worker thread; PARENT is the
+request's span, which a worker thread can't see."
   (handler-case
-      (let ((response (admission-verified-response (admission-call-webhook store webhook body) webhook uid nil)))
+      (let ((response (admission-verified-response
+                       (if attributes
+                           (call-admission-webhook-traced store hook webhook body attributes nil parent)
+                           (admission-call-webhook store webhook body))
+                       webhook uid nil)))
         (if (eq t (gethash "allowed" response))
             (list :allowed response)
             (list :denied response)))
@@ -603,15 +630,17 @@ one reinvocation round, not a fixed point: changes made in it are not re-reviewe
                                  (admission-hooks store "validatingwebhookconfigurations" attributes))))
          (uid (admission-uid attributes))
          (calls (mapcar (lambda (hook) (cons (hook-spec hook) (admission-review-body hook attributes))) hooks))
+         (parent gr8s.otel:*apiserver-current-span*)
          (outcomes
            (if (<= (length calls) 1)
-               (mapcar (lambda (call) (admission-validating-outcome store (car call) (cdr call) uid)) calls)
+               (mapcar (lambda (call hook) (admission-validating-outcome store (car call) (cdr call) uid hook attributes parent))
+                       calls hooks)
                (mapcar #'bt:join-thread
-                       (mapcar (lambda (call)
+                       (mapcar (lambda (call hook)
                                  (bt:make-thread
-                                  (lambda () (admission-validating-outcome store (car call) (cdr call) uid))
+                                  (lambda () (admission-validating-outcome store (car call) (cdr call) uid hook attributes parent))
                                   :name "gr8s admission webhook"))
-                               calls)))))
+                               calls hooks)))))
     (loop for (webhook) in calls
           for (state detail) in outcomes
           do (when (eq state :allowed) (admission-note-warnings attributes detail))

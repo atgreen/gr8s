@@ -1516,8 +1516,9 @@ PATH overrides the routed path, which lets the dashboard proxy re-dispatch a
               (lambda () (answer-http-request store runtime reconciler request :path path)))))
       (if (null span)
           (answer)
-          ;; KEP-647: one span per request, finished with the status it was answered with.
-          (unwind-protect (answer)
+          ;; KEP-647: a span per request, finished with the status it was answered with, the
+          ;; parent of the spans the request starts, as webhook calls.
+          (unwind-protect (let ((gr8s.otel:*apiserver-current-span* span)) (answer))
             (gr8s.otel:end-apiserver-span span (ignore-errors (hunchentoot:return-code*))))))))
 
 (defun answer-http-request (store runtime reconciler request
