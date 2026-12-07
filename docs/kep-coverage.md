@@ -39,7 +39,7 @@ each release's last patch.
 | [v1.25](#v125) | 16 | 9 | 8 | 1 | 0 | 7 |
 | [v1.24](#v124) | 20 | 15 | 10 | 3 | 2 | 5 |
 | [v1.23](#v123) | 11 | 7 | 4 | 3 | 0 | 4 |
-| [v1.22](#v122) | 14 | 9 | 7 | 2 | 0 | 5 |
+| [v1.22](#v122) | 14 | 9 | 8 | 1 | 0 | 5 |
 | [v1.21](#v121) | 12 | 8 | 4 | 4 | 0 | 4 |
 | [v1.20](#v120) | 12 | 6 | 3 | 3 | 0 | 6 |
 | [v1.19](#v119) | 7 | 4 | 4 | 0 | 0 | 3 |
@@ -264,7 +264,7 @@ work list is: security, then silent misbehaviour, then completeness and observab
 | G33 | [2831](https://kep.k8s.io/2831) | Kubelet HTTP server spans and `syncTerminatedPod` | `src/otel/`, `src/apiserver/kubelet-server.lisp` | S | done |
 | G34 | [1693](https://kep.k8s.io/1693), [3466](https://kep.k8s.io/3466), [3695](https://kep.k8s.io/3695) | Metrics: `apiserver_requested_deprecated_apis`, the kubelet's `/metrics/slis`, `pod_resources_endpoint_*` | `src/apiserver/` | S | split into G34a, G34b and G34c |
 | G34a | [3466](https://kep.k8s.io/3466) | The kubelet's `/metrics/slis` | `src/apiserver/kubelet-server.lisp` | S | done |
-| G34b | [1693](https://kep.k8s.io/1693) | `apiserver_requested_deprecated_apis` | `src/apiserver/` | S | open |
+| G34b | [1693](https://kep.k8s.io/1693) | `apiserver_requested_deprecated_apis` | `src/apiserver/` | S | done |
 | G34c | [3695](https://kep.k8s.io/3695) | `pod_resources_endpoint_*` metrics | `src/kubelet/` | S | open |
 | G35 | [4205](https://kep.k8s.io/4205) | PSI for Pods and containers in the Summary API | `src/kubelet/kubelet-stats.lisp` | S | open |
 | G36 | [693](https://kep.k8s.io/693) | Topology manager: Pod-level CPU budgets at container scope; device hints after GetPreferredAllocation | `src/kubelet/resource-manager.lisp` | M | open |
@@ -1101,13 +1101,13 @@ still alpha. 1539's and 1797's `kep.yaml` name their gates differently
 | [1797](https://kep.k8s.io/1797) | `setHostnameAsFQDN` | `src/kubelet/pod-hostname.lisp` `pod-sandbox-hostname`, with upstream's 64-character error. **Test:** `pod-hostname-test.lisp` `set-hostname-as-fqdn-names-the-sandbox-by-its-fqdn`. |
 | [2161](https://kep.k8s.io/2161) | `kubernetes.io/metadata.name` namespace label | `src/resources/namespace-lifecycle.lisp` sets it on every write. **Test:** `bootstrap-resource-test.lisp` `namespaces-carry-their-name-as-a-label`. |
 | [1855](https://kep.k8s.io/1855) | Service account tokens for CSI drivers | **Code:** the control plane mints a token per `tokenRequests` audience (`src/resources/service-account-tokens.lisp` `pod-csi-token-entries`); the kubelet passes them as `csi.storage.k8s.io/serviceAccount.tokens` (`csi-driver-request-fields`) and, for `requiresRepublish` drivers, publishes the volume again every minute so the driver gets refreshed tokens (`republish-csi-volumes`). CSIDriver validation matches upstream: distinct audiences, 10 minutes to 2^32 seconds (`validate-csi-driver-token-requests`). **Tests:** `csi-test.lisp` `csi-drivers-get-pod-details-and-tokens-only-when-they-ask`, `requires-republish-drivers-are-published-again-for-fresh-tokens`, `csi-driver-token-requests-are-validated-as-upstream`. |
+| [1693](https://kep.k8s.io/1693) | Deprecated API warnings | Warning headers exist (`field-validation.lisp` `add-warning-header`), and webhook warnings are relayed. A request for a deprecated CRD version warns with its `deprecationWarning`, or upstream's default naming the version to use (`crd-http.lisp` `crd-deprecation-warning`). The one deprecated built-in version gr8s serves, `certificates.k8s.io/v1beta1` PodCertificateRequest (deprecated in v1.37, removed in v1.40), warns with upstream's message (`apiserver-metrics.lisp` `+deprecated-builtin-apis+`). Either sets `apiserver_requested_deprecated_apis` by group, version, resource, subresource and `removed_release`, and the `k8s.io/deprecated` and `k8s.io/removed-release` audit annotations (`note-deprecated-api-request`). **Tests:** `crd-api-test.lisp` `deprecated-crd-versions-warn-their-clients`, `apiserver-metrics-test.lisp` `deprecated-api-requests-warn-and-are-counted`. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
 | [555](https://kep.k8s.io/555) | Server-side apply | `src/apiserver/server-side-apply.lisp`: managed fields, conflicts until forced, list types and map keys, update managers; built-in, custom and Pod and workload status. **Tests:** `server-side-apply-test.lisp` `apply-reports-conflicts-between-managers-until-forced`, `map-lists-merge-by-key-and-prune-only-what-a-manager-owned`. A workload's `/scale` takes apply, owning `spec.replicas` under subresource `scale`, and its Scale writes record their manager (`scale-apply-owns-replicas-and-scale-writes-record-a-manager`). A custom resource's `/scale` takes apply too, owning its `specReplicasPath` under subresource `scale`, and its other Scale writes record their manager (`dispatch-crd-scale`; `custom-resource-scale-apply-owns-the-replicas-path`). `resourcequotas/status` takes apply with ownership under subresource `status`, its other writes recording their manager, and `nodes/status` takes apply, merging what it declares, as Node status keeps no managed fields (`status-apply-to-resource-quotas-and-nodes`). CSR `/status` and `/approval` (which owns `status`) and a CRD's `/status` take apply too, their other writes recording an Update manager (`apply-subresource-configuration`; `csr-api-test.lisp` `csr-and-crd-status-subresources-take-apply`). | Node status keeps no managed fields. No CBOR apply. |
-| [1693](https://kep.k8s.io/1693) | Deprecated API warnings | Warning headers exist (`field-validation.lisp` `add-warning-header`), and webhook warnings are relayed. A request for a deprecated CRD version warns with its `deprecationWarning`, or upstream's default naming the version to use (`crd-http.lisp` `crd-deprecation-warning`). **Test:** `crd-api-test.lisp` `deprecated-crd-versions-warn-their-clients`. | No `apiserver_requested_deprecated_apis` metric. |
 
 ### Missing
 

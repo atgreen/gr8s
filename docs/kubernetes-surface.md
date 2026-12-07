@@ -467,7 +467,7 @@ only for containers with a CPU limit;
 
 The API server's `/metrics` carries upstream's `apiserver_request_total`,
 `apiserver_request_duration_seconds`, `apiserver_longrunning_requests`,
-`apiserver_current_inflight_requests`, and `process_*`, plus the scheduler's
+`apiserver_current_inflight_requests`, `apiserver_requested_deprecated_apis`, and `process_*`, plus the scheduler's
 `scheduler_schedule_attempts_total`, `scheduler_scheduling_*_duration_seconds`,
 and `scheduler_pending_pods`, since the scheduler runs in the control plane. These
 are served over TLS with a cluster-CA certificate; callers authenticate with a

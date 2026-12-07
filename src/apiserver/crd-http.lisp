@@ -375,7 +375,10 @@ deprecated`, naming the newest served version that isn't deprecated as the one t
 (defun crd-add-deprecation-warning (definition version)
   "Warn the client when it uses a deprecated version of DEFINITION (KEP-1693)."
   (let ((warning (crd-deprecation-warning definition version)))
-    (when warning (add-warning-header warning))))
+    (when warning
+      (add-warning-header warning)
+      ;; KEP-1693: upstream's CRD handler counts it in apiserver_requested_deprecated_apis.
+      (note-deprecated-api-request ""))))
 
 (defun dispatch-crd-request (store path method)
   "Handle one real served route using a store-scoped descriptor and version context."

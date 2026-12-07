@@ -327,3 +327,30 @@
     (gr8s.apiserver::note-inflight-change :mutating -1 :metrics metrics :now 101)
     (is (= 2 (getf (gr8s.apiserver::apiserver-request-metrics-published metrics) :mutating)))
     (is (= 0 (getf (gr8s.apiserver::apiserver-request-metrics-inflight metrics) :mutating)))))
+
+;; KEP-1693: a request for a deprecated API warns its client and sets
+;; apiserver_requested_deprecated_apis, as upstream's handler does.
+(test deprecated-api-requests-warn-and-are-counted
+  (with-temporary-store (store path)
+    (values path)
+    (let ((previous gr8s.apiserver::*apiserver-request-metrics*) (server nil))
+      (setf gr8s.apiserver::*apiserver-request-metrics* (gr8s.apiserver::make-apiserver-request-metrics))
+      (unwind-protect
+           (progn
+             (setf server (start-http-test-server :store store :runtime (make-fake-runtime)))
+             (gr8s.resources::create-core-resource store "namespaces" (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "alpha")) nil)
+             (multiple-value-bind (body code headers)
+                 (drakma:http-request (format nil "http://127.0.0.1:~D/apis/certificates.k8s.io/v1beta1/namespaces/alpha/podcertificaterequests"
+                                              *http-test-port*)
+                                      :proxy nil)
+               (declare (ignore body))
+               (is (= 200 code))
+               (is (search "certificates.k8s.io/v1beta1 PodCertificateRequest is deprecated in v1.37+, unavailable in v1.40+"
+                           (or (cdr (assoc :warning headers)) ""))))
+             (apiserver-metrics-request "/api/v1/namespaces/alpha/configmaps")
+             (let ((text (apiserver-metrics-request "/metrics")))
+               (is (search "# TYPE apiserver_requested_deprecated_apis gauge" text))
+               (is (search "apiserver_requested_deprecated_apis{group=\"certificates.k8s.io\",removed_release=\"1.40\",resource=\"podcertificaterequests\",subresource=\"\",version=\"v1beta1\"} 1" text))
+               (is (= 1 (count-matches "^apiserver_requested_deprecated_apis\\{" text)))))
+        (setf gr8s.apiserver::*apiserver-request-metrics* previous)
+        (when server (stop-server server))))))
