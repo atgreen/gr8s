@@ -517,7 +517,44 @@ params are declared only with a paramKind."
                      ((equal type "JSONPatch")
                       (typed-api-require (require-object (gethash "jsonPatch" mutation) "jsonPatch")
                                          "expression" "jsonPatch"))
-                     (t (core-resource-error 422 "Invalid" "mutation.patchType must be ApplyConfiguration or JSONPatch")))))))
+                     (t (core-resource-error 422 "Invalid" "mutation.patchType must be ApplyConfiguration or JSONPatch"))))
+      (validate-mutating-admission-policy-rules spec)
+      (validate-mutating-admission-policy-expressions spec))))
+
+(defun validate-mutating-admission-policy-rules (spec)
+  "Upstream's rules for a MutatingAdmissionPolicy's matchConstraints: at least one resourceRule, to
+give the mutations their type, and only operations that can be mutated."
+  (let ((rules (typed-api-array (gethash "matchConstraints" spec) "resourceRules")))
+    (when (zerop (length rules))
+      (core-resource-error 422 "Invalid" "spec.matchConstraints.resourceRules: Required value"))
+    (loop for rule across rules
+          do (loop for operation across (if (hash-table-p rule) (typed-api-array rule "operations") #())
+                   do (unless (member operation '("*" "CONNECT" "CREATE" "UPDATE") :test #'equal)
+                        (core-resource-error 422 "Invalid" "spec.matchConstraints.resourceRules.operations: Unsupported value: ~S: supported values: \"*\", \"CONNECT\", \"CREATE\", \"UPDATE\""
+                                             operation))))))
+
+(defun validate-mutating-admission-policy-expressions (spec)
+  "Compile a MutatingAdmissionPolicy SPEC's matchConditions, variables and mutation expressions on
+write, as upstream does: an applyConfiguration builds an Object, a jsonPatch a list of JSONPatch."
+  (let ((variables (append '("object" "oldObject" "request" "namespaceObject" "variables" "authorizer")
+                           (and (hash-table-p (gethash "paramKind" spec)) '("params")))))
+    (loop for condition across (typed-api-array spec "matchConditions")
+          for index from 0
+          when (hash-table-p condition)
+            do (validate-admission-policy-expression (format nil "spec.matchConditions[~D].expression" index)
+                                                     (gethash "expression" condition) variables '(:bool)))
+    (loop for variable across (typed-api-array spec "variables")
+          for index from 0
+          when (hash-table-p variable)
+            do (validate-admission-policy-expression (format nil "spec.variables[~D].expression" index)
+                                                     (gethash "expression" variable) variables nil))
+    (loop for mutation across (typed-api-array spec "mutations")
+          for index from 0
+          for apply = (equal "ApplyConfiguration" (gethash "patchType" mutation))
+          for field = (if apply "applyConfiguration" "jsonPatch")
+          do (let ((*cel-construction-types* (list (if apply "Object" "JSONPatch"))))
+               (validate-admission-policy-expression (format nil "spec.mutations[~D].~A.expression" index field)
+                                                     (gethash "expression" (gethash field mutation)) variables nil)))))
 
 (defun normalize-mutating-admission-policy-binding-spec (resource object)
   (declare (ignore resource))
