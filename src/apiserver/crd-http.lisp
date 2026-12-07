@@ -300,10 +300,26 @@ group/version/kind, base64 encoded, with the core group spelled core."
     (flet ((scale-response (object)
              (let ((*crd-view-definition* nil))
                (json-response object))))
+      (when (and (eq method :patch) (equal (request-media-type) "application/apply-patch+yaml"))
+        ;; Server-side apply of a Scale owns the custom object's specReplicasPath under subresource
+        ;; scale, conflicting with its other managers until forced, as upstream (KEP-555).
+        (let* ((replicas (applied-scale-replicas name))
+               (configuration (core-object "apiVersion" (format nil "~A/~A" (gethash "group" (gethash "spec" definition))
+                                                                 *crd-request-version*)
+                                           "kind" (gethash "kind" (gethash "names" (gethash "spec" definition)))
+                                           "metadata" (core-object "name" name) "spec" (core-object)))
+               (manager (apply-field-manager)) (force (apply-force-p)))
+          (when replicas (crd-write-json-path configuration (gethash "specReplicasPath" scale) replicas))
+          (let ((updated (let ((*apply-update-manager* nil) (*apply-schema* (apply-resource-schema resource)))
+                           (update-core-resource store resource namespace name
+                                                 (lambda (current) (apply-merge current configuration resource manager force "scale"))
+                                                 :dry-run dry-run))))
+            (return-from dispatch-crd-scale (scale-response (crd-scale-view (crd-api-view updated) definition))))))
       (ecase method
         (:get (scale-response view))
         ((:put :patch)
-         (let* ((text (hunchentoot:raw-post-data :force-text t))
+         (let* ((*apply-update-manager* (list (apply-default-manager) "scale"))
+                (text (hunchentoot:raw-post-data :force-text t))
                 (type (request-media-type))
                 (input (if (eq method :put)
                            (require-object (com.inuoe.jzon:parse text) "Scale")
