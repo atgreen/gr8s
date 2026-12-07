@@ -2475,6 +2475,9 @@ while the server still assigns that UID at that version."
        ;; Reporting runs on its own thread, so a slow driver can't delay heartbeats.
        (handler-case (scan-csi-plugin-registry)
          (error (condition) (format *error-output* "gr8s CSI registry scan failed: ~A~%" condition)))
+       ;; KEP-4876: drivers that ask are asked again for their volume count.
+       (handler-case (gr8s.kubelet::refresh-csi-plugin-allocatable (node-runtime-store node-runtime))
+         (error (condition) (format *error-output* "gr8s CSI allocatable refresh failed: ~A~%" condition)))
        (csi-driver-registrations))
      :runtime-handlers (first handlers-report)
      :runtime-handlers-present (second handlers-report)

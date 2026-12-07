@@ -43,7 +43,11 @@
     (setf (gethash "volumeLifecycleModes" spec) (vector "Persistent")))
   (loop for mode across (gethash "volumeLifecycleModes" spec)
         do (storage-string-enum mode '("Persistent" "Ephemeral") "spec.volumeLifecycleModes"))
-  (validate-csi-driver-token-requests spec))
+  (validate-csi-driver-token-requests spec)
+  (let ((period (gethash "nodeAllocatableUpdatePeriodSeconds" spec)))
+    (when (and period (not (eq period 'null)))
+      (unless (and (integerp period) (>= period 10))
+        (core-resource-error 422 "Invalid" "spec.nodeAllocatableUpdatePeriodSeconds: Invalid value: ~A: must be greater than or equal to 10 seconds" period)))))
 
 (defun validate-csi-driver-token-requests (spec)
   "Upstream's tokenRequests rules (KEP-1855): distinct audiences, each token living 10 minutes to
@@ -126,6 +130,16 @@ dropped unless the stored object already reports some."
        (dolist (field '("attachRequired" "volumeLifecycleModes" "fsGroupPolicy"))
          (unless (core-json-equal-p (gethash field (gethash "spec" before)) (gethash field (gethash "spec" after)))
            (core-resource-error 422 "Invalid" "CSIDriver spec.~A is immutable" field))))
+      ((equal resource "csinodes")
+       ;; As upstream with MutableCSINodeAllocatableCount: a driver entry may change only its allocatable.
+       (loop for old across (gethash "drivers" (gethash "spec" before (core-object)) #())
+             for new = (find (gethash "name" old) (gethash "drivers" (gethash "spec" after (core-object)) #())
+                             :key (lambda (driver) (gethash "name" driver)) :test #'equal)
+             when new
+               do (progn
+                    (unless (core-json-equal-p (csi-node-driver-identity old) (csi-node-driver-identity new))
+                      (core-resource-error 422 "Invalid" "spec.drivers: Invalid value: ~A: field is immutable"
+                                           (com.inuoe.jzon:stringify new))))))
       ((equal resource "csistoragecapacities")
        (unless (equal (gethash "storageClassName" before) (gethash "storageClassName" after))
          (core-resource-error 422 "Invalid" "CSIStorageCapacity storageClassName is immutable"))))))
@@ -331,8 +345,25 @@ holding a different value is left alone and reported, as the kubelet refuses a c
                                           "spec" (core-object "drivers" drivers))
                              nil))
       ((not (core-json-equal-p (gethash "drivers" (gethash "spec" existing)) drivers))
-       (update-core-resource store "csinodes" nil node-name
-                             (lambda (old)
-                               (let ((copy (copy-core-object old)))
-                                 (setf (gethash "drivers" (gethash "spec" copy)) drivers)
-                                 copy)))))))
+       (flet ((write-drivers (entries)
+                (update-core-resource store "csinodes" nil node-name
+                                      (lambda (old)
+                                        (let ((copy (copy-core-object old)))
+                                          (setf (gethash "drivers" (gethash "spec" copy)) entries)
+                                          copy)))))
+         ;; A driver entry may change only its allocatable count; one that re-registered with a new
+         ;; node ID or topology is removed first, then added afresh.
+         (let ((replaced (loop for old across (gethash "drivers" (gethash "spec" existing) #())
+                               for new = (find (gethash "name" old) drivers :key (lambda (entry) (gethash "name" entry))
+                                                                            :test #'equal)
+                               when (and new (not (core-json-equal-p (csi-node-driver-identity old)
+                                                                     (csi-node-driver-identity new))))
+                                 collect (gethash "name" old))))
+           (when replaced
+             (write-drivers (remove-if (lambda (entry) (member (gethash "name" entry) replaced :test #'equal))
+                               (gethash "drivers" (gethash "spec" existing) #()))))
+           (write-drivers drivers)))))))
+
+(defun csi-node-driver-identity (entry)
+  "A CSINode driver ENTRY without its allocatable count, the part upstream holds immutable."
+  (let ((copy (copy-core-object entry))) (remhash "allocatable" copy) copy))

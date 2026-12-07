@@ -18,7 +18,9 @@
   ;; The driver applies a Pod's fsGroup itself, given volume_mount_group (VOLUME_MOUNT_GROUP).
   mount-group-p
   ;; The driver grows a volume's filesystem itself with NodeExpandVolume (EXPAND_VOLUME).
-  expand-p)
+  expand-p
+  ;; When NodeGetInfo was last asked, in universal time (KEP-4876).
+  (refreshed (get-universal-time)))
 
 (define-condition csi-rpc-error (runtime-error)
   ((status :initarg :status :initform nil :reader csi-rpc-error-status))
@@ -209,6 +211,41 @@ a kubelet makes them at startup, mode 0750, so they must exist before a driver a
                                        :max-volumes (or (csi-plugin-max-volumes plugin) 0)
                                        :topology (csi-plugin-topology plugin)))
           #'string< :key (lambda (registration) (slot-value registration 'gr8s.node.v1::name)))))
+
+(defun csi-driver-allocatable-update-period (store driver)
+  "DRIVER's CSIDriver nodeAllocatableUpdatePeriodSeconds, or NIL when it asks for no refresh."
+  (let* ((object (ignore-errors (get-core-resource store "csidrivers" nil driver)))
+         (period (and object (gethash "nodeAllocatableUpdatePeriodSeconds" (gethash "spec" object (core-object))))))
+    (and (integerp period) (plusp period) period)))
+
+(defun refresh-csi-plugin-allocatable (store &key (now (get-universal-time)) driver)
+  "Ask each registered driver whose CSIDriver sets nodeAllocatableUpdatePeriodSeconds for its
+NodeGetInfo again once that period has passed, or DRIVER at once, and keep the volume count it
+reports for the node's CSINode, as upstream's kubelet does (KEP-4876). A failure is logged and
+the old count kept. Returns the names refreshed."
+  (let ((refreshed '()))
+    (dolist (plugin (bt:with-lock-held (*csi-plugins-lock*)
+                      (loop for plugin being the hash-values of *csi-plugins* collect plugin)))
+      (let ((period (csi-driver-allocatable-update-period store (csi-plugin-name plugin))))
+        (when (and period (if driver
+                              (equal driver (csi-plugin-name plugin))
+                              (>= (- now (csi-plugin-refreshed plugin)) period)))
+          (setf (csi-plugin-refreshed plugin) now)
+          (handler-case
+              (let ((info (funcall *csi-call* (csi-plugin-endpoint plugin) :node-get-info
+                                   (make-instance 'gr8s.csi.v1::node-get-info-request))))
+                (bt:with-lock-held (*csi-plugins-lock*)
+                  (setf (csi-plugin-max-volumes plugin) (gr8s.csi.v1::max-volumes-per-node info)))
+                (push (csi-plugin-name plugin) refreshed))
+            (error (condition)
+              (format *error-output* "gr8s: refreshing CSI driver ~A's allocatable count: ~A~%"
+                      (csi-plugin-name plugin) condition))))))
+    (nreverse refreshed)))
+
+(defun csi-attachment-resource-exhausted-p (status)
+  "Whether a VolumeAttachment STATUS says the attach failed with gRPC ResourceExhausted (8)."
+  (let ((error (and (hash-table-p status) (gethash "attachError" status))))
+    (and (hash-table-p error) (eql 8 (gethash "errorCode" error)))))
 
 (defun csi-plugin-for (driver)
   "Return the registered CSI-PLUGIN named DRIVER, taking the plugins lock for the lookup.
@@ -458,6 +495,10 @@ under REQUIRES-REPUBLISH, the CSIDriver's requiresRepublish, so the driver gets 
                          (kubernetes-error () nil))))
          (status (and attachment (gethash "status" attachment))))
     (when (and attach-required (not (and status (eq t (gethash "attached" status)))))
+      ;; As upstream's VerifyExhaustedResource: an attach the driver refused for want of room
+      ;; makes the node ask it again how many volumes it can take.
+      (when (and (csi-attachment-resource-exhausted-p status) (csi-driver-allocatable-update-period store driver))
+        (refresh-csi-plugin-allocatable store :driver driver))
       (error 'runtime-error :message (format nil "CSI volume ~A is not attached to this node yet" handle)))
     (multiple-value-bind (extra-attributes extra-secrets) (csi-driver-request-fields store pod driver-object nil)
       (let ((readonly (eq t (gethash "readOnly" source))))
