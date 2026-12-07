@@ -359,16 +359,23 @@ grandfathering behavior, but cannot introduce a different invalid set."
   t)
 
 (defun psa-exempt-p (attributes pod)
+  "Why POD's request is exempt, as upstream's exempt audit annotation names it, or NIL."
   (let* ((username (psa-field (admission-user-info attributes) "username"))
          (runtime-class (psa-field (psa-field pod "spec") "runtimeClassName")))
-    (or (member (admission-namespace attributes) *pod-security-exempt-namespaces* :test #'equal)
-        (member username *pod-security-exempt-usernames* :test #'equal)
-        (member runtime-class *pod-security-exempt-runtime-classes* :test #'equal))))
+    (cond ((member (admission-namespace attributes) *pod-security-exempt-namespaces* :test #'equal) "namespace")
+          ((member username *pod-security-exempt-usernames* :test #'equal) "user")
+          ((member runtime-class *pod-security-exempt-runtime-classes* :test #'equal) "runtimeClass"))))
+
+(defun psa-audit-annotation (key value)
+  "Add upstream's pod-security.kubernetes.io/KEY audit annotation."
+  (add-audit-annotation (concatenate 'string "pod-security.kubernetes.io/" key) value))
 
 (defun admit-pod-security (store attributes pod)
   "Apply namespace enforce/audit/warn Pod Security labels to POD."
   (when (or (not (member (admission-operation attributes) '("CREATE" "UPDATE") :test #'equal))
-            (psa-exempt-p attributes pod)
+            (let ((exempt (psa-exempt-p attributes pod)))
+              (when exempt (psa-audit-annotation "exempt" exempt))
+              exempt)
             ;; As upstream, an update that leaves the Pod's spec alone, such as relabelling it,
             ;; isn't evaluated: a Pod that predates an enforce label can still be changed so.
             (let ((old (admission-old-object attributes)))
@@ -378,23 +385,30 @@ grandfathering behavior, but cannot introduce a different invalid set."
   (let* ((namespace (handler-case
                         (get-core-resource store "namespaces" nil (admission-namespace attributes))
                       (kubernetes-error () nil)))
-         (policy (pod-security-policy (psa-field (psa-field namespace "metadata") "labels"))))
-    (labels ((violations (mode)
+         (labels (psa-field (psa-field namespace "metadata") "labels")))
+    (multiple-value-bind (policy errors) (pod-security-policy labels)
+     (if errors
+         (psa-audit-annotation "error" (format nil "Failed to parse policy: ~{~A~^, ~}" errors))
+         (when (pod-security-fully-privileged-p policy)
+           (psa-audit-annotation "enforce-policy" "privileged:latest")
+           (return-from admit-pod-security t)))
+     (psa-audit-annotation "enforce-policy" (format nil "~{~A:~A~}" (rest (assoc "enforce" policy :test #'equal))))
+     (labels ((violations (mode)
                (multiple-value-bind (level version) (pod-security-mode policy mode)
-                 (values level (pod-security-violations level version pod)))))
+                 (values level (pod-security-violations level version pod) version))))
       (multiple-value-bind (level found) (violations "warn")
         (when found
           (push (format nil "would violate PodSecurity ~A: ~{~A~^, ~}" level found)
                 (admission-warnings attributes))))
-      (multiple-value-bind (level found) (violations "audit")
+      (multiple-value-bind (level found version) (violations "audit")
         (when found
-          (format *error-output* "~&Audit annotation pod-security.kubernetes.io/audit-violations: ~A: ~{~A~^, ~}~%"
-                  level found)))
+          (psa-audit-annotation "audit-violations"
+                                (format nil "would violate PodSecurity \"~A:~A\": ~{~A~^, ~}" level version found))))
       (multiple-value-bind (level found) (violations "enforce")
         (when found
           (error 'kubernetes-error :status-code 403 :reason "Forbidden"
                  :message (format nil "pods ~S is forbidden: violates PodSecurity ~A: ~{~A~^, ~}"
-                                  (admission-name attributes) level found))))))
+                                  (admission-name attributes) level found)))))))
   t)
 
 
@@ -433,8 +447,9 @@ applies only to Pods. An update that leaves the template alone isn't evaluated."
             (when found
               (if (equal mode "warn")
                   (add-warning-header (format nil "would violate PodSecurity ~A: ~{~A~^, ~}" level found))
-                  (format *error-output* "~&Audit annotation pod-security.kubernetes.io/audit-violations: ~A: ~{~A~^, ~}~%"
-                          level found)))))))))
+                  (psa-audit-annotation "audit-violations"
+                                        (format nil "would violate PodSecurity \"~A:~A\": ~{~A~^, ~}"
+                                                level (nth-value 1 (pod-security-mode policy mode)) found))))))))))
 
 (defun warn-pod-security-namespace-change (store namespace old)
   "When a namespace's enforce level or version changes, warn about its existing Pods that would

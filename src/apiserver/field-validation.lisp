@@ -12,6 +12,16 @@
   "Report a field path from the object's root, without the walker's own root name."
   (if (uiop:string-prefix-p "resource." path) (subseq path (length "resource.")) path))
 
+(defvar *audit-annotations* nil
+  "The audit annotations admission has added to the request being served, a hash table of key to
+value, or NIL outside a request the audit log records. They go into its audit event, as upstream's
+admission attributes' AddAnnotation puts them.")
+
+(defun add-audit-annotation (key value)
+  "Annotate the current request's audit event with KEY and VALUE; the first value of a key stands."
+  (when (and (hash-table-p *audit-annotations*) (not (nth-value 1 (gethash key *audit-annotations*))))
+    (setf (gethash key *audit-annotations*) value)))
+
 (defun add-warning-header (message)
   "Add one RFC 7234 warning, keeping any already on this response."
   (let ((warning (format nil "299 - ~A" (com.inuoe.jzon:stringify (subseq message 0 (min 1000 (length message))))))
