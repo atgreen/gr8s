@@ -14,6 +14,21 @@
     (maphash (lambda (name value) (setf (gethash name (gethash section *podtemplate-schema*)) value))
              (gethash section addition))))
 
+(defun validate-job-managed-by (manager)
+  "Upstream's rule for Job spec.managedBy: a domain-prefixed path (IsDomainPrefixedPath), a DNS
+subdomain, a slash, then an HTTP path, which may hold further slashes; at most 63 characters."
+  (let* ((slash (and (stringp manager) (position #\/ manager)))
+         (host (and slash (subseq manager 0 slash)))
+         (path (and slash (subseq manager (1+ slash)))))
+    (unless (and slash (plusp (length host)) (plusp (length path)))
+      (core-resource-error 422 "Invalid" "spec.managedBy: Invalid value: ~S: must be a domain-prefixed path (such as \"acme.io/foo\")" manager))
+    (unless (dns-subdomain-p host)
+      (core-resource-error 422 "Invalid" "spec.managedBy: Invalid value: ~S: must be a lowercase RFC 1123 subdomain" host))
+    (unless (cl-ppcre:scan "^[A-Za-z0-9/\\-._~%!$&'()*+,;=:]+$" path)
+      (core-resource-error 422 "Invalid" "spec.managedBy: Invalid value: ~S: Invalid path (regex used for validation is '[A-Za-z0-9/\\-._~%!$&'()*+,;=:]+')" path))
+    (when (> (length manager) 63)
+      (core-resource-error 422 "Invalid" "spec.managedBy: Too long: may not be more than 63 bytes"))))
+
 (defparameter +job-tracking-finalizer+ "batch.kubernetes.io/job-tracking"
   "Hold terminal Pod identities until real Job accounting is durable.")
 
@@ -224,11 +239,7 @@ directives and Pod metadata, so what is left must still equal the stored templat
     (when (eq (gethash "managedBy" spec) 'null) (remhash "managedBy" spec))
     (let ((manager (gethash "managedBy" spec)))
       (when manager
-        (unless (and (stringp manager) (<= 1 (length manager) 63) (= 1 (count #\/ manager))
-                     (plusp (position #\/ manager))
-                     (dns-subdomain-p (subseq manager 0 (position #\/ manager)))
-                     (core-label-name-p (subseq manager (1+ (position #\/ manager)))))
-          (core-resource-error 422 "Invalid" "Job.spec.managedBy must be a domain-prefixed path of at most 63 characters"))))
+        (validate-job-managed-by manager)))
     (let ((embedded (gethash "metadata" template)))
       (when (member embedded '(nil null)) (setf embedded (core-object)))
       (setf (gethash "metadata" template) embedded)
