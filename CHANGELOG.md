@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A Pod with `hostUsers: false` is refused on a runtime handler that its CRI Status says lacks user namespaces, with upstream's message, "can't set `spec.hostUsers: false`, RuntimeClass handler ... does not support user namespaces" (KEP-127). Before, gr8s asked the runtime for a user namespace it couldn't make. A runtime that reports no handlers is still trusted.
 - APIService lists honour `limit` and `continue` (KEP-365). Before, they returned every APIService at once. Unselected pages of Nodes, Pods and APIServices now carry `remainingItemCount`, as upstream's do.
 - A scheduling-gated Pod's placement rules can change only within upstream's limits (KEP-3838): `nodeSelector` entries may only be added, required node affinity may only be narrowed, and pod affinity, pod anti-affinity and existing tolerations stay as they are. Before, all of `nodeSelector`, `affinity` and `tolerations` could be changed freely while the Pod was gated.
 - Job `spec.managedBy` accepts what upstream accepts (KEP-4368): a domain, then a path that may contain more slashes, such as `example.com/team/job-controller`. While a Job managed by another controller is being deleted, its Pods keep their job-tracking finalizers for that controller to remove, as upstream does.

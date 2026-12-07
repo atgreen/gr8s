@@ -137,3 +137,27 @@
               gr8s.kubelet::*user-namespace-first-id* (second saved)
               gr8s.kubelet::*user-namespace-id-count* (third saved))
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)))))
+
+;; KEP-127: as upstream's userns manager, a hostUsers: false Pod is refused on a handler the
+;; runtime says lacks user namespaces; a runtime that can't say is trusted.
+(test host-users-false-needs-a-handler-with-user-namespaces
+  (let* ((root (uiop:ensure-directory-pathname
+                (format nil "/tmp/gr8s-userns-~36R" (random (expt 36 8) (make-random-state t)))))
+         (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root root))
+         (gr8s.kubelet::*runtime-handler-features*
+           (list (gr8s.runtime.containerd::containerd-runtime-socket-path runtime) (get-universal-time)
+                 '(("" t t) ("runc-plain" t nil)))))
+    (unwind-protect
+         (progn
+           (is (gr8s.kubelet::containerd-pod-user-namespace runtime (userns-pod "default-handler" "hostUsers" nil)))
+           (let ((pod (userns-pod "plain" "hostUsers" nil)))
+             (with-replaced-functions ((gr8s.kubelet::pod-runtime-handler (lambda (pod) (declare (ignore pod)) "runc-plain")))
+               (handler-case (progn (gr8s.kubelet::containerd-pod-user-namespace runtime pod)
+                                    (fail "a handler without user namespaces ran the Pod"))
+                 (gr8s.runtime:runtime-error (condition)
+                   (is (equal "can't set `spec.hostUsers: false`, RuntimeClass handler \"runc-plain\" does not support user namespaces"
+                              (gr8s.runtime:runtime-error-message condition))))))
+             ;; A Pod sharing the node's user namespace needs nothing of the handler.
+             (with-replaced-functions ((gr8s.kubelet::pod-runtime-handler (lambda (pod) (declare (ignore pod)) "runc-plain")))
+               (is (null (gr8s.kubelet::containerd-pod-user-namespace runtime (userns-pod "host")))))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

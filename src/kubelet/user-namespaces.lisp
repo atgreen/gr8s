@@ -134,11 +134,19 @@ A block is taken while any Pod directory under the log root records it."
   "Return the CRI UserNamespace for POD: its own mapping when hostUsers is false, else the node's."
   (if (pod-host-users-p pod)
       nil
-      (let ((first (containerd-user-namespace-host-id runtime (pod-uid pod))))
+      (let ((handler (pod-runtime-handler pod)))
+        ;; As upstream's userns manager: a handler the runtime says lacks user namespaces can't run
+        ;; the Pod (KEP-127). A runtime that can't say is trusted, as before.
+        (unless (runtime-handler-user-namespaces-p runtime handler)
+          (error 'runtime-error
+                 :message (if (plusp (length (or handler "")))
+                              (format nil "can't set `spec.hostUsers: false`, RuntimeClass handler ~S does not support user namespaces" handler)
+                              "can't set `spec.hostUsers: false`, runtime does not support user namespaces")))
+       (let ((first (containerd-user-namespace-host-id runtime (pod-uid pod))))
         (flet ((mapping () (make-instance 'gr8s.cri.v1::id-mapping :host-id first :container-id 0
                                                                    :length *user-namespace-ids-per-pod*)))
           (make-instance 'gr8s.cri.v1::user-namespace :mode gr8s.cri.v1::+namespacemode-pod+
-                                                      :uids (list (mapping)) :gids (list (mapping)))))))
+                                                      :uids (list (mapping)) :gids (list (mapping))))))))
 
 (defun release-containerd-user-namespace (runtime uid)
   "Free UID's host ID block for another Pod; its containers and sandbox are gone."
