@@ -1324,3 +1324,40 @@
                       (is-true (gr8s.kubelet::csi-driver-multi-writer-p "csi.example.test")))
             (sb-bsd-sockets:socket-close socket)
             (delete-file path)))))))
+
+;; KEP-3756: a Node's status.volumesAttached lists the CSI volumes attached to it, as upstream's
+;; attach/detach controller keeps it, and stops listing one once detached.
+(test nodes-report-their-attached-volumes
+  (with-temporary-store (store path)
+    (values path)
+    (ready-node store "worker-a" "a" "10.64.0.0/20")
+    (gr8s.resources::create-core-resource store "persistentvolumes" (csi-test-volume "pv") nil)
+    (let ((name (gr8s.resources::volume-attachment-name "csi.example.test" "disk-1" "worker-a")))
+      (gr8s.resources::create-core-resource
+       store "volumeattachments"
+       (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" name)
+                                    "spec" (gr8s.resources::core-object "attacher" "csi.example.test" "nodeName" "worker-a"
+                                                                        "source" (gr8s.resources::core-object "persistentVolumeName" "pv")))
+       nil)
+      (flet ((attached () (gethash "volumesAttached" (gethash "status" (gr8s.resources::node-api-object
+                                                                         (gr8s.controllers::get-node store "worker-a")))))
+             (set-attached (value)
+               (let ((gr8s.resources::*storage-status-write* t))
+                 (gr8s.resources::update-core-resource
+                  store "volumeattachments" nil name
+                  (lambda (old)
+                    (let ((copy (gr8s.resources::copy-core-object old)))
+                      (setf (gethash "status" copy) (gr8s.resources::core-object "attached" value))
+                      copy))))))
+        ;; Not yet attached: nothing listed.
+        (gr8s.controllers::reconcile-node-volumes-attached store)
+        (is (null (attached)))
+        (set-attached t)
+        (gr8s.controllers::reconcile-node-volumes-attached store)
+        (let ((entries (attached)))
+          (is (= 1 (length entries)))
+          (is (equal "kubernetes.io/csi/csi.example.test^disk-1" (gethash "name" (aref entries 0))))
+          (is (equal "" (gethash "devicePath" (aref entries 0)))))
+        (set-attached nil)
+        (gr8s.controllers::reconcile-node-volumes-attached store)
+        (is (null (attached)))))))

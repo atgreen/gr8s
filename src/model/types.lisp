@@ -129,6 +129,9 @@
   ;; The attachable volumes the node's agent last reported mounted (status.volumesInUse),
   ;; sorted; persisted, so a restarted control plane still won't detach them.
   (volumes-in-use nil)
+  ;; ((unique-name device-path) ...) the volumes attached to the node, as the attach/detach
+  ;; controller keeps status.volumesAttached; recomputed from VolumeAttachments, not persisted.
+  (volumes-attached nil)
   ;; status.addresses written through nodes/status (a cloud controller manager's),
   ;; as a vector of {type, address} objects, or NIL to derive them from the
   ;; underlay address.

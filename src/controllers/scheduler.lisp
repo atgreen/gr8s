@@ -1357,6 +1357,33 @@ not knowing (NIL) and declaring nothing."
             (publish-node-change-unlocked store old node)
             t))))))
 
+(defun reconcile-node-volumes-attached (store)
+  "Keep each Node's status.volumesAttached as upstream's attach/detach controller does: the CSI
+volumes a VolumeAttachment for it says are attached, named kubernetes.io/csi/DRIVER^HANDLE, with
+the device path the attacher gave (none for CSI). Only a change republishes the Node."
+  (let ((attached (make-hash-table :test #'equal)))
+    (dolist (attachment (gr8s.resources::list-core-resources store "volumeattachments"))
+      (let* ((spec (gethash "spec" attachment (gr8s.resources::core-object)))
+             (status (gethash "status" attachment (gr8s.resources::core-object)))
+             (source (gethash "source" spec (gr8s.resources::core-object)))
+             (pv-name (gethash "persistentVolumeName" source))
+             (pv (and (stringp pv-name) (ignore-errors (gr8s.resources::get-core-resource store "persistentvolumes" nil pv-name))))
+             (csi (and pv (gethash "csi" (gethash "spec" pv))))
+             (handle (cond (csi (gethash "volumeHandle" csi))
+                           ((hash-table-p (gethash "inlineVolumeSpec" source))
+                            (gethash "volumeHandle" (gethash "csi" (gethash "inlineVolumeSpec" source) (gr8s.resources::core-object)))))))
+        (when (and (eq t (gethash "attached" status)) (stringp handle) (stringp (gethash "nodeName" spec)))
+          (push (list (gr8s.resources::csi-unique-volume-name (gethash "attacher" spec) handle) "")
+                (gethash (gethash "nodeName" spec) attached)))))
+    (with-store-lock (store)
+      (loop for node being the hash-values of (pod-store-nodes store)
+            for wanted = (sort (remove-duplicates (gethash (node-record-name node) attached) :test #'equal)
+                               #'string< :key #'first)
+            unless (equal wanted (gr8s.model::node-record-volumes-attached node))
+              do (let ((old (node-api-object node)))
+                   (setf (gr8s.model::node-record-volumes-attached node) wanted)
+                   (publish-node-change-unlocked store old node))))))
+
 (defun record-node-provider-id (store node-name provider-id)
   "Persist the PROVIDER-ID NODE-NAME's agent reported, if the Node has none yet. A
    Node's providerID is set once: a different one reported later is ignored, as
