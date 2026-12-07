@@ -262,12 +262,20 @@ pins it by node affinity rather than nodeName, so the scheduler binds it, as ups
                     (ignore-errors (parse-integer text)))))
     (if (and cost (<= (- (expt 2 31)) cost (1- (expt 2 31)))) cost 0)))
 
-(defun replica-set-deletion-order (active)
+(defun logarithmic-age-rank (time now)
+  "Upstream's logarithmic rank of a timestamp: the whole base-2 logarithm of its age before NOW in
+nanoseconds, or -1 when it isn't in the past (KEP-2185, logarithmicRankDiff)."
+  (let ((age (- now time)))
+    (if (plusp age) (1- (integer-length (* age 1000000000))) -1)))
+
+(defun replica-set-deletion-order (active &optional (now (get-universal-time)))
   "Order ACTIVE, (pod . status) pairs, with the Pods to delete first, as upstream's
 ActivePodsWithRanks does: unassigned before assigned; Pending, then Unknown, then Running;
 not ready before ready; a lower pod-deletion-cost first; a Pod sharing its node with more of
-its siblings first; then the one ready the shortest time, the one restarted most, and the
-newest. Sorting by name alone deleted a random Pod, even the only one on its node."
+its siblings first; then the one ready the shortest time, the one restarted most (sidecars
+after regular containers), and the newest. Ready and creation times are compared in upstream's
+logarithmic buckets of age at NOW (KEP-2185), Pods in the same bucket going by UID, so Pods of
+similar age are picked among at random rather than always the youngest."
   (let ((per-node (make-hash-table :test #'equal)))
     (dolist (pair active)
       (let ((node (pod-node-name (car pair))))
@@ -282,7 +290,15 @@ newest. Sorting by name alone deleted a random Pod, even the only one on its nod
              (restarts (pair) (reduce #'max (map 'list (lambda (c) (or (gethash "restartCount" c) 0))
                                                  (gethash "containerStatuses" (cdr pair) #()))
                                       :initial-value 0))
+             (sidecar-restarts (pair)
+               (let ((sidecars (loop for c across (gethash "initContainers" (gethash "spec" (pod-to-object (car pair))) #())
+                                     when (equal "Always" (gethash "restartPolicy" c)) collect (gethash "name" c))))
+                 (reduce #'max (map 'list (lambda (c) (if (member (gethash "name" c) sidecars :test #'equal)
+                                                          (or (gethash "restartCount" c) 0) 0))
+                                    (gethash "initContainerStatuses" (cdr pair) #()))
+                         :initial-value 0)))
              (created (pair) (or (gethash "creationTimestamp" (workload-metadata (pod-to-object (car pair)))) ""))
+             (uid (pair) (or (pod-uid (car pair)) ""))
              (siblings (pair) (if (assigned pair) (gethash (pod-node-name (car pair)) per-node 0) 0))
              (first-p (a b)
                (macrolet ((by (key test) `(let ((x (,key a)) (y (,key b))) (unless (equal x y) (return-from first-p (,test x y))))))
@@ -292,10 +308,22 @@ newest. Sorting by name alone deleted a random Pod, even the only one on its nod
                  (let ((x (pod-deletion-cost (car a))) (y (pod-deletion-cost (car b))))
                    (unless (= x y) (return-from first-p (< x y))))
                  (by siblings >)
-                 (when (and (ready a) (ready b)) (by ready-since string>))
-                 (by restarts >)
-                 (by created string>)
-                 (string> (pod-name (car a)) (pod-name (car b))))))
+                 (flet ((newer-p (x y)
+                          ;; Upstream's comparison of two different timestamps: an empty one is
+                          ;; newest; otherwise by logarithmic age bucket, then UID within one.
+                          (let ((tx (and (plusp (length x)) (gr8s.kube-client::parse-rfc3339 x)))
+                                (ty (and (plusp (length y)) (gr8s.kube-client::parse-rfc3339 y))))
+                            (if (or (null tx) (null ty))
+                                (null tx)
+                                (let ((diff (- (logarithmic-age-rank tx now) (logarithmic-age-rank ty now))))
+                                  (if (zerop diff) (string< (uid a) (uid b)) (minusp diff)))))))
+                   (when (and (ready a) (ready b) (not (equal (ready-since a) (ready-since b))))
+                     (return-from first-p (newer-p (ready-since a) (ready-since b))))
+                   (by restarts >)
+                   (by sidecar-restarts >)
+                   (unless (equal (created a) (created b))
+                     (return-from first-p (newer-p (created a) (created b)))))
+                 nil)))
       (stable-sort (copy-list active) #'first-p))))
 
 (defun reconcile-replica-set (reconciler owner)

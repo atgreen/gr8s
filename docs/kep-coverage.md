@@ -30,7 +30,7 @@ each release's last patch.
 | [v1.34](#v134) | 26 | 20 | 13 | 7 | 0 | 6 |
 | [v1.33](#v133) | 15 | 13 | 10 | 2 | 1 | 2 |
 | [v1.32](#v132) | 11 | 10 | 8 | 2 | 0 | 1 |
-| [v1.31](#v131) | 11 | 9 | 6 | 3 | 0 | 2 |
+| [v1.31](#v131) | 11 | 9 | 7 | 2 | 0 | 2 |
 | [v1.30](#v130) | 18 | 10 | 8 | 2 | 0 | 8 |
 | [v1.29](#v129) | 10 | 10 | 5 | 4 | 1 | 0 |
 | [v1.28](#v128) | 15 | 9 | 8 | 1 | 0 | 6 |
@@ -237,7 +237,7 @@ work list is: security, then silent misbehaviour, then completeness and observab
 | G13 | [3085](https://kep.k8s.io/3085) | `PodReadyToStartContainers` only once the node has started the sandbox | `src/apiserver/`, `src/kubelet/` | S | won't do: gr8s reports a bound Pod's status, with its conditions, before the node does, by design (`assigned-pods-report-every-declared-container-before-the-agent-does`); hiding them until the node reports changed ten tests' flows for no client-visible gain |
 | G14 | [4368](https://kep.k8s.io/4368) | Job `managedBy` accepts upstream's values; the tracking finalizer stays for Jobs managed elsewhere | `src/controllers/job-controller.lisp` | S | done |
 | G15 | [3838](https://kep.k8s.io/3838) | Gated Pods' directives changed only within upstream's limits (nodeSelector additions, narrowed node affinity) | `src/resources/pod-admission-policy.lisp` | S | done |
-| G16 | [2185](https://kep.k8s.io/2185) | ReplicaSet scale-down ranks by logarithmic age buckets, UID last | `src/controllers/` | S | open |
+| G16 | [2185](https://kep.k8s.io/2185) | ReplicaSet scale-down ranks by logarithmic age buckets, UID last | `src/controllers/` | S | done |
 | G17 | [365](https://kep.k8s.io/365) | Paging: APIServices honour `limit` and `continue`; Pod and Node pages carry `remainingItemCount` | `src/apiserver/` | M | open |
 | G18 | [555](https://kep.k8s.io/555) | Server-side apply to the subresources that answer 415, and Scale writes' managers | `src/apiserver/` | M | open |
 | G19 | [3751](https://kep.k8s.io/3751) | ResourceQuota `VolumeAttributesClass` scope (modification itself needs the CSI sidecars) | `src/resources/resource-quota.lisp` | S | open |
@@ -689,13 +689,13 @@ count here.
 | [3762](https://kep.k8s.io/3762) | PV `lastPhaseTransitionTime` | Stamped at creation and when a `/status` write changes the phase without giving a new time (`src/resources/storage-api.lisp` `stamp-persistent-volume-phase-transition`), and on the controller's phase changes (`storage-controller.lisp` `storage-status`). **Test:** `storage-api-test.lisp` `persistent-volume-phase-transitions-are-timestamped`. |
 | [3836](https://kep.k8s.io/3836) | Ingress connectivity reliability | **Code:** `src/network/pod-host-ports.lisp` `start-proxy-health-server`, `proxy-health-response`: each node serves kube-proxy's `:10256` `/healthz` and `/livez` once it has applied its Service state; `/healthz` fails, with `nodeEligible: false`, while the control plane says the node is tainted `ToBeDeletedByClusterAutoscaler` (`control-plane-runtime.lisp` `node-proxy-ineligible-p`, a snapshot field). Per-Service health check node ports for `externalTrafficPolicy: Local` as before. **Tests:** `networking-test.lisp` `node-wide-proxy-health-follows-the-nodes-eligibility`; `node-session-test.lisp` `snapshots-tell-a-node-it-is-being-removed`. Nodes have no `deletionTimestamp` in gr8s, so the taint is the only signal. |
 | [3329](https://kep.k8s.io/3329) | Job Pod failure policy | **Code:** `batch-resources.lisp` validation; `src/controllers/job-policy.lisp` `job-pod-failure-action`; `job-controller.lisp` applies `FailJob`, `FailIndex`, `Ignore` and `Count`, with `FailureTarget` first. `DisruptionTarget` is set by the eviction API and scheduler preemption. **Tests:** `job-indexed-test.lisp` `fail-job-rule-fails-the-job-and-terminal-condition-waits-for-pods`, `ignore-rule-on-disruption-replaces-the-pod-without-counting`. Since the review, every disruption source sets `DisruptionTarget` (`record-pod-disruption-target`; `upstream-parity-test.lisp` `disruptions-carry-the-disruption-target-condition`). |
+| [2185](https://kep.k8s.io/2185) | Random Pod selection on ReplicaSet scale-down | `src/controllers/workload-controller.lisp` `replica-set-deletion-order` ranks as upstream's `ActivePodsWithRanks`, ready and creation times compared in logarithmic age buckets (`logarithmic-age-rank`, the base-2 logarithm of the age in nanoseconds), Pods in one bucket by UID, an unstamped Pod newest, and sidecar restarts after regular ones. **Test:** `upstream-parity-test.lisp` `replica-set-scale-down-deletes-the-pods-upstream-would`. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
 | [24](https://kep.k8s.io/24) | AppArmor | **Code:** `src/kubelet/pod-runtime-model.lisp` `validate-apparmor-profile`; `pod-effective-apparmor-profiles`; `pod-volumes.lisp` `cri-apparmor-profile`; nodes without AppArmor refuse Pods that need it (`pod-apparmor-failure`). **Tests:** `pod-security-context-test.lisp` `a-node-without-apparmor-refuses-pods-that-require-it`, `apparmor-profiles-and-supplemental-group-policy-reach-the-runtime`. | The managed containerd is configured with `disable_apparmor = true` (`managed-containerd.lisp`), so on an AppArmor host containers get no default profile and requested profiles aren't applied (security; not yet tried on such a host). The deprecated `container.apparmor.security.beta.kubernetes.io/*` annotations are checked by Pod Security but not copied to fields, and give no warning. |
-| [2185](https://kep.k8s.io/2185) | Random Pod selection on ReplicaSet scale-down | `src/controllers/workload-controller.lisp` `replica-set-deletion-order` ranks as upstream. **Test:** `upstream-parity-test.lisp` `replica-set-scale-down-deletes-the-pods-upstream-would`. | No logarithmic age buckets: ready and creation times are compared exactly, so Pods of similar age never tie and the youngest always goes. The final tie-break is the name, not the UID. |
 
 ### Missing
 

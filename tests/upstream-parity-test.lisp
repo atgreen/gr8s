@@ -192,7 +192,9 @@
 
 (test replica-set-scale-down-deletes-the-pods-upstream-would
   (flet ((order (&rest pairs)
-           (mapcar (lambda (pair) (pod-name (car pair))) (gr8s.controllers::replica-set-deletion-order pairs))))
+           ;; Judged on 2026-02-02, as upstream's controller judges at the time it scales down.
+           (mapcar (lambda (pair) (pod-name (car pair)))
+                   (gr8s.controllers::replica-set-deletion-order pairs (encode-universal-time 0 0 0 2 2 2026 0)))))
     (is (equal '("unassigned" "pending" "unready" "ready")
                (order (parity-replica "ready" :node "a" :ready t)
                       (parity-replica "unready" :node "b")
@@ -204,12 +206,22 @@
     (is (equal "doubled-2"
                (first (order (parity-replica "alone" :node "b" :ready t :created "2026-06-01T00:00:00Z")
                              (parity-replica "doubled-1" :node "a" :ready t)
-                             (parity-replica "doubled-2" :node "a" :ready t :since "2026-01-02T00:00:00Z"))))
+                             (parity-replica "doubled-2" :node "a" :ready t :since "2026-02-01T00:00:00Z"))))
         "a Pod sharing its node goes first, the more recently ready of them")
     (is (equal '("restarted" "newer" "older")
                (order (parity-replica "older" :node "a" :ready t :created "2026-01-01T00:00:00Z")
                       (parity-replica "newer" :node "b" :ready t :created "2026-02-01T00:00:00Z")
-                      (parity-replica "restarted" :node "c" :ready t :restarts 3))))))
+                      (parity-replica "restarted" :node "c" :ready t :restarts 3))))
+    ;; KEP-2185: ages in the same logarithmic bucket (32 and 31 days) tie and go by UID, so the
+    ;; older Pod may go first; a Pod with no creation time counts as newest.
+    (is (equal '("a-older" "z-newer")
+               (order (parity-replica "z-newer" :node "a" :ready t :created "2026-01-02T00:00:00Z")
+                      (parity-replica "a-older" :node "b" :ready t :created "2026-01-01T00:00:00Z"))))
+    (is (equal '("unstamped" "a-older")
+               (order (parity-replica "a-older" :node "a" :ready t :created "2026-01-01T00:00:00Z")
+                      (parity-replica "unstamped" :node "b" :ready t :created ""))))
+    (is (= 46 (gr8s.controllers::logarithmic-age-rank 0 86400)) "a day is 2^46.3 nanoseconds")
+    (is (= -1 (gr8s.controllers::logarithmic-age-rank 10 10)))))
 
 (test node-pressure-eviction-spares-critical-pods
   (let ((critical (parity-pod "priority" 2000000000 "containers" (vector (gr8s.resources::core-object "name" "c"))))
