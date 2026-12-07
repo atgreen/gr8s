@@ -597,7 +597,14 @@
       (is (= 1 (length (claims))))
       ;; A later pass still holds the second claim back while the quota is used up.
       (gr8s.resources::reconcile-storage-bindings store)
-      (is (= 1 (length (claims)))))))
+      (is (= 1 (length (claims))))
+      ;; As upstream's ephemeral volume controller, the refused Pod gets a FailedBinding Event.
+      (let ((event (find "FailedBinding" (gr8s.resources::list-core-resources store "events" "default")
+                         :test #'equal :key (lambda (event) (gethash "reason" event)))))
+        (is-true event)
+        (is (equal "Warning" (and event (gethash "type" event))))
+        (is (search "ephemeral volume scratch: " (and event (gethash "message" event))))
+        (is (equal "Pod" (and event (gethash "kind" (gethash "involvedObject" event)))))))))
 
 (test generic-ephemeral-volumes-never-adopt-an-existing-claim
   (with-temporary-store (store path)
