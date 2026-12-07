@@ -230,3 +230,7 @@ its merge carried only a CHANGELOG move. Stop on a refused push rather than goin
 
 ## CHANGELOG entries are list items
 Start each entry file with `- `; the helper adds the text as given.
+
+## Check the gap list against the code before starting an item
+G4 and G5 were already done (#792, #895) though their rows said otherwise. Before an item,
+grep for its feature and look at `git log -S`; a stale row needs only a docs fix.
