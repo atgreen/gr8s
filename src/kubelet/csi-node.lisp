@@ -19,6 +19,8 @@
   mount-group-p
   ;; The driver grows a volume's filesystem itself with NodeExpandVolume (EXPAND_VOLUME).
   expand-p
+  ;; The driver tells one writer from several on a node (SINGLE_NODE_MULTI_WRITER, KEP-2485).
+  multi-writer-p
   ;; When NodeGetInfo was last asked, in universal time (KEP-4876).
   (refreshed (get-universal-time)))
 
@@ -140,6 +142,11 @@ this node speaks. A plugin offering none is refused at registration."
                             (some (lambda (capability)
                                     (let ((rpc (gr8s.csi.v1::rpc capability)))
                                       (and rpc (eql 3 (gr8s.csi.v1::proto-rpc-type rpc)))))
+                                  (gr8s.csi.v1::capabilities capabilities))
+                            :multi-writer-p
+                            (some (lambda (capability)
+                                    (let ((rpc (gr8s.csi.v1::rpc capability)))
+                                      (and rpc (eql 5 (gr8s.csi.v1::proto-rpc-type rpc)))))
                                   (gr8s.csi.v1::capabilities capabilities)))))
               (bt:with-lock-held (*csi-plugins-lock*)
                 (setf (gethash name *csi-plugins*) plugin))
@@ -266,12 +273,22 @@ where its manifest expects."
                      (octets-to-hex
                       (ironclad:digest-sequence :sha256 (trivial-utf-8:string-to-utf-8-bytes handle))))))
 
-(defun csi-access-mode (modes)
-  "Map Kubernetes access modes to the CSI mode that promises the most sharing asked for."
+(defun csi-access-mode (modes &optional multi-writer)
+  "Map Kubernetes access modes to the CSI mode that promises the most sharing asked for. For a
+driver with SINGLE_NODE_MULTI_WRITER (MULTI-WRITER), as upstream's kubelet maps them,
+ReadWriteOncePod is SINGLE_NODE_SINGLE_WRITER and ReadWriteOnce SINGLE_NODE_MULTI_WRITER; for
+others both are SINGLE_NODE_WRITER (KEP-2485)."
   (flet ((has (mode) (find mode modes :test #'equal)))
     (cond ((has "ReadWriteMany") 5)
           ((has "ReadOnlyMany") 3)
+          ((and multi-writer (has "ReadWriteOncePod")) 6)
+          (multi-writer 7)
           (t 1))))
+
+(defun csi-driver-multi-writer-p (driver)
+  "Whether DRIVER's registered plugin has the SINGLE_NODE_MULTI_WRITER node capability."
+  (let ((plugin (ignore-errors (csi-plugin-for driver))))
+    (and plugin (csi-plugin-multi-writer-p plugin))))
 
 (defun csi-volume-capability (fs-type mount-flags access-mode)
   "Build a CSI VOLUME-CAPABILITY for a mount-type volume with FS-TYPE, MOUNT-FLAGS and
@@ -506,7 +523,7 @@ under REQUIRES-REPUBLISH, the CSIDriver's requiresRepublish, so the driver gets 
          (publish-csi-volume
           pod name :driver driver :handle handle :fs-type (gethash "fsType" source)
           :mount-flags (gethash "mountOptions" spec)
-          :access-mode (csi-access-mode (gethash "accessModes" spec))
+          :access-mode (csi-access-mode (gethash "accessModes" spec) (csi-driver-multi-writer-p driver))
           :attributes (append (csi-hash-alist (gethash "volumeAttributes" source)) extra-attributes)
           :publish-context (and status (csi-hash-alist (gethash "attachmentMetadata" status)))
           :stage-secrets (csi-secret-data store (gethash "nodeStageSecretRef" source) nil)
@@ -540,7 +557,9 @@ under REQUIRES-REPUBLISH, the CSIDriver's requiresRepublish, so the driver gets 
                             (ironclad:digest-sequence
                              :sha256 (trivial-utf-8:string-to-utf-8-bytes
                                       (format nil "~A~A" (pod-uid pod) name))))))
-          :fs-type (gethash "fsType" source) :access-mode 1
+          :fs-type (gethash "fsType" source)
+          ;; An inline volume is the Pod's alone, as a ReadWriteOnce one.
+          :access-mode (csi-access-mode #("ReadWriteOnce") (csi-driver-multi-writer-p driver))
           :attributes (append (csi-hash-alist (gethash "volumeAttributes" source)) extra-attributes)
           :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) (pod-namespace pod))
                                    extra-secrets)
@@ -653,7 +672,8 @@ EXPAND_VOLUME needs nothing done. Returns (values error infeasible) on failure."
                                                                     :required-bytes (csi-storage-bytes capacity))
                                      :volume-capability (csi-volume-capability
                                                          (gethash "fsType" source) (gethash "mountOptions" spec)
-                                                         (csi-access-mode (gethash "accessModes" spec)))
+                                                         (csi-access-mode (gethash "accessModes" spec)
+                                                                          (csi-plugin-multi-writer-p plugin)))
                                      :secrets (csi-secret-data store (gethash "nodeExpandSecretRef" source) nil)))
              nil)
          (csi-rpc-error (condition)

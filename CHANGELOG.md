@@ -25,6 +25,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Changed
 
+- CSI drivers that report the `SINGLE_NODE_MULTI_WRITER` node capability get a ReadWriteOncePod volume as `SINGLE_NODE_SINGLE_WRITER` and a ReadWriteOnce volume as `SINGLE_NODE_MULTI_WRITER`, as upstream's kubelet maps them (KEP-2485). Other drivers still get `SINGLE_NODE_WRITER` for both.
 - A ReplicaSet scaling down picks which Pods to delete as upstream does (KEP-2185). Ready and creation times are compared in logarithmic age buckets, and Pods in the same bucket are chosen by UID, so among Pods of similar age the choice is effectively random rather than always the youngest. A Pod with no creation time counts as the newest, and sidecar restart counts break ties after regular containers'.
 - API Priority and Fairness reallocates seats among priority levels every 10 seconds from measured demand, as upstream does (KEP-1040). This replaces gr8s's per-request borrowing. Each level's seat demand is integrated and smoothed. Exempt levels keep what they used. Limited levels share the nominal seats by demand within their lendable and borrowing limits, and run within the resulting limit.
 - API Priority and Fairness queues requests by virtual finish time, as upstream's queue set does (KEP-1040). A request joins the queue in its hand with the least work waiting. The queue whose next request would finish first in virtual time is served next, so a cheap request no longer waits behind an expensive one from another flow.
