@@ -16,6 +16,7 @@
    #:start-apiserver-child-span
    #:end-apiserver-child-span
    #:call-with-storage-span
+   #:call-with-kubelet-server-span
    #:load-tracing-configuration-file
    #:span-trace-id
    #:span-sampled-p

@@ -213,10 +213,13 @@ and the store operations ("Create store", "Get store", "List store", "Update sto
 `gr8s serve` and `gr8s agent` take `--kubelet-tracing-config-file FILE` to trace the
 kubelet. FILE is the kubelet configuration's `tracing` block: an OTLP/gRPC `endpoint`
 (default `localhost:4317`) and `samplingRatePerMillion` (default 0), with no
-`apiVersion` or `kind`. Each pass over a Pod is a `syncPod` span, or
-`syncTerminatingPod` while the Pod is deleted, and each CRI call inside it is a child
+`apiVersion` or `kind`. Each pass over a Pod is a `syncPod` span,
+`syncTerminatingPod` while the Pod is deleted, or `syncTerminatedPod` once its
+containers have stopped for good, and each CRI call inside it is a child
 CLIENT span (`runtime.v1.RuntimeService/RunPodSandbox` and so on) that sends its
-`traceparent` to the runtime. Spans are exported as service `kubelet`. The managed
+`traceparent` to the runtime. Each authorized request to the kubelet's HTTP server is a
+SERVER span named for its method and route (`GET /pods`), joining the caller's
+`traceparent`. Spans are exported as service `kubelet`. The managed
 containerd doesn't trace itself; an external containerd with tracing on joins the
 trace.
 
