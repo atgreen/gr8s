@@ -760,3 +760,19 @@ node reserving CPU 0: its refusal reason, or each container's (cpuset mems)."
     (is (equal "0:memory=1Gi;1:memory=2Gi" (getf options :reserved-memory)) "given twice, the reservations add up"))
   (signals error (gr8s.server::parse-serve-options '("--memory-manager-policy" "Dynamic")))
   (signals error (gr8s.server::parse-serve-options '("--reserved-memory" "0:cpu=1"))))
+
+;; KEP-361: ephemeral-storage allocatable is the node filesystem less the disk eviction threshold,
+;; as upstream's allocatable subtracts the hard nodefs.available threshold.
+(test ephemeral-storage-allocatable-leaves-the-eviction-threshold
+  (is (equal "9Gi" (gr8s.kubelet::node-ephemeral-storage-allocatable "10Gi")))
+  (is (equal "0" (gr8s.kubelet::node-ephemeral-storage-allocatable "512Mi")) "never below nothing")
+  (is (null (gr8s.kubelet::node-ephemeral-storage-allocatable "lots")))
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (let* ((manager (test-resource-manager path))
+           (capacity (gr8s.kubelet::node-resource-capacity-entries manager))
+           (allocatable (gr8s.kubelet::node-resource-capacity-entries manager :allocatable t)))
+      (when (assoc "ephemeral-storage" capacity :test #'equal)
+        (is (= (- (gr8s.resources::policy-value (cdr (assoc "ephemeral-storage" capacity :test #'equal)))
+                  gr8s.kubelet::+disk-eviction-threshold-bytes+)
+               (gr8s.resources::policy-value (cdr (assoc "ephemeral-storage" allocatable :test #'equal)))))))))

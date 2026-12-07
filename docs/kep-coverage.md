@@ -36,7 +36,7 @@ each release's last patch.
 | [v1.28](#v128) | 15 | 9 | 8 | 1 | 0 | 6 |
 | [v1.27](#v127) | 16 | 10 | 5 | 4 | 1 | 6 |
 | [v1.26](#v126) | 14 | 9 | 9 | 0 | 0 | 5 |
-| [v1.25](#v125) | 16 | 9 | 7 | 2 | 0 | 7 |
+| [v1.25](#v125) | 16 | 9 | 8 | 1 | 0 | 7 |
 | [v1.24](#v124) | 20 | 15 | 10 | 3 | 2 | 5 |
 | [v1.23](#v123) | 11 | 7 | 4 | 3 | 0 | 4 |
 | [v1.22](#v122) | 14 | 9 | 7 | 2 | 0 | 5 |
@@ -250,7 +250,7 @@ work list is: security, then silent misbehaviour, then completeness and observab
 | G23 | [5055](https://kep.k8s.io/5055) | DeviceTaintRule `EvictionInProgress` status | `src/resources/` | S | done |
 | G24 | [127](https://kep.k8s.io/127) | Refuse a `hostUsers: false` Pod on a node whose handler lacks `userNamespaces` | `src/controllers/scheduler.lisp` | S | done (refused by the kubelet, as upstream, not the scheduler) |
 | G25 | [1769](https://kep.k8s.io/1769) | `--memory-manager-policy` and `--reserved-memory`: per-NUMA capacity less system reservations | `src/kubelet/resource-manager.lisp` | M | done (default left Static: maintainer decision) |
-| G26 | [361](https://kep.k8s.io/361) | Ephemeral-storage allocatable less a reservation | `src/kubelet/` | S | open |
+| G26 | [361](https://kep.k8s.io/361) | Ephemeral-storage allocatable less a reservation | `src/kubelet/` | S | done |
 | G27 | [2400](https://kep.k8s.io/2400) | `failSwapOn`: a node with swap refuses to start unless told otherwise | `src/server/main.lisp` | S | open |
 | G28 | [740](https://kep.k8s.io/740) | External token signer: abstract socket names and ES512 keys | `src/resources/external-jwt-signer.lisp`, `src/protocol/grpc-unix.lisp` | S | open |
 | G29 | [2485](https://kep.k8s.io/2485) | CSI `SINGLE_NODE_SINGLE_WRITER` for ReadWriteOncePod | `src/kubelet/csi-node.lisp` | S | open |
@@ -980,13 +980,13 @@ went GA in v1.25.
 | [2599](https://kep.k8s.io/2599) | StatefulSet `minReadySeconds` | `src/controllers/statefulset-controller.lisp`: `availableReplicas`, ordered scale-up and rolling updates wait for availability. No StatefulSet test. |
 | [2802](https://kep.k8s.io/2802) | Pod OS field | `src/kubelet/pod-host-settings.lisp` `validate-windows-pod-spec`; nodes refuse other OSes (`PodOSNotSupported`); Pod Security restricted exempts Windows Pods from v1.25. **Test:** `pod-runtime-gaps-test.lisp` `pod-os-is-validated-by-the-api-and-enforced-by-the-node`. |
 | [2579](https://kep.k8s.io/2579) | Pod Security Admission | `src/apiserver/pod-security-admission.lisp`: labels validated, versions, enforce on Pods and ephemeral containers, warnings, the baseline and restricted checks. **Tests:** `pod-security-admission-test.lisp` `pod-security-namespace-modes-enforce-warn-and-exempt`, `pod-security-versioned-policy-fixtures-match-upstream-boundaries`, `pod-security-is-enforced-through-the-http-api`. Workload templates get warn and audit (`warn-pod-security-template`), a namespace's enforce change warns about existing Pods (`warn-pod-security-namespace-change`), and an update that leaves a Pod's spec alone isn't evaluated (`pod-security-warns-about-templates-and-existing-pods`). Labels resolve as upstream's `PolicyToEvaluate`: a stored invalid enforce level falls back to restricted, audit and warn to privileged, a version to latest, and warn follows a stricter enforce (`pod-security-policy`; `pod-security-labels-resolve-with-upstream-fallbacks`, `pod-security-falls-back-to-restricted-for-a-stored-invalid-label`). `--admission-control-config-file` takes the PodSecurity plugin's `PodSecurityConfiguration` defaults and exemptions, validated as upstream, and an exempt namespace with a policy is warned (`load-admission-control-config-file`; `pod-security-admission-configuration-sets-defaults-and-exemptions`). Upstream's audit annotations (`pod-security.kubernetes.io/enforce-policy`, `audit-violations`, `exempt`, `error`) go to the request's audit event (`psa-audit-annotation`; `pod-security-namespace-modes-enforce-warn-and-exempt`). |
+| [361](https://kep.k8s.io/361) | Local ephemeral storage isolation | Nodes report `ephemeral-storage`; the scheduler, quota and LimitRange use it; the kubelet evicts for container, Pod and emptyDir limits (`reconciler.lisp` `evict-pod-for-storage`). **Tests:** `policy-api-test.lisp` `node-evicts-pods-exceeding-ephemeral-storage-limits`. Logs are counted and disk pressure evicts (`select-disk-eviction-pod`; `upstream-parity-test.lisp` `disk-pressure-evicts-the-pods-the-kubelet-would`). Allocatable is the filesystem less the disk eviction threshold, as upstream subtracts the hard `nodefs.available` threshold (`node-ephemeral-storage-allocatable`; `resource-manager-test.lisp` `ephemeral-storage-allocatable-leaves-the-eviction-threshold`). There are no `--kube-reserved`/`--system-reserved` flags for any resource. |
 
 ### Partial
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
 | [277](https://kep.k8s.io/277) | Ephemeral containers | `pods/ephemeralcontainers` (`src/kubelet/pod-ephemeral.lisp`): add-only, Pod Security re-checked, target PID namespace shared, separate statuses. **Tests:** `pod-runtime-gaps-test.lisp` `ephemeral-containers-may-only-be-added`, `ephemeral-containers-join-their-target-pid-namespace`. | No end-to-end `kubectl debug` test. |
-| [361](https://kep.k8s.io/361) | Local ephemeral storage isolation | Nodes report `ephemeral-storage`; the scheduler, quota and LimitRange use it; the kubelet evicts for container, Pod and emptyDir limits (`reconciler.lisp` `evict-pod-for-storage`). **Tests:** `policy-api-test.lisp` `node-evicts-pods-exceeding-ephemeral-storage-limits`. | Allocatable is the whole filesystem, nothing reserved. Logs are counted and disk pressure evicts since this review (`select-disk-eviction-pod`; `upstream-parity-test.lisp` `disk-pressure-evicts-the-pods-the-kubelet-would`). |
 
 ### Not applicable
 
