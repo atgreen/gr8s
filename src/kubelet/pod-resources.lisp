@@ -119,14 +119,67 @@
                                           (gethash "hugepages" (find node (gethash "nodes" topology) :key (lambda (n) (gethash "id" n)))))
                                  (podresources-memory amounts node))))))))
 
+(defvar *podresources-endpoint-counts* (make-hash-table :test #'equal)
+  "KEP-3695: requests to, and errors from, the PodResources endpoints, by metric name.")
+
+(defvar *podresources-endpoint-counts-lock* (bt:make-lock "podresources endpoint counts"))
+
+(defparameter +podresources-endpoint-metrics+
+  '(("kubelet_pod_resources_endpoint_errors_get"
+     "[ALPHA] Number of requests to the PodResource Get endpoint which returned error. Broken down by server api version.")
+    ("kubelet_pod_resources_endpoint_errors_get_allocatable"
+     "[ALPHA] Number of requests to the PodResource GetAllocatableResources endpoint which returned error. Broken down by server api version.")
+    ("kubelet_pod_resources_endpoint_errors_list"
+     "[ALPHA] Number of requests to the PodResource List endpoint which returned error. Broken down by server api version.")
+    ("kubelet_pod_resources_endpoint_requests_get"
+     "[ALPHA] Number of requests to the PodResource Get endpoint. Broken down by server api version.")
+    ("kubelet_pod_resources_endpoint_requests_get_allocatable"
+     "[ALPHA] Number of requests to the PodResource GetAllocatableResources endpoint. Broken down by server api version.")
+    ("kubelet_pod_resources_endpoint_requests_list"
+     "[ALPHA] Number of requests to the PodResource List endpoint. Broken down by server api version.")
+    ("kubelet_pod_resources_endpoint_requests_total"
+     "[ALPHA] Cumulative number of requests to the PodResource endpoint. Broken down by server api version."))
+  "The kubelet's PodResources endpoint counters, in name order, with upstream's help text.")
+
+(defun count-podresources-endpoint (&rest names)
+  "Count one more of each metric NAMES, for server API version v1."
+  (bt:with-lock-held (*podresources-endpoint-counts-lock*)
+    (dolist (name names) (incf (gethash name *podresources-endpoint-counts* 0)))))
+
+(defun call-counting-podresources-endpoint (endpoint thunk)
+  "THUNK's response to a call of the PodResources ENDPOINT (\"list\", \"get\" or
+\"get_allocatable\"), counted as upstream's v1 server counts it: a request, and an error when it fails, as Get does
+for a Pod it has nothing to report on."
+  (count-podresources-endpoint "kubelet_pod_resources_endpoint_requests_total"
+                               (format nil "kubelet_pod_resources_endpoint_requests_~A" endpoint))
+  (handler-bind ((error (lambda (condition)
+                          (declare (ignore condition))
+                          (count-podresources-endpoint (format nil "kubelet_pod_resources_endpoint_errors_~A" endpoint)))))
+    (funcall thunk)))
+
+(defun podresources-metrics-text ()
+  "The PodResources endpoint counters for the kubelet's /metrics, each once it has counted."
+  (let ((counts (bt:with-lock-held (*podresources-endpoint-counts-lock*)
+                  (loop for name being the hash-keys of *podresources-endpoint-counts* using (hash-value count)
+                        collect (cons name count)))))
+    (with-output-to-string (out)
+      (loop for (name help) in +podresources-endpoint-metrics+
+            for count = (cdr (assoc name counts :test #'equal))
+            when count
+              do (write-prometheus-family out name help "counter"
+                                          (list (list (list (cons "server_api_version" "v1")) count)))))))
+
 (defun start-podresources-server (manager dra &key (path #P"/var/lib/kubelet/pod-resources/kubelet.sock"))
   (start-local-resource-server
    path (lambda (server)
           (dolist (method (list (list "List" 'pr::list-pod-resources-request 'pr::list-pod-resources-response
-                                      (lambda (request context) (declare (ignore request context)) (podresources-list manager dra)))
+                                      (lambda (request context) (declare (ignore request context))
+                                        (call-counting-podresources-endpoint "list" (lambda () (podresources-list manager dra)))))
                                (list "Get" 'pr::get-pod-resources-request 'pr::get-pod-resources-response
-                                     (lambda (request context) (declare (ignore context)) (podresources-get manager dra request)))
+                                     (lambda (request context) (declare (ignore context))
+                                       (call-counting-podresources-endpoint "get" (lambda () (podresources-get manager dra request)))))
                                (list "GetAllocatableResources" 'pr::allocatable-resources-request 'pr::allocatable-resources-response
-                                     (lambda (request context) (declare (ignore request context)) (podresources-allocatable manager)))))
+                                     (lambda (request context) (declare (ignore request context))
+                                       (call-counting-podresources-endpoint "get_allocatable" (lambda () (podresources-allocatable manager)))))))
             (ag-grpc:server-register-handler server (concatenate 'string "/v1.PodResourcesLister/" (first method))
                                            (fourth method) :request-type (second method) :response-type (third method))))))

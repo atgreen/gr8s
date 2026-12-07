@@ -421,6 +421,7 @@ the (namespace claim host-path) of each mounted claim, and the process collector
       (write-prometheus-family out "kubelet_running_pods" "[ALPHA] Number of pods that have a running pod sandbox" "gauge"
                                (list (list nil (first states)))))
     (write-string (kubelet-volume-stats-text volumes) out)
+    (write-string (gr8s.kubelet::podresources-metrics-text) out)
     (when network-metrics (write-string network-metrics out))
     (write-string (process-metrics-text) out)))
 
