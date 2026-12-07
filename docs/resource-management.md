@@ -58,6 +58,12 @@ memory manager, a group isn't shared with Pods pinned to other nodes or other gr
 A Guaranteed Pod's containers are confined to the CPUs and memory of their NUMA
 nodes.
 
+On a node with swap, `--memory-swap-behavior NoSwap`, the default, gives every container
+`memory.swap.max` 0. `LimitedSwap` gives a Burstable container its request's share of the
+node's swap. `--fail-swap-on true` refuses to start a node that has swap, as upstream's
+kubelet does by default. gr8s's default is `false`, because `NoSwap` already keeps
+containers out of swap.
+
 `--memory-manager-policy` is `Static` or `None`. `Static` pins a Guaranteed Pod's memory
 and hugepages as described above. `None` leaves memory alone: the topology manager still
 aligns CPUs and devices, but no memory is reserved on a NUMA node and `cpuset.mems` is not
