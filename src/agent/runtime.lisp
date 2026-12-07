@@ -2864,6 +2864,15 @@ or Gateway listeners did not converge, so the revision is retried."
                 (setf (gethash (slot-value assignment 'gr8s.node.v1::uid)
                                (node-runtime-assigned-versions node-runtime))
                       (slot-value assignment 'gr8s.node.v1::resource-version))))
+            ;; KEP-3756: volumes of Pods this node no longer knows, as after a lost store or a
+            ;; reboot that took their sandboxes, are found on disk and cleaned up.
+            (let ((runtime (node-runtime-runtime node-runtime)))
+              (when (containerd-runtime-p runtime)
+                (ignore-errors
+                 (gr8s.kubelet::cleanup-orphaned-pod-volumes
+                  runtime
+                  (append (mapcar (lambda (assignment) (slot-value assignment 'gr8s.node.v1::uid)) assignments)
+                          (mapcar #'pod-uid (list-pods (node-runtime-store node-runtime))))))))
             (remove-unassigned-pods
              node-runtime assignments
              :on-failure

@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- An agent finds and cleans up the volumes of Pods it no longer knows, for example after a lost store or a reboot that took their sandboxes, as upstream's kubelet cleans up orphaned Pod volumes (KEP-3756). CSI volumes are unpublished from their on-disk records, and the rest are unmounted and removed. Before, they stayed mounted forever.
 - A `sleep` lifecycle hook now stops early when its preStop grace period is cut short or runs out, as upstream's kubelet cancels it (KEP-3960). Before, the hook's thread slept on until its full time had passed.
 - A node's allocatable `ephemeral-storage` is its filesystem less the disk eviction threshold, as upstream's allocatable subtracts the hard `nodefs.available` threshold (KEP-361). Before, allocatable was the whole filesystem, so the scheduler could place Pods on space the kubelet then evicted them to reclaim.
 - A Pod with `hostUsers: false` is refused on a runtime handler that its CRI Status says lacks user namespaces, with upstream's message, "can't set `spec.hostUsers: false`, RuntimeClass handler ... does not support user namespaces" (KEP-127). Before, gr8s asked the runtime for a user namespace it couldn't make. A runtime that reports no handlers is still trusted.
