@@ -69,6 +69,130 @@
        object))
     (t input)))
 
+(defparameter +pod-certificate-chain-max-size+ (* 100 1024) "Upstream's MaxCertificateChainSize.")
+
+(defparameter +pod-certificate-terminal-conditions+ '("Issued" "Denied" "Failed"))
+
+(defun pcr-invalid (control &rest arguments)
+  (apply #'core-resource-error 422 "Invalid" control arguments))
+
+(defun pcr-terminal-type (status)
+  "The terminal condition STATUS holds, Issued, Denied or Failed, or NIL."
+  (loop for condition across (gethash "conditions" status #())
+        for type = (gethash "type" condition)
+        when (and (member type +pod-certificate-terminal-conditions+ :test #'equal)
+                  (equal "True" (gethash "status" condition)))
+          return type))
+
+(defun validate-pod-certificate-request-conditions (status)
+  "Upstream's condition rules: only Issued, Denied or Failed, at most one, each True, with a
+reason of upstream's form and a lastTransitionTime."
+  (let ((known 0))
+    (loop for condition across (gethash "conditions" status #())
+          for index from 0
+          for type = (gethash "type" condition)
+          do (unless (member type +pod-certificate-terminal-conditions+ :test #'equal)
+               (pcr-invalid "status.conditions[~D].type: Unsupported value: ~S: supported values: \"Issued\", \"Denied\", \"Failed\"" index type))
+             (when (> (incf known) 1)
+               (pcr-invalid "status.conditions[~D].type: Invalid value: ~S: There may be at most one condition with type \"Issued\", \"Denied\", or \"Failed\"" index type))
+             (unless (equal "True" (gethash "status" condition))
+               (pcr-invalid "status.conditions[~D].status: Unsupported value: ~S: supported values: \"True\"" index (gethash "status" condition)))
+             (let ((reason (gethash "reason" condition)))
+               (unless (and (stringp reason) (<= 1 (length reason) 1024)
+                            (cl-ppcre:scan "^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$" reason))
+                 (pcr-invalid "status.conditions[~D].reason: Invalid value: ~S: a condition reason must start with alphabetic character, optionally followed by a string of alphanumeric characters or '_,:', and must end with an alphanumeric character or '_'" index reason)))
+             (unless (stringp (gethash "lastTransitionTime" condition))
+               (pcr-invalid "status.conditions[~D].lastTransitionTime: Required value: must be set" index)))))
+
+(defun pcr-requested-public-key (spec)
+  "The (algorithm . key bytes) SPEC asks to be certified."
+  (let ((spki (pure-tls::parse-subject-public-key-info
+               (pure-tls::parse-der (coerce (pod-certificate-request-spki spec) '(simple-array (unsigned-byte 8) (*)))))))
+    (cons (getf spki :algorithm) (coerce (getf spki :public-key) '(vector (unsigned-byte 8))))))
+
+(defun validate-pod-certificate-issuance (spec status)
+  "Check an issued STATUS as upstream does: the chain's leaf certifies SPEC's key with sane names,
+its times are the status's, notBefore is near now, its lifetime is at least an hour and at most
+maxExpirationSeconds, beginRefreshAt is at least 10 minutes inside it, and every block is a
+certificate."
+  (let ((chain (gethash "certificateChain" status)))
+    (unless (and (stringp chain) (plusp (length chain)))
+      (pcr-invalid "status.certificateChain: Invalid value: issued certificate chain must contain at least one certificate"))
+    (when (> (length chain) +pod-certificate-chain-max-size+)
+      (pcr-invalid "status.certificateChain: Too long: may not be more than ~D bytes" +pod-certificate-chain-max-size+))
+    (let* ((blocks (handler-case (gr8s.security::csr-pem-blocks (trivial-utf-8:string-to-utf-8-bytes chain))
+                     (error () nil)))
+           (leaf-block (first blocks)))
+      (unless leaf-block
+        (pcr-invalid "status.certificateChain: Invalid value: issued certificate chain must contain at least one certificate"))
+      (unless (every (lambda (block) (equal "CERTIFICATE" (car block))) blocks)
+        (pcr-invalid "status.certificateChain: Invalid value: issued certificate chain must consist entirely of CERTIFICATE PEM blocks"))
+      (let ((leaf (handler-case (pure-tls::parse-certificate (coerce (cdr leaf-block) '(simple-array (unsigned-byte 8) (*))))
+                    (error () (pcr-invalid "status.certificateChain: Invalid value: leaf certificate does not parse as valid X.509")))))
+        (dolist (name (ignore-errors (pure-tls::certificate-dns-names leaf)))
+          (cond ((zerop (length name)) (pcr-invalid "status.certificateChain: Invalid value: leaf certificate should not contain empty DNSName"))
+                ((search ".." name) (pcr-invalid "status.certificateChain: Invalid value: ~S: leaf certificate's DNSName should not contain '..'" name))
+                ((or (char= #\. (char name 0)) (char= #\. (char name (1- (length name)))))
+                 (pcr-invalid "status.certificateChain: Invalid value: ~S: leaf certificate's DNSName should not start or end with '.'" name))))
+        (let ((wanted (pcr-requested-public-key spec))
+              (actual (pure-tls::x509-certificate-subject-public-key-info leaf)))
+          (unless (and (eq (car wanted) (getf actual :algorithm))
+                       (equalp (cdr wanted) (coerce (getf actual :public-key) '(vector (unsigned-byte 8)))))
+            (pcr-invalid "status.certificateChain: Invalid value: leaf certificate was not issued to the requested public key")))
+        (flet ((time-of (field) (let ((text (gethash field status))) (and (stringp text) (gr8s.kube-client::parse-rfc3339 text)))))
+          (let ((not-before (time-of "notBefore")) (not-after (time-of "notAfter")) (refresh (time-of "beginRefreshAt"))
+                (leaf-before (pure-tls::x509-certificate-validity-not-before leaf))
+                (leaf-after (pure-tls::x509-certificate-validity-not-after leaf))
+                (maximum (gethash "maxExpirationSeconds" spec)))
+            (unless not-before (pcr-invalid "status.notBefore: Required value: must be present and consistent with the issued certificate"))
+            (unless not-after (pcr-invalid "status.notAfter: Required value: must be present and consistent with the issued certificate"))
+            (unless refresh (pcr-invalid "status.beginRefreshAt: Required value: must be present and in the range [notbefore+10min, notafter-10min]"))
+            (unless (eql not-before leaf-before)
+              (pcr-invalid "status.notBefore: Invalid value: must be set to the NotBefore time encoded in the leaf certificate"))
+            (unless (<= (abs (- not-before (get-universal-time))) 300)
+              (pcr-invalid "status.notBefore: Invalid value: must be set to within 5 minutes of kube-apiserver's current time"))
+            (unless (eql not-after leaf-after)
+              (pcr-invalid "status.notAfter: Invalid value: must be set to the NotAfter time encoded in the leaf certificate"))
+            (let ((lifetime (- leaf-after leaf-before)))
+              (when (< lifetime 3600)
+                (pcr-invalid "status.certificateChain: Invalid value: leaf certificate lifetime must be >= 1 hour"))
+              (when (and (integerp maximum) (> lifetime maximum))
+                (pcr-invalid "status.certificateChain: Invalid value: leaf certificate lifetime must be <= spec.maxExpirationSeconds (~D)" maximum)))
+            (when (< refresh (+ not-before 600))
+              (pcr-invalid "status.beginRefreshAt: Invalid value: must be at least 10 minutes after status.notBefore"))
+            (when (> refresh (- not-after 600))
+              (pcr-invalid "status.beginRefreshAt: Invalid value: must be at least 10 minutes before status.notAfter"))))
+        (dolist (block (rest blocks))
+          (handler-case (pure-tls::parse-certificate (coerce (cdr block) '(simple-array (unsigned-byte 8) (*))))
+            (error () (pcr-invalid "status.certificateChain: Invalid value: intermediate certificate does not parse as valid X.509"))))))))
+
+(defun validate-pod-certificate-request-status (store existing object)
+  "Validate a status write as upstream's ValidatePodCertificateRequestStatusUpdate does, then
+require the writer to be allowed to \"sign\" for the request's signer, as its status strategy does."
+  (let ((old (gethash "status" existing (core-object)))
+        (new (let ((status (gethash "status" object))) (if (hash-table-p status) status (core-object))))
+        (spec (gethash "spec" existing)))
+    (validate-pod-certificate-request-conditions new)
+    (cond
+      ((pcr-terminal-type old)
+       (unless (core-json-equal-p old new)
+         (pcr-invalid "status: Invalid value: immutable after PodCertificateRequest is issued, denied, or failed")))
+      ((member (pcr-terminal-type new) '("Denied" "Failed") :test #'equal)
+       (unless (loop for field being the hash-keys of new always (equal field "conditions"))
+         (pcr-invalid "status: Invalid value: non-condition status fields must be empty when denying or failing the PodCertificateRequest")))
+      ((equal "Issued" (pcr-terminal-type new)) (validate-pod-certificate-issuance spec new))
+      ((not (core-json-equal-p old new))
+       (pcr-invalid "status: Invalid value: status is immutable unless transitioning to \"Issued\", \"Denied\", or \"Failed\"")))
+    (unless (core-json-equal-p old new)
+      (let* ((identity (gr8s.resources::request-api-identity))
+             (signer (gethash "signerName" spec))
+             (domain (subseq signer 0 (or (position #\/ signer) (length signer)))))
+        (unless (or (gr8s.resources::service-account-authorized-p store identity "sign" "certificates.k8s.io" "signers" signer nil)
+                    (gr8s.resources::service-account-authorized-p store identity "sign" "certificates.k8s.io" "signers"
+                                                  (concatenate 'string domain "/*") nil))
+          (pcr-invalid "spec.signerName: Forbidden: User ~S is not permitted to \"sign\" for signer ~S"
+                       (gr8s.resources::api-identity-username identity) signer))))))
+
 (defun normalize-pod-certificate-request (input namespace name store)
   "Validate a PodCertificateRequest written in either served version and store it
    as v1. The spec is immutable and a write to the main resource keeps the stored
@@ -114,6 +238,9 @@
                 (setf (gethash field spec) value))))
           (unless (core-json-equal-p stored spec)
             (core-resource-error 422 "Invalid" "PodCertificateRequest spec: Invalid value: field is immutable")))))
+    ;; A status write is held to upstream's rules and its writer's "sign" permission.
+    (when (and *typed-api-status-write* existing)
+      (validate-pod-certificate-request-status store existing object))
     ;; Only an API request is held to that; in-process writers set status directly.
     (when (and *core-resource-view-version* (not *typed-api-status-write*))
       (let ((status (and existing (gethash "status" existing))))
@@ -239,7 +366,10 @@ could have a request made, and signed, for any workload's identity (podster-gcb6
    node-provided public key SPKI-DER and signed by the cluster CA for DURATION."
   (let* ((now (funcall *csr-signer-clock*))
          (ca-expiry (pure-tls::x509-certificate-validity-not-after (cluster-pki-ca-certificate pki)))
-         (not-after (min ca-expiry (+ now duration)))
+         ;; Backdated for clock skew, but no longer-lived than DURATION, which upstream
+         ;; holds to spec.maxExpirationSeconds.
+         (not-before (- now 300))
+         (not-after (min ca-expiry (+ not-before duration)))
          (algorithm (pure-tls/acme::encode-sequence
                      (pure-tls/acme::encode-oid pure-tls/acme::*oid-ecdsa-with-sha256*)))
          (extensions
@@ -260,14 +390,14 @@ could have a request made, and signed, for any workload's identity (podster-gcb6
                  (pure-tls/acme::encode-context-tag 0 (pure-tls/acme::encode-integer 2))
                  (pure-tls/acme::encode-integer (random-positive-serial)) algorithm
                  (csr-ca-subject-der pki)
-                 (pure-tls/acme::encode-validity (- now 300) not-after)
+                 (pure-tls/acme::encode-validity not-before not-after)
                  (pure-tls/acme::encode-sequence) ; empty subject: identity is the SAN
                  spki-der
                  (pure-tls/acme::encode-x509-extensions extensions))))
        (pure-tls/acme::wrap-pem "CERTIFICATE"
          (pure-tls/acme::encode-sequence tbs algorithm
            (pure-tls/acme::encode-bit-string (ecdsa-sign-der (cluster-pki-ca-private-key pki) tbs)))))
-     (- now 300) not-after)))
+     not-before not-after)))
 
 (defun pod-certificate-ca-pem (pki)
   "The cluster CA certificate as PEM, appended to a pod leaf to complete its chain."

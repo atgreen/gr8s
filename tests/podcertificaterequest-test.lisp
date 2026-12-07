@@ -140,3 +140,37 @@
       (is (equalp (pure-tls/acme::encode-ec-public-key public-key)
                   (gr8s.security::parsed-certificate-request-spki-der parsed))))))
 
+
+;; KEP-4317: status writes are validated as upstream validates them, and need "sign" permission.
+(test pod-certificate-request-status-writes-are-validated-and-need-sign-permission
+  (with-temporary-store (store path)
+    (values path)
+    (flet ((refusal (old new &optional identity)
+             (let ((gr8s.resources::*authenticated-api-identity*
+                     (or identity (gr8s.resources::make-api-user-identity :username "system:admin" :groups #("system:masters")))))
+               (handler-case (progn (gr8s.controllers::validate-pod-certificate-request-status
+                                     store
+                                     (gr8s.resources::core-object "spec" (gr8s.resources::core-object "signerName" "example.com/signer")
+                                                                  "status" old)
+                                     (gr8s.resources::core-object "status" new))
+                                    nil)
+                 (kubernetes-error (condition) (gr8s.model::kubernetes-error-message condition)))))
+           (condition (type &rest extra)
+             (apply #'gr8s.resources::core-object "type" type "status" "True" "reason" "Because" "message" "m"
+                    "lastTransitionTime" "2026-12-07T00:00:00Z" extra))
+           (status (&rest fields) (apply #'gr8s.resources::core-object fields)))
+      (let ((denied (status "conditions" (vector (condition "Denied")))))
+        ;; Denying is a status of conditions alone.
+        (is (null (refusal (status) denied)))
+        (is (search "non-condition status fields must be empty"
+                    (refusal (status) (status "conditions" (vector (condition "Failed")) "notAfter" "2026-12-08T00:00:00Z"))))
+        ;; Only the known types, one of them, each True, with a reason of upstream's form.
+        (is (search "Unsupported value: \"Approved\"" (refusal (status) (status "conditions" (vector (condition "Approved"))))))
+        (is (search "at most one condition" (refusal (status) (status "conditions" (vector (condition "Denied") (condition "Failed"))))))
+        (is (search "a condition reason must start" (refusal (status) (status "conditions" (vector (condition "Denied" "reason" "no good"))))))
+        ;; Once terminal, the status stays as it is; before, it changes only by becoming terminal.
+        (is (search "immutable after PodCertificateRequest is issued, denied, or failed" (refusal denied (status))))
+        (is (search "status is immutable unless transitioning" (refusal (status) (status "notAfter" "2026-12-08T00:00:00Z"))))
+        ;; Writing it needs "sign" for the signer, or its domain's wildcard.
+        (is (search "is not permitted to \"sign\" for signer \"example.com/signer\""
+                    (refusal (status) denied (gr8s.resources::make-api-user-identity :username "mallory" :groups #("system:authenticated")))))))))
