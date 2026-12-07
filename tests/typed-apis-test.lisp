@@ -1103,3 +1103,48 @@
                         "validations" (vector (validation "variables.mode == params.data.mode"
                                                           "messageExpression" "'mode is ' + variables.mode"))
                         "auditAnnotations" (vector (gr8s.resources::core-object "key" "k" "valueExpression" "object.data.mode")))))))
+
+;; KEP-3962: as upstream validates a MutatingAdmissionPolicy, it needs a resource rule, may match
+;; only operations that can be mutated, and its expressions are compiled when it is written.
+(test mutating-admission-policies-are-validated-and-compiled-when-written
+  (with-typed-http (store)
+    (values store)
+    (flet ((policy (name &key (operations #("CREATE" "UPDATE")) (rules t) conditions
+                              (mutation (gr8s.resources::core-object
+                                         "patchType" "ApplyConfiguration"
+                                         "applyConfiguration" (gr8s.resources::core-object
+                                                               "expression" "Object{ metadata: Object.metadata{ labels: {'a': 'b'} } }"))))
+             (let ((spec (gr8s.resources::core-object
+                          "matchConstraints" (gr8s.resources::core-object
+                                              "resourceRules" (if rules
+                                                                  (vector (gr8s.resources::core-object
+                                                                           "operations" operations "apiGroups" #("")
+                                                                           "apiVersions" #("v1") "resources" #("configmaps")))
+                                                                  #()))
+                          "mutations" (vector mutation))))
+               (when conditions (setf (gethash "matchConditions" spec) conditions))
+               (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" name) "spec" spec))))
+      (flet ((refused (object text)
+               (let ((status (typed-check 422 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicies"
+                                          :method :post :object object)))
+                 (is (search text (gethash "message" status)) "~A in ~A" text (gethash "message" status)))))
+        (refused (policy "delete" :operations #("CREATE" "DELETE"))
+                 "operations: Unsupported value: \"DELETE\"")
+        (refused (policy "no-rules" :rules nil) "spec.matchConstraints.resourceRules: Required value")
+        (refused (policy "bad-apply" :mutation (gr8s.resources::core-object
+                                                "patchType" "ApplyConfiguration"
+                                                "applyConfiguration" (gr8s.resources::core-object "expression" "Object{")))
+                 "spec.mutations[0].applyConfiguration.expression: Invalid value")
+        (refused (policy "bad-patch" :mutation (gr8s.resources::core-object
+                                                "patchType" "JSONPatch"
+                                                "jsonPatch" (gr8s.resources::core-object "expression" "[JSONPatch{op: 'add', path: params.p}]")))
+                 "spec.mutations[0].jsonPatch.expression: Invalid value")
+        (refused (policy "bad-condition" :conditions (vector (gr8s.resources::core-object "name" "c" "expression" "'x'")))
+                 "spec.matchConditions[0].expression"))
+      (typed-check 201 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicies" :method :post
+        :object (policy "fine" :operations #("*")))
+      (typed-check 201 "/apis/admissionregistration.k8s.io/v1/mutatingadmissionpolicies" :method :post
+        :object (policy "patch" :mutation (gr8s.resources::core-object
+                                           "patchType" "JSONPatch"
+                                           "jsonPatch" (gr8s.resources::core-object
+                                                        "expression" "[JSONPatch{op: 'add', path: '/data/x', value: 'y'}]")))))))

@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A MutatingAdmissionPolicy is validated when it is written, as upstream validates it (KEP-3962). It needs at least one resource rule and may match only `*`, CREATE, UPDATE and CONNECT, and its match conditions, variables and mutation expressions are compiled. A policy that fails is refused, where before it was stored and failed each matching request.
 - A ValidatingAdmissionPolicy's CEL expressions are compiled when the policy is written, as upstream does (KEP-3488). A policy with an expression that doesn't parse, refers to an undeclared variable (such as `params` without a `paramKind`) or has the wrong result type is refused with a `compilation failed` error on its field. Before, such a policy was stored and then failed every matching request.
 - In-place Pod resize no longer lowers a memory limit to or below what the container, or the Pod, is using (KEP-1287). As upstream does, the resize stays in progress with a `PodResizeInProgress` condition with reason `Error` and upstream's message, and goes ahead once usage drops. Before, the lower limit was applied and could OOM-kill the container. A failed CRI update now reports the same condition instead of failing the Pod's sync.
 - PodCertificateRequest status writes are validated as upstream validates them (KEP-4317), and the writer needs `sign` permission for the request's signer. The built-in signer's certificates no longer outlive `spec.maxExpirationSeconds`: their five-minute backdating counted on top of the lifetime.
