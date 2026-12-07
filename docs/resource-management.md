@@ -58,6 +58,19 @@ memory manager, a group isn't shared with Pods pinned to other nodes or other gr
 A Guaranteed Pod's containers are confined to the CPUs and memory of their NUMA
 nodes.
 
+`--memory-manager-policy` is `Static` or `None`. `Static` pins a Guaranteed Pod's memory
+and hugepages as described above. `None` leaves memory alone: the topology manager still
+aligns CPUs and devices, but no memory is reserved on a NUMA node and `cpuset.mems` is not
+set. gr8s's default is `Static`, so memory is pinned whenever a topology policy is set.
+Upstream's kubelet defaults to `None`.
+
+`--reserved-memory` keeps memory and hugepages on each NUMA node for the system, in
+upstream's format: `0:memory=1Gi,hugepages-2Mi=64Mi;1:memory=1Gi`. Give the flag more
+than once and the reservations add up. A reservation comes out of that node's capacity
+before any Pod is placed. One naming a missing node, or larger than the node, stops the
+agent from starting. Unlike upstream, gr8s doesn't check that the total equals the
+kube-reserved, system-reserved and eviction amounts.
+
 `--topology-manager-scope` is `container` by default, as upstream's is.
 - **`container`:** each container, init containers first, gets its own placement from
   the managers' hints for it alone, so one Pod's containers may sit on different NUMA

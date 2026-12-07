@@ -249,7 +249,7 @@ work list is: security, then silent misbehaviour, then completeness and observab
 | G22 | [3257](https://kep.k8s.io/3257) | The `kubernetes.io/kube-apiserver-serving` ClusterTrustBundle; projections deduplicate certificates | `src/resources/` | S | done |
 | G23 | [5055](https://kep.k8s.io/5055) | DeviceTaintRule `EvictionInProgress` status | `src/resources/` | S | done |
 | G24 | [127](https://kep.k8s.io/127) | Refuse a `hostUsers: false` Pod on a node whose handler lacks `userNamespaces` | `src/controllers/scheduler.lisp` | S | done (refused by the kubelet, as upstream, not the scheduler) |
-| G25 | [1769](https://kep.k8s.io/1769) | `--memory-manager-policy` and `--reserved-memory`: per-NUMA capacity less system reservations | `src/kubelet/resource-manager.lisp` | M | open |
+| G25 | [1769](https://kep.k8s.io/1769) | `--memory-manager-policy` and `--reserved-memory`: per-NUMA capacity less system reservations | `src/kubelet/resource-manager.lisp` | M | done (default left Static: maintainer decision) |
 | G26 | [361](https://kep.k8s.io/361) | Ephemeral-storage allocatable less a reservation | `src/kubelet/` | S | open |
 | G27 | [2400](https://kep.k8s.io/2400) | `failSwapOn`: a node with swap refuses to start unless told otherwise | `src/server/main.lisp` | S | open |
 | G28 | [740](https://kep.k8s.io/740) | External token signer: abstract socket names and ES512 keys | `src/resources/external-jwt-signer.lisp`, `src/protocol/grpc-unix.lisp` | S | open |
@@ -657,7 +657,7 @@ Not counted here:
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [1769](https://kep.k8s.io/1769) | Memory manager | With `--topology-manager-policy single-numa-node`, `src/kubelet/resource-manager.lisp` `plan-node-pod-resources` places a Pod's memory and hugepages on one NUMA node with its CPUs and devices, sets CRI `cpuset_mems`, and refuses with `TopologyAffinityError` when nothing fits. Only Guaranteed Pods are pinned; others get a NUMA node only to align their plugin devices. **Tests:** `resource-manager-test.lisp` `numa-devices-cpus-memory-and-hugepages-share-one-affinity`, `only-guaranteed-pods-are-pinned-to-a-numa-node`. | No `--memory-manager-policy` or `--reserved-memory`; per-NUMA capacity ignores system reservations and the eviction threshold. Memory may be pinned to a group of NUMA nodes since W71. |
+| [1769](https://kep.k8s.io/1769) | Memory manager | With `--topology-manager-policy single-numa-node`, `src/kubelet/resource-manager.lisp` `plan-node-pod-resources` places a Pod's memory and hugepages on one NUMA node with its CPUs and devices, sets CRI `cpuset_mems`, and refuses with `TopologyAffinityError` when nothing fits. Only Guaranteed Pods are pinned; others get a NUMA node only to align their plugin devices. **Tests:** `resource-manager-test.lisp` `numa-devices-cpus-memory-and-hugepages-share-one-affinity`, `only-guaranteed-pods-are-pinned-to-a-numa-node`. `--memory-manager-policy` (`Static`, gr8s's default, or `None`, which pins no memory) and `--reserved-memory` in upstream's format, taken out of each NUMA node's memory and hugepages (`parse-reserved-memory`, `apply-reserved-memory`; `reserved-memory-and-the-memory-manager-policy`, `memory-manager-flags-are-parsed-as-upstream`). | gr8s defaults to `Static` where upstream defaults to `None` (kept, so existing single-numa-node nodes keep their memory pinning; a maintainer decision). The reservations aren't checked against kube-reserved, system-reserved and the eviction threshold, which gr8s has no flags for. |
 
 ### Missing
 

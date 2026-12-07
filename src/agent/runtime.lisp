@@ -761,7 +761,7 @@ The v1 socket LB remains active; a validated grant can release v2 tables."
                                dns-forward-rules dns-serve-zones
                                (cpu-manager-policy "none") reserved-cpus
                                (topology-manager-policy "none") (topology-manager-scope "container")
-                               topology-manager-policy-options)
+                               topology-manager-policy-options (memory-manager-policy "Static") reserved-memory)
   "Build and return a NODE-RUNTIME for STATE-DIRECTORY, opening its local desired-state
 store (watch journal disabled, since the control plane serves every watch) and wiring in
 RUNTIME and MANAGER. Replays any persisted node network -- applied or pending -- and
@@ -808,6 +808,7 @@ START-NODE-RUNTIME does that."
                             :topology-scope topology-manager-scope
                             :topology-policy-options topology-manager-policy-options
                             :reserved-cpus reserved-cpus :devices devices :runtime runtime :store store
+                            :memory-policy memory-manager-policy :reserved-memory reserved-memory
                             :cpu-state-path (merge-pathnames "cpu_manager_state" (gr8s.runtime.containerd:containerd-runtime-kubelet-root runtime)))))
             (setf (node-runtime-resource-manager node-runtime) resources
                   (gr8s.runtime.containerd:containerd-runtime-resource-prepare-function runtime)
