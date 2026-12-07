@@ -186,9 +186,13 @@ before the node reported it, counts the sandbox networked while the Pod has an I
                   (when (and reported (stringp (gethash "status" reported)))
                     (condition type (gethash "status" reported)
                                (gethash "reason" reported) (gethash "message" reported)))))
-              (let ((pending (find-pod-condition incoming "PodResizePending")))
+              (let ((pending (find-pod-condition incoming "PodResizePending"))
+                    (failed (find-pod-condition incoming "PodResizeInProgress")))
                 (cond (pending
                        (condition "PodResizePending" "True" (gethash "reason" pending) (gethash "message" pending)))
+                      ;; A failed in-place resize, as upstream's kubelet reports it.
+                      ((and failed (equal "Error" (gethash "reason" failed)))
+                       (condition "PodResizeInProgress" "True" "Error" (gethash "message" failed)))
                       ((pod-resize-in-progress-p pod status)
                        (condition "PodResizeInProgress" "True"))))))
           (setf conditions (coerce (nreverse conditions) 'vector)

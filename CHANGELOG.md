@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- In-place Pod resize no longer lowers a memory limit to or below what the container, or the Pod, is using (KEP-1287). As upstream does, the resize stays in progress with a `PodResizeInProgress` condition with reason `Error` and upstream's message, and goes ahead once usage drops. Before, the lower limit was applied and could OOM-kill the container. A failed CRI update now reports the same condition instead of failing the Pod's sync.
 - PodCertificateRequest status writes are validated as upstream validates them (KEP-4317), and the writer needs `sign` permission for the request's signer. The built-in signer's certificates no longer outlive `spec.maxExpirationSeconds`: their five-minute backdating counted on top of the lifetime.
 - A node writes only its own ResourceSlices (KEP-4381), as upstream's node authorizer and NodeRestriction admission allow. A node identity may create slices, but only with its own `spec.nodeName`; it may get, update, patch and delete only the slices that name it.
 - ResourceClaim status writes are authorized as upstream's granular status authorization does (KEP-4817). A changed allocation or `reservedFor` needs `resourceclaims/binding`. Changed `status.devices` entries need `resourceclaims/driver` for each driver, with the `associated-node:` or `arbitrary-node:` verb. Before, any writer of `resourceclaims/status` could set any driver's entries.
