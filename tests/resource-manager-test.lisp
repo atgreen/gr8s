@@ -231,6 +231,9 @@
            (socket (merge-pathnames "pod-resources/kubelet.sock" path))
            (server (gr8s.kubelet::start-podresources-server manager nil :path socket))
            (channel (gr8s.protocol::make-unix-grpc-channel (namestring socket) :timeout 5)))
+      ;; The server's threads count into the global table.
+      (bt:with-lock-held (gr8s.kubelet::*podresources-endpoint-counts-lock*)
+        (clrhash gr8s.kubelet::*podresources-endpoint-counts*))
       (unwind-protect
            (progn
              (is (= #o600 (logand #o777 (sb-posix:stat-mode (sb-posix:stat socket)))))
@@ -244,6 +247,15 @@
                           (ag-grpc:grpc-status-error (error) (ag-grpc:grpc-status-error-code error)))))
                (is (= 0 (ag-grpc:call-status list)))
                (is (= 5 get)))
+             ;; KEP-3695: each call counts as a request, and the failed Get as an error.
+             (let ((text (gr8s.kubelet::podresources-metrics-text)))
+               (is (search (format nil "kubelet_pod_resources_endpoint_requests_total{server_api_version=\"v1\"} 2~%") text))
+               (is (search (format nil "kubelet_pod_resources_endpoint_requests_list{server_api_version=\"v1\"} 1~%") text))
+               (is (search (format nil "kubelet_pod_resources_endpoint_requests_get{server_api_version=\"v1\"} 1~%") text))
+               (is (search (format nil "kubelet_pod_resources_endpoint_errors_get{server_api_version=\"v1\"} 1~%") text))
+               (is (search "# TYPE kubelet_pod_resources_endpoint_errors_get counter" text))
+               (is-false (search "errors_list" text))
+               (is-false (search "get_allocatable" text)))
              (gr8s.kubelet::stop-local-resource-server server)
              (is-false (probe-file socket))
              (is-false (gr8s.kubelet::local-resource-server-workers server)))

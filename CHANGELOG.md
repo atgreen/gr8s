@@ -37,6 +37,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- PodResources endpoint metrics (KEP-3695): the kubelet's `/metrics` carries upstream's `kubelet_pod_resources_endpoint_requests_total`, `_requests_list`, `_requests_get`, `_requests_get_allocatable` and the matching `_errors_*` counters by `server_api_version`, counted as the `List`, `Get` and `GetAllocatableResources` calls are served (G34c).
 - Deprecated API metrics (KEP-1693): a request for a deprecated CRD version or for `certificates.k8s.io/v1beta1` PodCertificateRequest (deprecated in v1.37, removed in v1.40) sets `apiserver_requested_deprecated_apis` and the `k8s.io/deprecated` and `k8s.io/removed-release` audit annotations; the v1beta1 request also gets upstream's deprecation warning (G34b).
 - The kubelet serves `/metrics/slis` (KEP-3466): `kubernetes_healthcheck` and `kubernetes_healthchecks_total` for its `/healthz` checks (`ping`, `log`, `syncloop`), recorded each time `/healthz` runs them, as upstream's kubelet does (G34a).
 - Kubelet tracing (KEP-2831): each authorized request to the kubelet's HTTP server is a SERVER span named for its method and route (`GET /pods`, `GET /logs/{logpath:*}`), as upstream's otelrestful filter starts one, joining the caller's `traceparent`; a pass over a Pod whose containers have stopped for good is a `syncTerminatedPod` span (G33).
