@@ -222,3 +222,11 @@ is undefined". Qualify cross-package calls by habit, and run the tests that exer
 When a change adds validation to a resource, run every test file that writes it
 (`grep -ln RESOURCE tests/`), not just the area's suite: #939's status validation broke
 `csr-api-test.lisp`, whose status write had no terminal condition.
+
+## Branch names can collide with old remote branches
+Check `git ls-remote --heads origin NAME` before creating a branch. #942 reused the name of
+a stale remote branch: the push was refused, the pull request opened on the old branch, and
+its merge carried only a CHANGELOG move. Stop on a refused push rather than going on to merge.
+
+## CHANGELOG entries are list items
+Start each entry file with `- `; the helper adds the text as given.
