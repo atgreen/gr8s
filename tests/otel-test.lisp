@@ -578,3 +578,49 @@ collected in SPANS rather than exported."
     (is (equal (list "k8s.io/kubernetes/pkg/kubelet" gr8s.otel::+otelgrpc-instrumentation-scope+)
                (mapcar (lambda (scope) (gr8s.otlp.trace.v1::name (gr8s.otlp.trace.v1::scope scope))) scopes)))
     (is (equal '(1 1) (mapcar (lambda (scope) (length (gr8s.otlp.trace.v1::spans scope))) scopes)))))
+
+;; KEP-647: a webhook call is a child span of the request's, upstream's "Call validating webhook"
+;; or "Call mutating webhook", and the webhook gets that span's traceparent.
+(test webhook-calls-are-child-spans-that-pass-the-trace-on
+  (let* ((spans '())
+         (gr8s.otel::*apiserver-span-queue*
+           (gr8s.otel::make-otel-queue "test spans" (lambda (batch) (setf spans (append spans batch)) t)))
+         (parent (gr8s.otel::%make-span :trace-id "0af7651916cd43dd8448eb211c80319c" :span-id "b7ad6b7169203331"
+                                        :sampled-p t :name "KubernetesAPI" :start-ns 0))
+         (sent nil)
+         (attributes (gr8s.apiserver::make-admission-attributes
+                      :operation "CREATE" :plural "configmaps" :namespace "alpha" :name "x" :uid "uid-1")))
+    (with-replaced-functions ((gr8s.apiserver::admission-https-post
+                               (lambda (&rest arguments &key traceparent &allow-other-keys)
+                                 (declare (ignore arguments))
+                                 (setf sent traceparent)
+                                 (values 200 (trivial-utf-8:string-to-utf-8-bytes "{\"response\":{\"allowed\":true}}")))))
+      (gr8s.apiserver::call-admission-webhook-traced
+       nil nil (gr8s.resources::core-object "name" "check.example.com" "timeoutSeconds" 5
+                                            "clientConfig" (gr8s.resources::core-object "url" "https://webhook.example.com/check"))
+       "{}" attributes nil parent))
+    (let ((span (loop repeat 100
+                      for found = (find "Call validating webhook"
+                                        (append spans (gr8s.otel::otel-queue-items gr8s.otel::*apiserver-span-queue*))
+                                        :test #'equal :key #'gr8s.otel::span-name)
+                      when found return found
+                      do (sleep 0.1))))
+      (is-true span)
+      (when span
+        (is (equal "0af7651916cd43dd8448eb211c80319c" (gr8s.otel::span-trace-id span)))
+        (is (equal "b7ad6b7169203331" (gr8s.otel::span-parent-span-id span)))
+        (is (equal "check.example.com" (cdr (assoc "webhook" (gr8s.otel::span-attributes span) :test #'equal))))
+        (is (equal "CREATE" (cdr (assoc "operation" (gr8s.otel::span-attributes span) :test #'equal))))
+        (is (equal (format nil "00-0af7651916cd43dd8448eb211c80319c-~A-01" (gr8s.otel::span-span-id span)) sent))))
+    ;; An untraced request starts no span and sends no traceparent.
+    (setf sent :unset)
+    (with-replaced-functions ((gr8s.apiserver::admission-https-post
+                               (lambda (&rest arguments &key traceparent &allow-other-keys)
+                                 (declare (ignore arguments))
+                                 (setf sent traceparent)
+                                 (values 200 (trivial-utf-8:string-to-utf-8-bytes "{}")))))
+      (gr8s.apiserver::call-admission-webhook-traced
+       nil nil (gr8s.resources::core-object "name" "check.example.com" "timeoutSeconds" 5
+                                            "clientConfig" (gr8s.resources::core-object "url" "https://webhook.example.com/check"))
+       "{}" attributes nil nil))
+    (is (null sent))))

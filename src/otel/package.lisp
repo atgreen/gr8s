@@ -12,6 +12,9 @@
    #:start-server-span
    #:start-apiserver-span
    #:end-apiserver-span
+   #:*apiserver-current-span*
+   #:start-apiserver-child-span
+   #:end-apiserver-child-span
    #:load-tracing-configuration-file
    #:span-trace-id
    #:span-sampled-p

@@ -37,6 +37,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- API server tracing follows a request into admission webhooks and aggregated APIs (KEP-647). Each webhook call is a child span, "Call validating webhook" or "Call mutating webhook", with upstream's attributes, and the webhook receives that span's `traceparent`. An aggregated API server receives the request span's `traceparent`, so both join the caller's trace.
 - A Node's `status.volumesAttached` lists the CSI volumes attached to it, as upstream's attach/detach controller keeps it (KEP-3756). Each entry is named `kubernetes.io/csi/DRIVER^HANDLE`, and the list is recomputed from the VolumeAttachments that report the volume attached.
 - `--service-account-signing-endpoint` takes an abstract Unix socket, `@name`, as upstream does (KEP-740). An external signer's P-521 keys verify ES512 tokens and are published as P-521 keys in the OIDC JWKS. External OIDC issuers' P-521 keys verify ES512 tokens too.
 - `gr8s serve` and `gr8s agent` take `--fail-swap-on true`, which refuses to start a node that has swap, with upstream's message (KEP-2400). The default stays `false`, because `NoSwap` already gives containers no swap.
