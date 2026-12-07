@@ -1092,3 +1092,65 @@
         (is-true (gr8s.kubelet::reconcile-pod-level-resources runtime pod state)))
       (is (equal (list (list :container "main-1" (* 128 1024 1024)) (list :sandbox "sandbox-1")) (reverse calls)))
       (is (equal "2" (gethash "cpu" (gethash "limits" (gethash "appliedPodResources" state))))))))
+
+;; KEP-1287: as upstream's kubelet, a memory limit isn't lowered to or below what the container
+;; uses; the resize stays in progress with reason Error, and goes ahead once usage allows.
+(test a-memory-limit-is-not-lowered-below-usage-and-the-resize-reports-error
+  (with-temporary-store (store directory)
+    (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+           (pod (gap-resized-pod store (gap-resources "100m" "20Mi")))
+           (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root directory))
+           (usage (* 15 1024 1024))
+           (gr8s.kubelet::*pod-container-memory-usage* (lambda (runtime pod)
+                                                         (declare (ignore runtime pod))
+                                                         (list (cons "main" usage))))
+           (updates nil))
+      (with-lifecycle-cri (fixture pod nil)
+        (with-replaced-functions ((gr8s.kubelet::cri-update-container-resources
+                                   (lambda (socket id resources &rest options)
+                                     (declare (ignore socket options))
+                                     (push (list id (gr8s.cri.v1::memory-limit-in-bytes resources)) updates))))
+          (gr8s.runtime::runtime-ensure runtime pod)
+          (let* ((object (gr8s.apiserver::copy-json-object (pod-to-object pod)))
+                 (container (aref (gethash "containers" (gethash "spec" object)) 0)))
+            (setf (gethash "resources" container) (gap-resources "100m" "10Mi"))
+            (let ((resized (let ((gr8s.model::*pod-resize-update* t))
+                             (update-pod store (parse-pod object) (pod-resource-version pod)))))
+              (flet ((reconcile ()
+                       (gr8s.runtime::runtime-reconcile-containers runtime resized (runtime-observe runtime (pod-uid pod)))
+                       (find "PodResizeInProgress"
+                             (gethash "conditions" (gr8s.runtime::runtime-pod-status (runtime-observe runtime (pod-uid pod))) #())
+                             :test #'equal :key (lambda (condition) (gethash "type" condition)))))
+                (let ((condition (reconcile)))
+                  (is (null updates) "not lowered below usage")
+                  (is (equal "Error" (and condition (gethash "reason" condition))))
+                  (is (equal (format nil "cannot decrease memory limits: attempting to set container \"main\" memory limit (~D) below current usage (~D)"
+                                     (* 10 1024 1024) usage)
+                             (and condition (gethash "message" condition)))))
+                ;; Once usage is under the new limit, the resize is carried out and the error goes.
+                (setf usage (* 5 1024 1024))
+                (is (null (reconcile)))
+                (is (equal (list (list "main-0" (* 10 1024 1024))) updates))))))))))
+
+(test a-failed-in-place-update-reports-resize-error
+  (with-temporary-store (store directory)
+    (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+           (pod (gap-resized-pod store (gap-resources "100m" "10Mi")))
+           (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root directory)))
+      (with-lifecycle-cri (fixture pod nil)
+        (with-replaced-functions ((gr8s.kubelet::cri-update-container-resources
+                                   (lambda (&rest arguments)
+                                     (declare (ignore arguments))
+                                     (error "UpdateContainerResources failed: cgroup busy"))))
+          (gr8s.runtime::runtime-ensure runtime pod)
+          (let* ((object (gr8s.apiserver::copy-json-object (pod-to-object pod)))
+                 (container (aref (gethash "containers" (gethash "spec" object)) 0)))
+            (setf (gethash "resources" container) (gap-resources "200m" "20Mi"))
+            (let ((resized (let ((gr8s.model::*pod-resize-update* t))
+                             (update-pod store (parse-pod object) (pod-resource-version pod)))))
+              (gr8s.runtime::runtime-reconcile-containers runtime resized (runtime-observe runtime (pod-uid pod)))
+              (let ((condition (find "PodResizeInProgress"
+                                     (gethash "conditions" (gr8s.runtime::runtime-pod-status (runtime-observe runtime (pod-uid pod))) #())
+                                     :test #'equal :key (lambda (condition) (gethash "type" condition)))))
+                (is (equal "Error" (and condition (gethash "reason" condition))))
+                (is (search "cgroup busy" (gethash "message" condition "")))))))))))

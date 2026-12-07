@@ -168,10 +168,11 @@ under which Always restarts a failed init container as OnFailure does."
 (defun apply-init-container-observation (observed state)
   "Separate actual init exits and keep application statuses waiting until all init work succeeds."
   ;; The control plane turns this report into the Pod's own condition.
-  (when (and observed (gethash "resizePending" state))
-    (setf (gethash "conditions" (runtime-pod-status observed))
-          (concatenate 'vector (gethash "conditions" (runtime-pod-status observed) #())
-                       (vector (copy-core-object (gethash "resizePending" state))))))
+  (dolist (key '("resizePending" "resizeError"))
+    (when (and observed (gethash key state))
+      (setf (gethash "conditions" (runtime-pod-status observed))
+            (concatenate 'vector (gethash "conditions" (runtime-pod-status observed) #())
+                         (vector (copy-core-object (gethash key state)))))))
   (when (and observed (gethash "initDeclarations" state))
     (let* ((status (runtime-pod-status observed))
            (all (concatenate 'vector (gethash "containerStatuses" status #())

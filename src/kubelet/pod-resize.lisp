@@ -309,11 +309,91 @@ always may, since waiting could not help."
            t)
           ((and old (null reason)) (remhash "resizePending" state) t))))
 
+(defun cri-pod-container-memory-usage (runtime pod &key (timeout 30))
+  "(name . bytes) for each of POD's running containers, their memory usage as CRI ListContainerStats
+reports it (usage, else working set), as upstream's kubelet reads it before lowering a limit."
+  (let ((sandbox (containerd-owned-sandbox runtime (pod-uid pod))))
+    (unless sandbox (error "no sandbox for pod ~A" (pod-name pod)))
+    (let ((channel (make-unix-grpc-channel (containerd-runtime-socket-path runtime) :timeout timeout :cri t)))
+      (unwind-protect
+           (multiple-value-bind (response status)
+               (gr8s.cri.v1::runtime-service-list-container-stats
+                (gr8s.cri.v1::make-runtime-service-stub channel)
+                (make-instance 'gr8s.cri.v1::list-container-stats-request
+                               :filter (make-instance 'gr8s.cri.v1::container-stats-filter
+                                                      :pod-sandbox-id (cri-pod-sandbox-info-id sandbox)))
+                :timeout timeout)
+             (ensure-cri-status "ListContainerStats" status)
+             (loop for stats in (gr8s.cri.v1::stats response)
+                   for attributes = (gr8s.cri.v1::attributes stats)
+                   for labels = (and attributes (gr8s.cri.v1::labels attributes))
+                   for metadata = (and attributes (gr8s.cri.v1::metadata attributes))
+                   for name = (or (cdr (assoc +gr8s-container-label+ labels :test #'string=))
+                                  (and metadata (gr8s.cri.v1::name metadata)))
+                   for memory = (gr8s.cri.v1::memory stats)
+                   for bytes = (and memory (or (cri-optional-value (gr8s.cri.v1::usage-bytes memory))
+                                               (cri-optional-value (gr8s.cri.v1::working-set-bytes memory))))
+                   when (and name bytes) collect (cons name bytes)))
+        (ag-grpc:channel-close channel)))))
+
+(defvar *pod-container-memory-usage* 'cri-pod-container-memory-usage
+  "A function of (runtime pod) giving (name . bytes) for POD's running containers' memory usage.")
+
+(defun resources-memory-limit (resources)
+  "The memory limit in RESOURCES, in bytes, or NIL."
+  (let ((limit (and (hash-table-p resources) (gethash "memory" (gethash "limits" resources (core-object))))))
+    (and limit (policy-value limit))))
+
+(defun pod-resize-memory-error (runtime pod updates)
+  "Upstream's message when the in-place UPDATES ((name applied desired) ...) or POD's pod-level
+resize would set a memory limit at or below what is in use, else NIL, as upstream's kubelet checks
+before resizing so that no limit goes below usage (which would OOM-kill the container)."
+  (let* ((decreasing (loop for (name applied desired) in updates
+                           for new = (resources-memory-limit desired)
+                           for old = (resources-memory-limit applied)
+                           when (and new (or (null old) (< new old))) collect (cons name new)))
+         (state (load-container-lifecycle-state runtime (pod-uid pod)))
+         (pod-new (resources-memory-limit (gethash "resources" (gethash "spec" (pod-to-object pod)))))
+         (pod-old (multiple-value-bind (applied present) (gethash "appliedPodResources" state)
+                    (if present (resources-memory-limit applied) pod-new)))
+         (pod-decreasing (and pod-new (or (null pod-old) (< pod-new pod-old)))))
+    (when (or decreasing pod-decreasing)
+      (let ((usage (handler-case (funcall *pod-container-memory-usage* runtime pod)
+                     (error () (return-from pod-resize-memory-error
+                                 (format nil "unable to read memory usage for pod \"~A_~A(~A)\""
+                                         (pod-name pod) (pod-namespace pod) (pod-uid pod))))))
+            (errors '()))
+        (when pod-decreasing
+          (let ((total (reduce #'+ usage :key #'cdr :initial-value 0)))
+            (when (>= total pod-new)
+              (push (format nil "attempting to set pod memory limit (~D) below current usage (~D)" pod-new total) errors))))
+        (loop for (name . limit) in decreasing
+              for used = (cdr (assoc name usage :test #'equal))
+              do (cond ((null used) (push (format nil "missing container ~S memory usage" name) errors))
+                       ((>= used limit)
+                        (push (format nil "attempting to set container ~S memory limit (~D) below current usage (~D)"
+                                      name limit used)
+                              errors))))
+        (when errors
+          (setf errors (nreverse errors))
+          (format nil "cannot decrease memory limits: ~:[~A~;[~{~A~^, ~}]~]"
+                  (rest errors) (if (rest errors) errors (first errors))))))))
+
+(defun note-pod-resize-error (state message)
+  "Durably record that an in-place resize failed, as upstream's PodResizeInProgress condition
+with reason Error, or clear it for a NIL MESSAGE; return whether that changed anything."
+  (let ((old (gethash "resizeError" state)))
+    (cond ((and message (not (and old (equal message (gethash "message" old)))))
+           (setf (gethash "resizeError" state) (core-object "type" "PodResizeInProgress" "status" "True"
+                                                             "reason" "Error" "message" message))
+           t)
+          ((and old (null message)) (remhash "resizeError" state) t))))
+
 (defun reconcile-container-updates (runtime pod observed)
   "Carry out changed images and resources for POD's running containers, returning true on any change.
 A node that cannot take a resize keeps the old resources and says why, as PodResizePending."
   (let* ((uid (pod-uid pod)) (state (load-container-lifecycle-state runtime uid)) (changed nil)
-         (reason nil) (message nil) (judged nil))
+         (reason nil) (message nil) (judged nil) (updates '()) (failure nil))
     ;; Running ordinary init containers take new resources too, though not new images.
     (dolist (object (append (pod-probed-container-objects pod)
                             (remove-if (lambda (object) (equal "Always" (gethash "restartPolicy" object)))
@@ -345,12 +425,24 @@ A node that cannot take a resize keeps the old resources and says why, as PodRes
                reason))
             ((container-resize-restart-required-p object applied desired)
              (request-container-update-restart pod state name id) (setf changed t))
-            (t
-             (cri-update-container-resources (containerd-runtime-socket-path runtime) id
-                                             (gr8s.runtime.containerd:containerd-effective-container-resources runtime pod object))
-             (setf (gethash "appliedResources" entry) (copy-core-object desired) changed t))))))
-    (when (and (not reason) (reconcile-pod-level-resources runtime pod state))
-      (setf changed t))
+            (t (push (list name applied desired id object entry) updates))))))
+    ;; As upstream, check every lowered memory limit against usage before changing any, so a
+    ;; resize is never left half done; a refused or failed one reports PodResizeInProgress/Error.
+    (setf updates (nreverse updates))
+    (unless reason
+      (setf failure (pod-resize-memory-error runtime pod (mapcar (lambda (update) (subseq update 0 3)) updates)))
+      (unless failure
+        (handler-case
+            (progn
+              (loop for (nil nil desired id object entry) in updates
+                    do (cri-update-container-resources
+                        (containerd-runtime-socket-path runtime) id
+                        (gr8s.runtime.containerd:containerd-effective-container-resources runtime pod object))
+                       (setf (gethash "appliedResources" entry) (copy-core-object desired) changed t))
+              (when (reconcile-pod-level-resources runtime pod state)
+                (setf changed t)))
+          (error (condition) (setf failure (princ-to-string condition))))))
+    (when (note-pod-resize-error state failure) (setf changed t))
     (when (note-pod-resize-pending state reason message) (setf changed t))
     (when changed (save-container-lifecycle-state runtime uid state))
     changed))
