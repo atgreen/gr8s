@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+PodCertificateRequest status writes are validated as upstream validates them (KEP-4317), and the writer needs `sign` permission for the request's signer. The built-in signer's certificates no longer outlive `spec.maxExpirationSeconds`: their five-minute backdating counted on top of the lifetime.
 A node writes only its own ResourceSlices (KEP-4381), as upstream's node authorizer and NodeRestriction admission allow. A node identity may create slices, but only with its own `spec.nodeName`; it may get, update, patch and delete only the slices that name it.
 ResourceClaim status writes are authorized as upstream's granular status authorization does (KEP-4817). A changed allocation or `reservedFor` needs `resourceclaims/binding`. Changed `status.devices` entries need `resourceclaims/driver` for each driver, with the `associated-node:` or `arbitrary-node:` verb. Before, any writer of `resourceclaims/status` could set any driver's entries.
 A higher-priority Pod preempts a lower-priority Pod holding a ReadWriteOncePod claim it needs, on that Pod's node, as upstream's scheduler does (KEP-2485). Before, the conflict made the node ineligible even for preemption.
