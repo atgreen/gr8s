@@ -318,6 +318,42 @@ have passed since the taint was added."
     (loop for key in (loop for key being the hash-keys of *device-taint-timers* collect key)
           unless (member key live :test #'equal) do (remhash key *device-taint-timers*))))
 
+(defun record-pod-event (store pod type reason message &key (key reason) (component "gr8s") (repeat-seconds 60))
+  "Publish an Event about POD, as a controller's recorder does; repeats of REASON and KEY count
+up, at most once every REPEAT-SECONDS. Call without STORE's lock. A failure is only logged: an
+Event must never stop the controller reporting it."
+  (handler-case
+      (let* ((digest (string-downcase
+                      (subseq (octets-to-hex (ironclad:digest-sequence
+                                              :sha256 (trivial-utf-8:string-to-utf-8-bytes
+                                                       (format nil "~A/~A/~A" (pod-uid pod) reason key))))
+                              0 16)))
+             (prefix (string-right-trim ".-" (subseq (pod-name pod) 0 (min 236 (length (pod-name pod))))))
+             (name (format nil "~A.~A" prefix digest))
+             (now (current-timestamp))
+             (text (subseq message 0 (min 1024 (length message)))))
+        (handler-case
+            (create-core-resource store "events"
+              (core-object "apiVersion" "v1" "kind" "Event" "metadata" (core-object "name" name)
+                           "involvedObject" (core-object "apiVersion" "v1" "kind" "Pod" "namespace" (pod-namespace pod)
+                                                         "name" (pod-name pod) "uid" (pod-uid pod))
+                           "reason" reason "message" text "type" type "count" 1
+                           "firstTimestamp" now "lastTimestamp" now
+                           "source" (core-object "component" component) "reportingComponent" component)
+              (pod-namespace pod))
+          (kubernetes-error (condition)
+            (unless (= 409 (kubernetes-error-status-code condition)) (error condition))
+            (update-core-resource store "events" (pod-namespace pod) name
+              (lambda (old)
+                (let ((last (ignore-errors (pod-deletion-time (gethash "lastTimestamp" old)))))
+                  (when (or (null last) (>= (- (pod-deletion-time now) last) repeat-seconds))
+                    (setf (gethash "count" old) (1+ (gethash "count" old 1))
+                          (gethash "lastTimestamp" old) now
+                          (gethash "message" old) text)))
+                old)))))
+    (error (condition)
+      (format *error-output* "gr8s ~A Event publication failed: ~A~%" component condition))))
+
 (defun reconcile-node-taint-evictions (reconciler &optional (now (funcall *pod-deletion-clock*)))
   "Evict Pods that NoExecute taints no longer allow, forgetting timers of Pods they no longer affect."
   (let* ((store (reconciler-store reconciler))
@@ -345,13 +381,22 @@ have passed since the taint was added."
                         ;; As upstream's taint eviction controller (KEP-3329).
                         (record-pod-disruption-target (reconciler-store reconciler) pod "DeletionByTaintManager"
                                                       "Taint manager: deleting due to NoExecute taint")
+                        (record-pod-event store pod "Normal" "TaintManagerEviction"
+                                          (format nil "Marking for deletion Pod ~A/~A" (pod-namespace pod) (pod-name pod))
+                                          :component "taint-eviction-controller")
                         (delete-controller-pod reconciler (pod-namespace pod) (pod-name pod) "node-lifecycle-controller" :uid (pod-uid pod)))
                     (kubernetes-error (condition)
                       (unless (member (kubernetes-error-status-code condition) '(404 409))
                         (error condition))))))))))))
     (loop for uid in (loop for uid being the hash-keys of timers collect uid)
           unless (member uid live :test #'equal)
-            do (remhash uid timers))))
+            do (remhash uid timers)
+               ;; A Pod still there whose taints no longer evict it has its deletion cancelled.
+               (let ((pod (find uid (list-pods store) :key #'pod-uid :test #'equal)))
+                 (when (and pod (not (deletion-requested-p pod)))
+                   (record-pod-event store pod "Normal" "TaintManagerEviction"
+                                     (format nil "Cancelling deletion of Pod ~A/~A" (pod-namespace pod) (pod-name pod))
+                                     :key "cancel" :component "taint-eviction-controller"))))))
 
 (defun create-node-response (store)
   "Register a Node through the API. No agent stands behind it, so it can never run a Pod."

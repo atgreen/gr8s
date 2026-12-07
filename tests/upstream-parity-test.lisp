@@ -105,7 +105,37 @@
       ;; Evicted: deleting, or already gone, as a Pod no agent holds is.
       (is-true (handler-case (gr8s.kubelet::deletion-requested-p
                               (gr8s.store::get-pod store (pod-namespace pod) (pod-name pod)))
-                 (gr8s.model:kubernetes-error (condition) (= 404 (gr8s.model:kubernetes-error-status-code condition))))))))
+                 (gr8s.model:kubernetes-error (condition) (= 404 (gr8s.model:kubernetes-error-status-code condition)))))
+      ;; As upstream's taint eviction controller (KEP-3902), the eviction is an Event.
+      (let ((event (find "TaintManagerEviction" (gr8s.resources::list-core-resources store "events" (pod-namespace pod))
+                         :test #'equal :key (lambda (event) (gethash "reason" event)))))
+        (is (equal (format nil "Marking for deletion Pod ~A/~A" (pod-namespace pod) (pod-name pod))
+                   (and event (gethash "message" event))))))))
+
+(test a-pod-no-longer-tainted-out-has-its-deletion-cancelled
+  (with-temporary-store (store directory)
+    (declare (ignorable directory))
+    (let* ((runtime (gr8s.runtime::make-fake-runtime))
+           (reconciler (gr8s.kubelet::make-reconciler store runtime))
+           (gone (gr8s.controllers::register-node store (parity-node)))
+           (healthy (gr8s.controllers::register-node store (parity-node :id "id2" :name "other" :pod-cidr "10.80.16.0/20")))
+           (pod (create-pod store (parse-pod (gap-pod-object
+                                              "nodeName" "node"
+                                              "tolerations" (vector (gr8s.resources::core-object
+                                                                     "key" "node.kubernetes.io/unreachable"
+                                                                     "operator" "Exists" "effect" "NoExecute"
+                                                                     "tolerationSeconds" 300)))))))
+      (setf (gr8s.model::node-record-ready-p healthy) t
+            (gr8s.model::node-record-ready-p gone) nil)
+      (gr8s.resources::reconcile-node-taint-evictions reconciler 1000)
+      ;; The node comes back before the toleration runs out: the pending deletion is cancelled.
+      (setf (gr8s.model::node-record-ready-p gone) t)
+      (gr8s.resources::reconcile-node-taint-evictions reconciler 1100)
+      (is (not (gr8s.kubelet::deletion-requested-p (gr8s.store::get-pod store (pod-namespace pod) (pod-name pod)))))
+      (let ((event (find "TaintManagerEviction" (gr8s.resources::list-core-resources store "events" (pod-namespace pod))
+                         :test #'equal :key (lambda (event) (gethash "reason" event)))))
+        (is (equal (format nil "Cancelling deletion of Pod ~A/~A" (pod-namespace pod) (pod-name pod))
+                   (and event (gethash "message" event))))))))
 
 (test disruptions-carry-the-disruption-target-condition
   ;; KEP-3329: taint eviction, Pod garbage collection and kubelet eviction record why a Pod

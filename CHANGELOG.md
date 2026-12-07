@@ -32,6 +32,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- gr8s records two Events that upstream does. A generic ephemeral volume claim that can't be created, for example over quota, raises a `FailedBinding` Warning on its Pod (KEP-1698). Taint evictions raise `TaintManagerEviction` Events: "Marking for deletion Pod ..." when a Pod is evicted, and "Cancelling deletion of Pod ..." when its taint stops applying first (KEP-3902).
 - The kubelet endpoint serves `/pods`, `/runningpods` and `/configz` to authorized callers, as upstream's kubelet does (KEP-2862). `/pods` lists the Pods bound to the node with their observed status, `/runningpods` lists the Pods and containers the runtime is running, and `/configz` shows the node's kubelet settings under `kubeletconfig`. Before, all three answered 404 after authorization.
 - ResourceQuota takes the `VolumeAttributesClass` scope (KEP-3751). In `scopes` or `scopeSelector`, with In, NotIn, Exists or DoesNotExist, it counts the claims that refer to a class in their spec, as their current class, or as the target of a modification, as upstream's evaluator does. It may be used only with claim resources.
 - Server-side apply works on a CertificateSigningRequest's `/status` and `/approval` and on a CustomResourceDefinition's `/status`, owning what it declares under that subresource (KEP-555). Other writes to those subresources now record their field manager. Applies to custom resources' `/status` and `/scale` now use the resource's schema to merge lists; before, it was silently ignored.

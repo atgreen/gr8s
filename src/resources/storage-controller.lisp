@@ -40,6 +40,9 @@
                   "spec" (copy-core-object (gethash "spec" template)))
      (pod-namespace pod) name store)))
 
+(defvar *ephemeral-claim-failures* nil
+  "While storage bindings reconcile: (pod volume-name message) for each ephemeral claim refused.")
+
 (defun storage-ensure-ephemeral-claims (store index)
   "Add each missing generic ephemeral claim to INDEX; an existing claim is never adopted.
 A claim is admitted against ResourceQuota as one created through the API is, and one over
@@ -58,7 +61,11 @@ quota waits, to be tried again on a later pass, as upstream's ephemeral volume c
                                   (setf (gethash key index) claim))
                               (kubernetes-error (condition)
                                 (format *error-output* "gr8s Pod ~A/~A ephemeral volume rejected: ~A~%"
-                                        (pod-namespace pod) (pod-name pod) condition)))))))))
+                                        (pod-namespace pod) (pod-name pod) condition)
+                                ;; Published once the lock is released, as upstream's controller
+                                ;; records FailedBinding on the Pod (KEP-1698).
+                                (push (list pod (gethash "name" volume) (kubernetes-error-message condition))
+                                      *ephemeral-claim-failures*)))))))))
 
 (defun storage-pod-active-p (store pod)
   "Keep storage protected until a Pod is terminal or actually removed."
@@ -438,7 +445,16 @@ requested or target class, which Kubernetes' vac-protection controller also chec
     (values pv pvc)))
 
 (defun reconcile-storage-bindings (store)
-  "Publish real static reservations, releases and protected deletions atomically."
+  "Publish real static reservations, releases and protected deletions atomically, then an Event
+for each ephemeral claim that couldn't be created."
+  (let ((*ephemeral-claim-failures* '()))
+    (multiple-value-prog1 (reconcile-storage-bindings-locked store)
+      (loop for (pod volume message) in (reverse *ephemeral-claim-failures*)
+            do (record-pod-event store pod "Warning" "FailedBinding"
+                                 (format nil "ephemeral volume ~A: ~A" volume message)
+                                 :key volume :component "ephemeral-volume-controller")))))
+
+(defun reconcile-storage-bindings-locked (store)
   (with-store-lock (store)
     (let* ((original (pod-store-resources store))
            (index (let ((copy (copy-core-resource-index store)))
