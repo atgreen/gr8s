@@ -24,6 +24,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- Pod Security admission takes its defaults and exemptions from `gr8s serve --admission-control-config-file`, whose `PodSecurityConfiguration` is validated as upstream validates it (KEP-2579). An invalid label value already stored on a namespace now falls back as upstream's does: enforce to `restricted`, audit and warn to `privileged`. Before, it made every Pod creation in that namespace fail. Without a warn label, warn now follows a stricter enforce level. An exempt namespace that sets a policy gets a warning that the policy is ignored.
 - CSI drivers that set `requiresRepublish` have their volumes published again every minute, so they get the Pod's refreshed service account tokens (KEP-1855). CSIDriver `tokenRequests` is validated as upstream does: audiences must be distinct and tokens must live 10 minutes to 2^32 seconds. `serviceAccountTokenInSecrets` is refused without `tokenRequests` (KEP-5538).
 - Pod certificates accept every key type upstream allows (KEP-4317): RSA 3072 and 4096, ECDSA P-256, P-384 and P-521, and Ed25519. The node generates the key, writes it as PKCS#8 and signs the stub request with the algorithm Go would use. Before this, only ECDSA P-256 was accepted.
 - The CEL authorizer library's resource checks take `fieldSelector()` and `labelSelector()` (KEP-4601), as upstream's authz library does. The selectors reach the authorizers with the check's other attributes, so admission policies that use them now compile.

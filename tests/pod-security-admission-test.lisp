@@ -294,3 +294,119 @@
       (is (= 403 (request :patch "/api/v1/namespaces/team/pods/p"
                           (gr8s.resources::core-object "spec" (gr8s.resources::core-object "activeDeadlineSeconds" 60))
                           "application/merge-patch+json"))))))
+
+;; KEP-2579: a namespace's labels resolve to a policy as upstream's PolicyToEvaluate does.
+(test pod-security-labels-resolve-with-upstream-fallbacks
+  (flet ((policy (&rest labels)
+           (multiple-value-bind (policy errors)
+               (gr8s.apiserver::pod-security-policy
+                (apply #'gr8s.resources::core-object
+                       (loop for (key value) on labels by #'cddr
+                             append (list (format nil "pod-security.kubernetes.io/~A" key) value))))
+             (list (mapcar #'rest policy) (length errors)))))
+    (is (equal '((("privileged" "latest") ("privileged" "latest") ("privileged" "latest")) 0) (policy)))
+    ;; An invalid enforce level falls back to restricted; audit and warn fail open.
+    (is (equal '((("restricted" "latest") ("privileged" "latest") ("privileged" "latest")) 1)
+               (policy "enforce" "maximum")))
+    (is (equal '((("privileged" "latest") ("privileged" "latest") ("privileged" "latest")) 2)
+               (policy "audit" "maximum" "warn" "nope")))
+    (is (equal '((("baseline" "latest") ("privileged" "latest") ("baseline" "latest")) 1)
+               (policy "enforce" "baseline" "enforce-version" "v2")))
+    ;; Warn follows a stricter explicit enforce level, and its version, unless set itself.
+    (is (equal '((("baseline" "v1.30") ("privileged" "latest") ("baseline" "v1.30")) 0)
+               (policy "enforce" "baseline" "enforce-version" "v1.30")))
+    (is (equal '((("baseline" "latest") ("privileged" "latest") ("privileged" "latest")) 0)
+               (policy "enforce" "baseline" "warn" "privileged")))))
+
+(test pod-security-falls-back-to-restricted-for-a-stored-invalid-label
+  ;; A namespace stored with an invalid enforce label (as before Pod Security admission) is
+  ;; enforced at restricted, not refused outright.
+  (with-temporary-store (store directory)
+    (declare (ignore directory))
+   (let ((gr8s.apiserver::*admission-controller* "pod-security-test"))
+    (gr8s.resources::create-core-resource
+     store "namespaces"
+     (gr8s.resources::core-object
+      "apiVersion" "v1" "kind" "Namespace"
+      "metadata" (gr8s.resources::core-object
+                  "name" "team" "labels" (gr8s.resources::core-object "pod-security.kubernetes.io/enforce" "maximum")))
+     nil)
+    (handler-case (progn (gr8s.apiserver::admit-pod-security
+                          store (gr8s.apiserver::admission-attributes-for store "CREATE" "pods" "team" "p") (psa-pod))
+                         (fail "a baseline-only Pod was admitted"))
+      (gr8s.model::kubernetes-error (condition)
+        (is (= 403 (gr8s.model::kubernetes-error-status-code condition)))
+        (is (search "violates PodSecurity restricted" (princ-to-string condition)))))
+    (is (eq t (gr8s.apiserver::admit-pod-security
+               store (gr8s.apiserver::admission-attributes-for store "CREATE" "pods" "team" "p")
+               (psa-pod "allowPrivilegeEscalation" nil "runAsNonRoot" t
+                        "capabilities" (gr8s.resources::core-object "drop" #("ALL"))
+                        "seccompProfile" (gr8s.resources::core-object "type" "RuntimeDefault"))))))))
+
+(test pod-security-admission-configuration-sets-defaults-and-exemptions
+  (let ((path (format nil "/tmp/gr8s-admission-~D.yaml" (random 1000000000)))
+        (gr8s.apiserver::*pod-security-defaults* gr8s.apiserver::*pod-security-defaults*)
+        (gr8s.apiserver::*pod-security-exempt-namespaces* nil)
+        (gr8s.apiserver::*pod-security-exempt-usernames* nil)
+        (gr8s.apiserver::*pod-security-exempt-runtime-classes* nil))
+    (flet ((write-config (text) (with-open-file (out path :direction :output :if-exists :supersede) (write-string text out)))
+           (load-config () (gr8s.apiserver::load-admission-control-config-file path)))
+      (unwind-protect
+           (progn
+             (write-config "apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+- name: PodSecurity
+  configuration:
+    apiVersion: pod-security.admission.config.k8s.io/v1
+    kind: PodSecurityConfiguration
+    defaults:
+      enforce: baseline
+      warn: restricted
+      warn-version: v1.30
+    exemptions:
+      usernames: [system:serviceaccount:kube-system:replicaset-controller]
+      namespaces: [kube-system]
+      runtimeClasses: [kata]
+")
+             (load-config)
+             (is (equal '(("enforce" "baseline" "latest") ("audit" "privileged" "latest") ("warn" "restricted" "v1.30"))
+                        gr8s.apiserver::*pod-security-defaults*))
+             (is (equal '("kube-system") gr8s.apiserver::*pod-security-exempt-namespaces*))
+             (is (equal '("kata") gr8s.apiserver::*pod-security-exempt-runtime-classes*))
+             (is (equal '("system:serviceaccount:kube-system:replicaset-controller")
+                        gr8s.apiserver::*pod-security-exempt-usernames*))
+             ;; An unlabelled namespace gets the defaults.
+             (is (equal '("baseline" "latest")
+                        (multiple-value-list (gr8s.apiserver::pod-security-mode (gr8s.apiserver::pod-security-policy nil) "enforce"))))
+             ;; An exempt namespace that sets a policy is warned that it is ignored.
+             (is (equal "namespace \"kube-system\" is exempt from Pod Security, and the policy (enforce=restricted:latest) will be ignored"
+                        (gr8s.apiserver::pod-security-exempt-namespace-warning
+                         (gr8s.resources::core-object
+                          "metadata" (gr8s.resources::core-object
+                                      "name" "kube-system"
+                                      "labels" (gr8s.resources::core-object "pod-security.kubernetes.io/enforce" "restricted"
+                                                                            "pod-security.kubernetes.io/warn" "privileged"))))))
+             ;; Invalid configurations are refused with upstream's field paths.
+             (dolist (case '(("defaults:
+      enforce: maximum" "defaults.enforce")
+                             ("defaults:
+      audit-version: v2" "defaults.audit-version")
+                             ("exemptions:
+      namespaces: [a, a]" "Duplicate value")
+                             ("exemptions:
+      usernames: ['']" "username must not be empty")
+                             ("exemptions:
+      runtimeClasses: [Not_A_Name]" "exemptions.runtimeClasses[0]")))
+               (write-config (format nil "apiVersion: apiserver.config.k8s.io/v1
+kind: AdmissionConfiguration
+plugins:
+- name: PodSecurity
+  configuration:
+    apiVersion: pod-security.admission.config.k8s.io/v1
+    kind: PodSecurityConfiguration
+    ~A
+" (first case)))
+               (handler-case (progn (load-config) (fail "~A was accepted" (second case)))
+                 (error (condition) (is (search (second case) (princ-to-string condition)) "~A" condition)))))
+        (ignore-errors (delete-file path))))))

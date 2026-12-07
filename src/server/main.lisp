@@ -574,6 +574,8 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                       (setf (getf options :authorization-config) value))
                      ((string= option "--authentication-config")
                       (setf (getf options :authentication-config) value))
+                     ((string= option "--admission-control-config-file")
+                      (setf (getf options :admission-control-config-file) value))
                      ((string= option "--tracing-config-file")
                       (setf (getf options :tracing-config-file) value))
                      ((string= option "--service-account-signing-endpoint")
@@ -669,6 +671,9 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
     (when (getf options :authentication-config)
       (setf (getf options :jwt-authenticators)
             (gr8s.resources::load-authentication-configuration-file (getf options :authentication-config))))
+    ;; KEP-2579: the PodSecurity plugin's defaults and exemptions, read and checked now.
+    (when (getf options :admission-control-config-file)
+      (gr8s.apiserver::load-admission-control-config-file (getf options :admission-control-config-file)))
     ;; KEP-647: read and checked now, so a bad file stops the server from starting.
     (when (getf options :tracing-config-file)
       (setf (getf options :tracing-configuration)

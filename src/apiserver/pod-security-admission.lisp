@@ -10,6 +10,127 @@
 (defparameter *pod-security-exempt-usernames* nil)
 (defparameter *pod-security-exempt-runtime-classes* nil)
 
+(defparameter *pod-security-defaults*
+  '(("enforce" "privileged" "latest") ("audit" "privileged" "latest") ("warn" "privileged" "latest"))
+  "The (mode level version) a namespace without Pod Security labels gets, from the admission
+configuration's PodSecurityConfiguration defaults; upstream's are privileged:latest throughout.")
+
+(defun psa-level-valid-p (level) (member level '("privileged" "baseline" "restricted") :test #'equal))
+
+(defun psa-version-valid-p (version)
+  (and (stringp version)
+       (or (equal version "latest") (cl-ppcre:scan "^v1\\.([0-9]|[1-9][0-9]*)$" version))))
+
+(defun psa-level-rank (level) (position level '("privileged" "baseline" "restricted") :test #'equal))
+
+(defun pod-security-policy (labels)
+  "(values policy errors) for a namespace's LABELS, as upstream's PolicyToEvaluate: POLICY maps each
+mode to (level version), starting from *POD-SECURITY-DEFAULTS*. An invalid enforce level falls back
+to restricted, an invalid audit or warn level to privileged (failing open), and an invalid version
+to latest. Without a warn label, warn follows a stricter explicit enforce level."
+  (let ((policy (mapcar #'copy-list *pod-security-defaults*))
+        (errors '()) (explicit-enforce nil) (has-warn nil) (has-warn-version nil))
+    (flet ((label (name) (and (hash-table-p labels) (gethash (format nil "pod-security.kubernetes.io/~A" name) labels)))
+           (entry (mode) (assoc mode policy :test #'equal)))
+      (dolist (mode '("enforce" "audit" "warn"))
+        (let ((level (label mode)) (version (label (format nil "~A-version" mode))))
+          (when level
+            (when (equal mode "warn") (setf has-warn t))
+            (cond ((psa-level-valid-p level)
+                   (setf (second (entry mode)) level)
+                   (when (equal mode "enforce") (setf explicit-enforce t)))
+                  (t (push (format nil "pod-security.kubernetes.io/~A must be privileged, baseline, or restricted" mode) errors)
+                     (setf (second (entry mode)) (if (equal mode "enforce") "restricted" "privileged")))))
+          (when version
+            (when (equal mode "warn") (setf has-warn-version t))
+            (cond ((psa-version-valid-p version) (setf (third (entry mode)) version))
+                  (t (push (format nil "pod-security.kubernetes.io/~A-version must be latest or a version like v1.34" mode) errors)
+                     (setf (third (entry mode)) "latest"))))))
+      (when (and (not has-warn) explicit-enforce
+                 (> (psa-level-rank (second (entry "enforce"))) (psa-level-rank (second (entry "warn")))))
+        (setf (second (entry "warn")) (second (entry "enforce")))
+        (unless has-warn-version (setf (third (entry "warn")) (third (entry "enforce"))))))
+    (values policy (nreverse errors))))
+
+(defun pod-security-mode (policy mode)
+  "(values level version) of MODE in POLICY."
+  (values-list (rest (assoc mode policy :test #'equal))))
+
+(defun pod-security-fully-privileged-p (policy)
+  (every (lambda (entry) (equal "privileged" (second entry))) policy))
+
+;;; The admission configuration (--admission-control-config-file)
+
+(defparameter +pod-security-configuration-api-versions+
+  '("pod-security.admission.config.k8s.io/v1" "pod-security.admission.config.k8s.io/v1beta1"))
+
+(defun pod-security-config-error (control &rest arguments)
+  (error "PodSecurity configuration: ~?" control arguments))
+
+(defun parse-pod-security-configuration (object)
+  "Install a PodSecurityConfiguration OBJECT's defaults and exemptions, checked as upstream's
+ValidatePodSecurityConfiguration checks them; signals an error naming what is wrong."
+  (unless (hash-table-p object) (pod-security-config-error "must be a PodSecurityConfiguration object"))
+  (unless (member (gethash "apiVersion" object) +pod-security-configuration-api-versions+ :test #'equal)
+    (pod-security-config-error "apiVersion ~S is not one of ~{~A~^, ~}" (gethash "apiVersion" object)
+                               +pod-security-configuration-api-versions+))
+  (unless (equal "PodSecurityConfiguration" (gethash "kind" object))
+    (pod-security-config-error "kind ~S must be PodSecurityConfiguration" (gethash "kind" object)))
+  (let* ((defaults (or (gethash "defaults" object) (core-object)))
+         (exemptions (or (gethash "exemptions" object) (core-object)))
+         (policy
+           (loop for mode in '("enforce" "audit" "warn")
+                 for level = (let ((value (gethash mode defaults))) (if (member value '(nil "") :test #'equal) "privileged" value))
+                 for version = (let ((value (gethash (format nil "~A-version" mode) defaults)))
+                                 (if (member value '(nil "") :test #'equal) "latest" value))
+                 do (unless (psa-level-valid-p level)
+                      (pod-security-config-error "defaults.~A: Invalid value: ~S: must be one of privileged, baseline, restricted" mode level))
+                    (unless (psa-version-valid-p version)
+                      (pod-security-config-error "defaults.~A-version: Invalid value: ~S: must be \"latest\" or \"v1.x\"" mode version))
+                 collect (list mode level version))))
+    (flet ((names (field valid-p what)
+             (let ((seen '()))
+               (loop for value across (let ((list (gethash field exemptions))) (if (vectorp list) list #()))
+                     for index from 0
+                     do (unless (funcall valid-p value)
+                          (pod-security-config-error "exemptions.~A[~D]: Invalid value: ~S: ~A" field index value what))
+                        (when (member value seen :test #'equal)
+                          (pod-security-config-error "exemptions.~A[~D]: Duplicate value: ~S" field index value))
+                        (push value seen))
+               (reverse seen))))
+      (let ((namespaces (names "namespaces" (lambda (value) (and (stringp value) (<= 1 (length value) 63)
+                                                                   (cl-ppcre:scan "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" value)))
+                               "must be a DNS label"))
+            (classes (names "runtimeClasses" (lambda (value) (and (stringp value) (gr8s.model::dns-subdomain-p value)))
+                            "must be a DNS subdomain"))
+            (users (names "usernames" (lambda (value) (and (stringp value) (plusp (length value))))
+                          "username must not be empty")))
+        (setf *pod-security-defaults* policy
+              *pod-security-exempt-namespaces* namespaces
+              *pod-security-exempt-runtime-classes* classes
+              *pod-security-exempt-usernames* users)
+        object))))
+
+(defun load-admission-control-config-file (path)
+  "Read the AdmissionConfiguration at PATH (YAML or JSON) and install its PodSecurity plugin's
+configuration, given inline or by a path relative to PATH. Other plugins are ignored."
+  (let ((config (gr8s.resources::parse-yaml (uiop:read-file-string path))))
+    (unless (and (hash-table-p config) (equal "AdmissionConfiguration" (gethash "kind" config))
+                 (member (gethash "apiVersion" config)
+                         '("apiserver.config.k8s.io/v1" "apiserver.config.k8s.io/v1alpha1" "apiserver.k8s.io/v1alpha1")
+                         :test #'equal))
+      (error "~A: must be an AdmissionConfiguration (apiserver.config.k8s.io/v1)" path))
+    (loop for plugin across (let ((plugins (gethash "plugins" config))) (if (vectorp plugins) plugins #()))
+          when (and (hash-table-p plugin) (equal "PodSecurity" (gethash "name" plugin)))
+            do (let ((inline (gethash "configuration" plugin)) (file (gethash "path" plugin)))
+                 (parse-pod-security-configuration
+                  (cond ((hash-table-p inline) inline)
+                        ((and (stringp file) (plusp (length file)))
+                         (gr8s.resources::parse-yaml
+                          (uiop:read-file-string (merge-pathnames file (uiop:pathname-directory-pathname path)))))
+                        (t (error "~A: the PodSecurity plugin needs a configuration or a path" path))))))
+    path))
+
 (defparameter +psa-baseline-capabilities+
   '("AUDIT_WRITE" "CHOWN" "DAC_OVERRIDE" "FOWNER" "FSETID" "KILL" "MKNOD"
     "NET_BIND_SERVICE" "SETFCAP" "SETGID" "SETPCAP" "SETUID" "SYS_CHROOT"))
@@ -203,20 +324,25 @@
 
 (defun pod-security-label-errors (namespace)
   "Return invalid Pod Security namespace label descriptions for NAMESPACE."
-  (let ((labels (psa-field (psa-field namespace "metadata") "labels"))
-        (errors nil))
-    (dolist (mode '("enforce" "audit" "warn"))
-      (let* ((level-key (format nil "pod-security.kubernetes.io/~A" mode))
-             (version-key (format nil "~A-version" level-key))
-             (level (psa-field labels level-key))
-             (version (psa-field labels version-key)))
-        (when (and level (not (member level '("privileged" "baseline" "restricted") :test #'equal)))
-          (push (format nil "~A must be privileged, baseline, or restricted" level-key) errors))
-        (when version
-          (handler-case (psa-version-minor version)
-            (kubernetes-error ()
-              (push (format nil "~A must be latest or a version like v1.34" version-key) errors))))))
-    (nreverse errors)))
+  (nth-value 1 (pod-security-policy (psa-field (psa-field namespace "metadata") "labels"))))
+
+(defun pod-security-exempt-namespace-warning (namespace)
+  "Upstream's warning for an exempt NAMESPACE whose labels set a non-privileged policy, or NIL."
+  (let* ((labels (psa-field (psa-field namespace "metadata") "labels"))
+         (name (psa-field (psa-field namespace "metadata") "name"))
+         (policy (pod-security-policy labels))
+         (parts (loop for mode in '("enforce" "audit" "warn")
+                      for (level version) = (rest (assoc mode policy :test #'equal))
+                      when (and (not (equal level "privileged"))
+                                (hash-table-p labels)
+                                (or (gethash (format nil "pod-security.kubernetes.io/~A" mode) labels)
+                                    (gethash (format nil "pod-security.kubernetes.io/~A-version" mode) labels)))
+                        collect (format nil "~A=~A:~A" mode level version))))
+    (when (and (member name *pod-security-exempt-namespaces* :test #'equal)
+               (not (pod-security-fully-privileged-p policy))
+               (not (equal policy *pod-security-defaults*))
+               parts)
+      (format nil "namespace ~S is exempt from Pod Security, and the policy (~{~A~^, ~}) will be ignored" name parts))))
 
 (defun admit-pod-security-namespace (operation namespace &optional old-namespace)
   "Validate Pod Security labels on a Namespace CREATE or UPDATE.
@@ -228,6 +354,8 @@ grandfathering behavior, but cannot introduce a different invalid set."
                    (not (equal errors (pod-security-label-errors old-namespace)))))
       (error 'kubernetes-error :status-code 422 :reason "Invalid"
              :message (format nil "Namespace has invalid Pod Security labels: ~{~A~^; ~}" errors))))
+  (let ((warning (pod-security-exempt-namespace-warning namespace)))
+    (when warning (add-warning-header warning)))
   t)
 
 (defun psa-exempt-p (attributes pod)
@@ -250,12 +378,10 @@ grandfathering behavior, but cannot introduce a different invalid set."
   (let* ((namespace (handler-case
                         (get-core-resource store "namespaces" nil (admission-namespace attributes))
                       (kubernetes-error () nil)))
-         (labels (psa-field (psa-field namespace "metadata") "labels")))
-    (labels ((setting (mode suffix default)
-               (or (psa-field labels (format nil "pod-security.kubernetes.io/~A~A" mode suffix)) default))
-             (violations (mode)
-               (let ((level (setting mode "" "privileged")))
-                 (values level (pod-security-violations level (setting mode "-version" "latest") pod)))))
+         (policy (pod-security-policy (psa-field (psa-field namespace "metadata") "labels"))))
+    (labels ((violations (mode)
+               (multiple-value-bind (level version) (pod-security-mode policy mode)
+                 (values level (pod-security-violations level version pod)))))
       (multiple-value-bind (level found) (violations "warn")
         (when found
           (push (format nil "would violate PodSecurity ~A: ~{~A~^, ~}" level found)
@@ -273,10 +399,6 @@ grandfathering behavior, but cannot introduce a different invalid set."
 
 
 ;;; Workload templates and namespace label changes (KEP-2579)
-
-(defun psa-namespace-setting (labels mode suffix default)
-  "Return the namespace LABELS' Pod Security MODE setting (SUFFIX \"\" or \"-version\"), else DEFAULT."
-  (or (psa-field labels (format nil "pod-security.kubernetes.io/~A~A" mode suffix)) default))
 
 (defun pod-template-of (resource object)
   "Return the Pod template a workload RESOURCE's OBJECT carries, as a Pod-like object, or NIL."
@@ -303,11 +425,11 @@ applies only to Pods. An update that leaves the template alone isn't evaluated."
                (not (and old (core-json-equal-p (pod-template-of resource old) pod))))
       (let* ((namespace-object (handler-case (get-core-resource store "namespaces" nil namespace)
                                  (kubernetes-error () nil)))
-             (labels (psa-field (psa-field namespace-object "metadata") "labels")))
+             (policy (pod-security-policy (psa-field (psa-field namespace-object "metadata") "labels"))))
         (dolist (mode '("warn" "audit"))
-          (let* ((level (psa-namespace-setting labels mode "" "privileged"))
+          (let* ((level (pod-security-mode policy mode))
                  (found (ignore-errors
-                         (pod-security-violations level (psa-namespace-setting labels mode "-version" "latest") pod))))
+                         (pod-security-violations level (nth-value 1 (pod-security-mode policy mode)) pod))))
             (when found
               (if (equal mode "warn")
                   (add-warning-header (format nil "would violate PodSecurity ~A: ~{~A~^, ~}" level found))
@@ -317,13 +439,12 @@ applies only to Pods. An update that leaves the template alone isn't evaluated."
 (defun warn-pod-security-namespace-change (store namespace old)
   "When a namespace's enforce level or version changes, warn about its existing Pods that would
 violate the new setting, as upstream's Pod Security admission does."
-  (let* ((labels (psa-field (psa-field namespace "metadata") "labels"))
-         (old-labels (psa-field (psa-field old "metadata") "labels"))
+  (let* ((policy (pod-security-policy (psa-field (psa-field namespace "metadata") "labels")))
+         (old-policy (pod-security-policy (psa-field (psa-field old "metadata") "labels")))
          (name (psa-field (psa-field namespace "metadata") "name"))
-         (level (psa-namespace-setting labels "enforce" "" "privileged"))
-         (version (psa-namespace-setting labels "enforce" "-version" "latest")))
-    (unless (or (and (equal level (psa-namespace-setting old-labels "enforce" "" "privileged"))
-                     (equal version (psa-namespace-setting old-labels "enforce" "-version" "latest")))
+         (level (pod-security-mode policy "enforce"))
+         (version (nth-value 1 (pod-security-mode policy "enforce"))))
+    (unless (or (equal (assoc "enforce" policy :test #'equal) (assoc "enforce" old-policy :test #'equal))
                 (equal level "privileged")
                 (pod-security-label-errors namespace)
                 (member name *pod-security-exempt-namespaces* :test #'equal))
