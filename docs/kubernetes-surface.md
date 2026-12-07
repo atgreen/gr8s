@@ -205,7 +205,10 @@ kube-apiserver's flag does. FILE is a `TracingConfiguration`
 (`apiserver.config.k8s.io/v1`) naming an OTLP/gRPC collector `endpoint` (default
 `localhost:4317`) and `samplingRatePerMillion` (default 0). Each request gets a
 `KubernetesAPI` span that joins the caller's `traceparent`, and requests that start a
-trace are sampled at that rate.
+trace are sampled at that rate. The span covers authentication and authorization. Its
+child spans are the webhook calls ("Call validating webhook", "Call mutating webhook")
+and the store operations ("Create store", "Get store", "List store", "Update store",
+"Delete store"). Webhooks and aggregated APIs get the request's `traceparent`.
 
 `gr8s serve` and `gr8s agent` take `--kubelet-tracing-config-file FILE` to trace the
 kubelet. FILE is the kubelet configuration's `tracing` block: an OTLP/gRPC `endpoint`

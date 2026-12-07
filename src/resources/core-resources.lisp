@@ -27,6 +27,26 @@
 ;; LET of one would otherwise bind it lexically, and a read warns (podster-8o0k).
 (defvar *event-clock*) ; defined in events.lisp
 
+(defvar *storage-span-function* nil
+  "While a traced API request runs, a function of (OPERATION RESOURCE NAMESPACE NAME THUNK)
+that calls THUNK inside a storage span (KEP-647); the OTel module supplies it. NIL, the
+default, costs a store operation nothing.")
+
+(defun input-object-name (input)
+  "The metadata.name INPUT, an object to be created, asks for, or NIL."
+  (let ((metadata (and (hash-table-p input) (gethash "metadata" input))))
+    (and (hash-table-p metadata) (gethash "name" metadata))))
+
+(defmacro with-storage-span ((operation resource namespace name) &body body)
+  "Run BODY as the store OPERATION on RESOURCE NAMESPACE NAME, inside a storage span when the
+current API request is traced."
+  `(flet ((storage-operation () ,@body))
+     (declare (dynamic-extent #'storage-operation))
+     (let ((function *storage-span-function*))
+       (if function
+           (funcall function ,operation ,resource ,namespace ,name #'storage-operation)
+           (storage-operation)))))
+
 (defconstant +resource-history-bytes-version+ 2
   "Version of cached history weights; version 2 includes large-string GC pages.")
 
@@ -1536,10 +1556,11 @@ changes, only notes, and are applied here."
 
 (defmethod get-core-resource ((store gr8s.store:pod-store) resource namespace name)
   "Takes the store lock, checks the CRD request context, and expires due events first."
+  (with-storage-span ("Get" resource namespace name)
   (with-store-lock (store)
     (check-crd-resource-context-unlocked store resource)
     (expire-core-events-unlocked store)
-    (copy-core-object (get-core-resource-unlocked store resource namespace name))))
+    (copy-core-object (get-core-resource-unlocked store resource namespace name)))))
 
 (defgeneric list-core-resources (store resource &optional namespace)
   (:documentation "Return (values OBJECTS RESOURCE-VERSION): every object in
@@ -1549,6 +1570,7 @@ changes, only notes, and are applied here."
 
 (defmethod list-core-resources ((store gr8s.store:pod-store) resource &optional namespace)
   "Private copies under the store lock, expiring due events first."
+  (with-storage-span ("List" resource namespace nil)
   (with-store-lock (store)
     (expire-core-events-unlocked store)
     (values
@@ -1558,7 +1580,7 @@ changes, only notes, and are applied here."
            #'string< :key (lambda (object)
                            (let ((metadata (gethash "metadata" object)))
                              (format nil "~A/~A" (gethash "namespace" metadata) (gethash "name" metadata)))))
-     (write-to-string (pod-store-resource-revision store)))))
+     (write-to-string (pod-store-resource-revision store))))))
 
 (defvar *core-resource-assigned-uid* nil
   "UID a new object must take, because admission webhooks have already seen it.")
@@ -1613,6 +1635,7 @@ Operators filtering on generation changes see a deletion only by that bump."
    the next revision, and commits -- signalling 409 AlreadyExists on a key
    collision. A Service's ClusterIP is claimed by its IPAddress object in the same
    commit. With DRY-RUN, validates and prepares everything but does not commit."
+   (with-storage-span ("Create" resource namespace (input-object-name input))
    (with-crd-deferred-conversions
     (with-core-write (store)
     (expire-core-events-unlocked store)
@@ -1670,7 +1693,7 @@ Operators filtering on generation changes see a deletion only by that bump."
         (when (equal resource "services")
           (setf revision (prepare-service-ip-address-writes resources object nil revision)))
         (unless dry-run (commit-core-resources store resources revision))
-        (copy-core-object object))))))
+        (copy-core-object object)))))))
 
 (defun core-resource-update-view (resource existing)
   "Copy stored object EXISTING into the form the current request's writer sees."
@@ -1717,6 +1740,7 @@ watch event is sent, so a repeated apply or update shows no drift."
    event. When the transform clears the last finalizer of a deleting object (or
    finalizes a CSR), the object is removed instead. With DRY-RUN, prepares
    everything but does not commit."
+   (with-storage-span ("Update" resource namespace name)
    (with-crd-deferred-conversions
     (with-core-write (store)
     (expire-core-events-unlocked store)
@@ -1791,7 +1815,7 @@ watch event is sent, so a repeated apply or update shows no drift."
            (when (equal resource "services")
              (setf revision (prepare-service-ip-address-writes resources object existing revision)))
            (unless dry-run (commit-core-resources store resources revision))
-           (copy-core-object object))))))))
+           (copy-core-object object)))))))))
 
 (defun delete-core-resource (store resource namespace name &key uid resource-version dry-run)
   "Delete the object for RESOURCE NAMESPACE NAME, returning a private copy of what
@@ -1805,6 +1829,7 @@ watch event is sent, so a repeated apply or update shows no drift."
    does not commit."
   ;; A COND (not RETURN-FROM) so WITH-CORE-WRITE's consensus flush always runs on
   ;; the delegated CRD/CSR/storage delete paths too (they stash via COMMIT-CORE-RESOURCES).
+   (with-storage-span ("Delete" resource namespace name)
    (with-core-write (store)
     (expire-core-events-unlocked store)
     (let* ((existing (get-core-resource-unlocked store resource namespace name))
@@ -1845,4 +1870,4 @@ watch event is sent, so a repeated apply or update shows no drift."
            (when (and (equal resource "services") (plusp (hash-table-count (gethash "selector" (gethash "spec" existing) (core-object)))))
              (remhash (core-resource-key "endpoints" namespace name) resources))
            (unless dry-run (commit-core-resources store resources (1+ (pod-store-resource-revision store)))))
-         (copy-core-object existing))))))
+         (copy-core-object existing)))))))

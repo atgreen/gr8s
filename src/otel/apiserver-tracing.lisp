@@ -109,6 +109,29 @@ without a parent, as an untraced request starts none."
     (when (span-sampled-p span) (otel-enqueue *apiserver-span-queue* span))
     span))
 
+;;; Storage spans. Upstream's etcd3 store starts "Create etcd3", "Get etcd3", "GuaranteedUpdate
+;;; etcd3" and the like under the request's span; gr8s's store is no etcd, so its spans are
+;;; named for the operation on the store, with the object's key as attributes.
+
+(defun call-with-storage-span (operation resource namespace name thunk)
+  "Call THUNK, the store OPERATION on RESOURCE NAMESPACE NAME, inside a child span of the
+current API request's span, an error when THUNK unwinds with one."
+  (let ((span (start-apiserver-child-span (format nil "~A store" operation)
+                                          :attributes (list (cons "resource" resource)
+                                                            (cons "namespace" namespace)
+                                                            (cons "name" name))))
+        (failure nil) (done nil))
+    (if (null span)
+        (funcall thunk)
+        (unwind-protect
+             (multiple-value-prog1
+                 (handler-bind ((error (lambda (condition) (setf failure condition))))
+                   (funcall thunk))
+               (setf done t))
+          (end-apiserver-child-span span :error (not done)
+                                         :message (and (not done) failure
+                                                       (ignore-errors (princ-to-string failure))))))))
+
 (defun end-apiserver-span (span status-code)
   "Finish SPAN with the response's STATUS-CODE, an error for a 5xx, and queue it when sampled."
   (when span

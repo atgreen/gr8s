@@ -1501,25 +1501,34 @@ Watches are long-running requests, which that filter leaves alone."
       (core-resource-error 400 "BadRequest" "invalid timeout specified in the request URL: time: invalid duration ~S"
                            timeout))))
 
+(defun call-with-apiserver-request-span (request path thunk)
+  "Call THUNK inside the KubernetesAPI span for REQUEST on PATH (KEP-647): a span per request,
+finished with the status it was answered with, the parent of the spans the request starts, as
+webhook calls and store operations. A request already inside one, as the in-cluster listener
+starts before authorization, which upstream's span covers, stays in it."
+  (let ((span (and (null gr8s.otel:*apiserver-current-span*)
+                   (gr8s.otel:start-apiserver-span (hunchentoot:request-method request) path
+                                                   :traceparent (hunchentoot:header-in :traceparent request)
+                                                   :tracestate (hunchentoot:header-in :tracestate request)
+                                                   :user-agent (hunchentoot:header-in :user-agent request)))))
+    (if (null span)
+        (funcall thunk)
+        (unwind-protect (let ((gr8s.otel:*apiserver-current-span* span)
+                              (gr8s.resources::*storage-span-function* #'gr8s.otel:call-with-storage-span))
+                          (funcall thunk))
+          (gr8s.otel:end-apiserver-span span (ignore-errors (hunchentoot:return-code*)))))))
+
 (defun handle-http-request (store runtime reconciler request
                             &key (path (request-route-path (hunchentoot:script-name request))))
   "Answer the current API request, recording it for the API server's request metrics.
 PATH overrides the routed path, which lets the dashboard proxy re-dispatch a
 /dashboard/clusters/<name>/<api> request as <api> through this full pipeline."
-  (let ((span (gr8s.otel:start-apiserver-span (hunchentoot:request-method request) path
-                                              :traceparent (hunchentoot:header-in :traceparent request)
-                                              :tracestate (hunchentoot:header-in :tracestate request)
-                                              :user-agent (hunchentoot:header-in :user-agent request))))
-    (flet ((answer ()
-             (call-recording-apiserver-request
-              path (hunchentoot:request-method request)
-              (lambda () (answer-http-request store runtime reconciler request :path path)))))
-      (if (null span)
-          (answer)
-          ;; KEP-647: a span per request, finished with the status it was answered with, the
-          ;; parent of the spans the request starts, as webhook calls.
-          (unwind-protect (let ((gr8s.otel:*apiserver-current-span* span)) (answer))
-            (gr8s.otel:end-apiserver-span span (ignore-errors (hunchentoot:return-code*))))))))
+  (call-with-apiserver-request-span
+   request path
+   (lambda ()
+     (call-recording-apiserver-request
+      path (hunchentoot:request-method request)
+      (lambda () (answer-http-request store runtime reconciler request :path path))))))
 
 (defun answer-http-request (store runtime reconciler request
                             &key (path (request-route-path (hunchentoot:script-name request))))

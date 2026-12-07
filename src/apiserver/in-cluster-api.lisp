@@ -400,6 +400,9 @@ audit ANNOTATIONS (a hash table) admission added, in key order."
   (let ((identity nil)
         (*audit-annotations* (and *api-audit-sink* (make-hash-table :test #'equal))))
     (unwind-protect
+         (call-with-apiserver-request-span
+          request (request-route-path (hunchentoot:script-name request))
+          (lambda ()
          (handler-case
              (let* ((*flowcontrol-request-level* nil)
                     (*flowcontrol-request-flow* nil)
@@ -419,7 +422,7 @@ audit ANNOTATIONS (a hash table) admission added, in key order."
                           (authorize-in-cluster-request store request))))
                (setf identity *authenticated-api-identity*)
                (call-next-method))
-           (kubernetes-error (condition) (kubernetes-error-response condition)))
+           (kubernetes-error (condition) (kubernetes-error-response condition)))))
       (emit-api-audit-event identity request (hunchentoot:return-code*)))))
 
 (defun start-in-cluster-api (store runtime reconciler pki &key (address "0.0.0.0") (port 6443)
