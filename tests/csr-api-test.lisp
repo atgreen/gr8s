@@ -324,15 +324,21 @@
           (let ((ignored (check-core-status 200 item :method :patch :content-type "application/merge-patch+json"
                                             :object (gr8s.resources::core-object "status" (gr8s.resources::core-object "certificateChain" "x")))))
             (is (null (gethash "status" ignored))))
-          (let ((status (check-core-status 200 (concatenate 'string item "/status") :method :patch
-                                           :content-type "application/json-patch+json"
-                                           :object (vector (gr8s.resources::core-object "op" "add" "path" "/status/certificateChain"
-                                                                              "value" "CHAIN")))))
-            (is (equal "certificates.k8s.io/v1" (gethash "apiVersion" status)))
-            (is (equal "CHAIN" (gethash "certificateChain" (gethash "status" status)))))
-          (let ((status (check-core-status 200 "/apis/certificates.k8s.io/v1beta1/namespaces/default/podcertificaterequests/test/status")))
-            (is (equal "certificates.k8s.io/v1beta1" (gethash "apiVersion" status)))
-            (is (equal "CHAIN" (gethash "certificateChain" (gethash "status" status)))))
+          ;; A status write must be a terminal transition, as upstream validates it: here Denied.
+          (flet ((denied-p (status)
+                   (equal "Denied" (gethash "type" (aref (gethash "conditions" (gethash "status" status)) 0)))))
+            (let ((status (check-core-status 200 (concatenate 'string item "/status") :method :patch
+                                             :content-type "application/json-patch+json"
+                                             :object (vector (gr8s.resources::core-object
+                                                              "op" "add" "path" "/status/conditions"
+                                                              "value" (vector (gr8s.resources::core-object
+                                                                               "type" "Denied" "status" "True" "reason" "Policy"
+                                                                               "message" "denied" "lastTransitionTime" "2026-01-01T00:00:00Z")))))))
+              (is (equal "certificates.k8s.io/v1" (gethash "apiVersion" status)))
+              (is (denied-p status)))
+            (let ((status (check-core-status 200 "/apis/certificates.k8s.io/v1beta1/namespaces/default/podcertificaterequests/test/status")))
+              (is (equal "certificates.k8s.io/v1beta1" (gethash "apiVersion" status)))
+              (is (denied-p status))))
           ;; Signers list and watch their own requests by spec.signerName.
           (is (= 1 (length (gethash "items" (check-core-status 200 "/apis/certificates.k8s.io/v1/podcertificaterequests"
                                                                  :parameters '(("fieldSelector" . "spec.signerName=example.com/e2e")))))))
