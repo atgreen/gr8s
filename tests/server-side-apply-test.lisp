@@ -1251,6 +1251,41 @@ Return its port, a function to read the records, and a function to stop it."
           (is (equal "Update" (and hpa (gethash "operation" hpa))))
           (is (equal "scale" (and hpa (gethash "subresource" hpa)))))))))
 
+;; KEP-555: resourcequotas/status takes apply, owning the status fields it declares, and its other
+;; writes record their manager; nodes/status takes apply too, merging what it declares.
+(test status-apply-to-resource-quotas-and-nodes
+  (with-crd-api (store path)
+    (values path)
+    (let ((item "/api/v1/namespaces/default/resourcequotas/quota")
+          (status "/api/v1/namespaces/default/resourcequotas/quota/status"))
+      (crd-api-request 201 "/api/v1/namespaces/default/resourcequotas" :method :post
+                       :object (gr8s.resources::core-object
+                                "apiVersion" "v1" "kind" "ResourceQuota" "metadata" (gr8s.resources::core-object "name" "quota")
+                                "spec" (gr8s.resources::core-object "hard" (gr8s.resources::core-object "pods" "10"))))
+      (let ((applied (apply-request 200 status (format nil "apiVersion: v1~%kind: ResourceQuota~%metadata:~%  name: quota~%status:~%  hard:~%    pods: \"10\"~%  used:~%    pods: \"1\"~%")
+                                    :manager "quota-controller" :validation nil)))
+        (is (equal "1" (gethash "pods" (gethash "used" (gethash "status" applied))))))
+      (flet ((entry (manager)
+               (find manager (gethash "managedFields" (gethash "metadata" (crd-api-request 200 item)))
+                     :test #'equal :key (lambda (entry) (gethash "manager" entry)))))
+        (let ((controller (entry "quota-controller")))
+          (is (equal "Apply" (and controller (gethash "operation" controller))))
+          (is (equal "status" (and controller (gethash "subresource" controller)))))
+        (is (equal "10" (gethash "pods" (gethash "hard" (gethash "spec" (crd-api-request 200 item))))) "the spec is untouched")
+        (multiple-value-bind (body code)
+            (drakma:http-request (crd-api-url status) :method :patch :content-type "application/merge-patch+json"
+                                 :content "{\"status\":{\"used\":{\"pods\":\"2\"}}}" :parameters '(("fieldManager" . "other")))
+          (declare (ignore body))
+          (is (= 200 code)))
+        (let ((other (entry "other")))
+          (is (equal "Update" (and other (gethash "operation" other))))
+          (is (equal "status" (and other (gethash "subresource" other)))))))
+    (gr8s.controllers::register-node store (gr8s.model::make-node-record :id "worker-a" :name "worker-a" :pod-cidr "10.88.0.0/24"))
+    (let ((node (apply-request 200 "/api/v1/nodes/worker-a/status"
+                               (format nil "apiVersion: v1~%kind: Node~%metadata:~%  name: worker-a~%status:~%  capacity:~%    example.com/dongle: \"2\"~%")
+                               :manager "device-plugin" :validation nil)))
+      (is (equal "2" (gethash "example.com/dongle" (gethash "capacity" (gethash "status" node))))))))
+
 ;; KEP-2885: merge and strategic-merge patches of built-in kinds honour fieldValidation as creates do.
 (test patches-of-built-in-kinds-honour-field-validation
   (with-crd-api (store path)
