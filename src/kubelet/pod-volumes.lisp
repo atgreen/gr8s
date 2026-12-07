@@ -579,20 +579,35 @@ The runtime mounts the image itself, and it fails the container if a subPath isn
   "The runtime's handlers from CRI Status, as (socket time handlers), handlers being
 (name recursive-read-only-mounts user-namespaces) lists; asked again after a minute.")
 
-(defun runtime-handler-recursive-read-only-p (runtime handler)
-  "Whether RUNTIME's HANDLER (NIL for the default) supports recursive read-only mounts, as its CRI
-Status reports, :unknown when the runtime can't say."
+(defun runtime-handlers (runtime)
+  "RUNTIME's handlers as its CRI Status reports them, (name recursive-read-only-mounts user-namespaces)
+lists, asked again after a minute; NIL when the runtime can't say."
   (let* ((socket (containerd-runtime-socket-path runtime))
-         (cached *runtime-handler-features*)
-         (handlers (if (and cached (equal socket (first cached)) (< (- (get-universal-time) (second cached)) 60))
-                       (third cached)
-                       (let ((asked (ignore-errors (gr8s.runtime.containerd::cri-runtime-handlers socket :timeout 5))))
-                         (when asked (setf *runtime-handler-features* (list socket (get-universal-time) asked)))
-                         asked))))
+         (cached *runtime-handler-features*))
+    (if (and cached (equal socket (first cached)) (< (- (get-universal-time) (second cached)) 60))
+        (third cached)
+        (let ((asked (ignore-errors (gr8s.runtime.containerd::cri-runtime-handlers socket :timeout 5))))
+          (when asked (setf *runtime-handler-features* (list socket (get-universal-time) asked)))
+          asked))))
+
+(defun runtime-handler-feature-p (runtime handler index)
+  "Whether RUNTIME's HANDLER (NIL for the default) has the feature at INDEX of its entry, as its CRI
+Status reports, :unknown when the runtime can't say."
+  (let ((handlers (runtime-handlers runtime)))
     (if (null handlers)
         :unknown
         (let ((entry (find (or handler "") handlers :key #'first :test #'equal)))
-          (and entry (second entry) t)))))
+          (and entry (nth index entry) t)))))
+
+(defun runtime-handler-recursive-read-only-p (runtime handler)
+  "Whether RUNTIME's HANDLER (NIL for the default) supports recursive read-only mounts, as its CRI
+Status reports, :unknown when the runtime can't say."
+  (runtime-handler-feature-p runtime handler 1))
+
+(defun runtime-handler-user-namespaces-p (runtime handler)
+  "Whether RUNTIME's HANDLER (NIL for the default) supports user namespaces, as its CRI Status
+reports, :unknown when the runtime can't say."
+  (runtime-handler-feature-p runtime handler 2))
 
 (defun container-mount-recursive-read-only-p (mount &optional (supported (lambda () :unknown)))
   "Return whether MOUNT is made read-only recursively, as the kubelet resolves recursiveReadOnly:
