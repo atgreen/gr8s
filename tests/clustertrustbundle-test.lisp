@@ -241,3 +241,49 @@
     (signals gr8s.model::kubernetes-error
       (gr8s.security::parse-and-verify-certificate-request
        (trivial-utf-8:string-to-utf-8-bytes (pure-tls/acme::wrap-pem "CERTIFICATE REQUEST" truncated))))))
+
+;; KEP-3257: the API server's serving CA is published as the kubernetes.io/kube-apiserver-serving
+;; ClusterTrustBundle, named for its content, as upstream's publisher does; a stale one goes.
+(test the-kube-apiserver-serving-bundle-is-published
+  (with-temporary-store (store directory)
+    (values directory)
+    (let ((ca (ctb-test-ca-pem "serving")))
+      (gr8s.resources::create-core-resource
+       store "clustertrustbundles"
+       (gr8s.resources::core-object "apiVersion" "certificates.k8s.io/v1" "kind" "ClusterTrustBundle"
+                                    "metadata" (gr8s.resources::core-object "name" "kubernetes.io:kube-apiserver-serving:stale")
+                                    "spec" (gr8s.resources::core-object "signerName" "kubernetes.io/kube-apiserver-serving"
+                                                                        "trustBundle" (ctb-test-ca-pem "old")))
+       nil)
+      (setf (gr8s.store::pod-store-in-cluster-config store) (list :host "10.96.0.1" :port 443 :ca-pem ca))
+      (let* ((name (gr8s.resources::ensure-kube-apiserver-serving-bundle store))
+             (bundle (gr8s.resources::get-core-resource store "clustertrustbundles" nil name)))
+        (is (uiop:string-prefix-p "kubernetes.io:kube-apiserver-serving:" name))
+        (is (= (+ (length "kubernetes.io:kube-apiserver-serving:") 24) (length name)) "twelve bytes of SHA-256 in hex")
+        (is (equal ca (gethash "trustBundle" (gethash "spec" bundle))))
+        (is (equal (list name)
+                   (loop for object in (gr8s.resources::list-core-resources store "clustertrustbundles")
+                         when (equal "kubernetes.io/kube-apiserver-serving" (gethash "signerName" (gethash "spec" object)))
+                           collect (gethash "name" (gethash "metadata" object))))
+            "the stale bundle is removed")
+        ;; Publishing again changes nothing.
+        (is (equal name (gr8s.resources::ensure-kube-apiserver-serving-bundle store)))))))
+
+;; As upstream's kubelet normalizes trust anchors, a certificate in several selected bundles is
+;; projected once.
+(test projected-trust-bundles-hold-each-certificate-once
+  (with-temporary-store (store directory)
+    (values directory)
+    (flet ((bundle (name pem)
+             (gr8s.resources::create-core-resource
+              store "clustertrustbundles"
+              (gr8s.resources::core-object "apiVersion" "certificates.k8s.io/v1" "kind" "ClusterTrustBundle"
+                                           "metadata" (gr8s.resources::core-object "name" name)
+                                           "spec" (gr8s.resources::core-object "signerName" "sds.example.com/identity"
+                                                                               "trustBundle" pem))
+              nil)))
+      (bundle "sds.example.com:identity:one" (concatenate 'string (ctb-test-ca-pem "a") (ctb-test-ca-pem "b")))
+      (bundle "sds.example.com:identity:two" (concatenate 'string (ctb-test-ca-pem "b") (ctb-test-ca-pem "c")))
+      (is (string= (concatenate 'string (ctb-test-ca-pem "a") (ctb-test-ca-pem "b") (ctb-test-ca-pem "c"))
+                   (ctb-source-pem store (gr8s.resources::core-object "path" "r.pem" "signerName" "sds.example.com/identity"
+                                                                      "labelSelector" (gr8s.resources::core-object))))))))

@@ -32,6 +32,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- The API server's serving CA is published as the `kubernetes.io/kube-apiserver-serving` ClusterTrustBundle, as upstream's publisher does (KEP-3257). Pods can mount it with a `clusterTrustBundle` projection by signer name. A projection that selects several bundles now holds each certificate only once.
 - gr8s records two Events that upstream does. A generic ephemeral volume claim that can't be created, for example over quota, raises a `FailedBinding` Warning on its Pod (KEP-1698). Taint evictions raise `TaintManagerEviction` Events: "Marking for deletion Pod ..." when a Pod is evicted, and "Cancelling deletion of Pod ..." when its taint stops applying first (KEP-3902).
 - The kubelet endpoint serves `/pods`, `/runningpods` and `/configz` to authorized callers, as upstream's kubelet does (KEP-2862). `/pods` lists the Pods bound to the node with their observed status, `/runningpods` lists the Pods and containers the runtime is running, and `/configz` shows the node's kubelet settings under `kubeletconfig`. Before, all three answered 404 after authorization.
 - ResourceQuota takes the `VolumeAttributesClass` scope (KEP-3751). In `scopes` or `scopeSelector`, with In, NotIn, Exists or DoesNotExist, it counts the claims that refer to a class in their spec, as their current class, or as the target of a modification, as upstream's evaluator does. It may be used only with claim resources.

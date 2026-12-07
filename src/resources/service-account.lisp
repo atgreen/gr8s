@@ -495,10 +495,51 @@ It passes admission as upstream's service account controller's create does."
             object)
           "root-ca-cert-publisher"))))))
 
+(defparameter +kube-apiserver-serving-signer+ "kubernetes.io/kube-apiserver-serving")
+
+(defun kube-apiserver-serving-bundle-name (ca)
+  "Upstream's name for the kube-apiserver-serving ClusterTrustBundle of CA: the signer with ':' for
+'/', then the first twelve bytes of the bundle's SHA-256 in hex."
+  (format nil "~A:~A" (substitute #\: #\/ +kube-apiserver-serving-signer+)
+          (string-downcase (octets-to-hex (subseq (ironclad:digest-sequence :sha256 (trivial-utf-8:string-to-utf-8-bytes ca)) 0 12)))))
+
+(defun ensure-kube-apiserver-serving-bundle (store)
+  "Publish the API server's serving CA as the kubernetes.io/kube-apiserver-serving ClusterTrustBundle,
+as upstream's clustertrustbundlepublisher does (KEP-3257): one bundle named for its content, and
+any other bundle of that signer removed."
+  (let ((ca (getf (pod-store-in-cluster-config store) :ca-pem)))
+    (when ca
+      (let* ((name (kube-apiserver-serving-bundle-name ca))
+             (existing (ignore-errors (get-core-resource store "clustertrustbundles" nil name))))
+        (cond ((null existing)
+               (controller-create-core-resource
+                store "clustertrustbundles"
+                (core-object "apiVersion" "certificates.k8s.io/v1" "kind" "ClusterTrustBundle"
+                             "metadata" (core-object "name" name)
+                             "spec" (core-object "signerName" +kube-apiserver-serving-signer+ "trustBundle" ca))
+                nil "kube-apiserver-serving-clustertrustbundle-publisher"))
+              ((not (equal ca (gethash "trustBundle" (gethash "spec" existing))))
+               (controller-update-core-resource
+                store "clustertrustbundles" nil name
+                (lambda (object) (setf (gethash "trustBundle" (gethash "spec" object)) ca) object)
+                "kube-apiserver-serving-clustertrustbundle-publisher")))
+        (dolist (bundle (list-core-resources store "clustertrustbundles"))
+          (let ((other (gethash "name" (gethash "metadata" bundle))))
+            (when (and (equal +kube-apiserver-serving-signer+ (gethash "signerName" (gethash "spec" bundle)))
+                       (not (equal other name)))
+              (handler-case (delete-core-resource store "clustertrustbundles" nil other)
+                (kubernetes-error (condition)
+                  (unless (= 404 (kubernetes-error-status-code condition)) (error condition)))))))
+        name))))
+
 (defun ensure-native-namespace-root-cas (store)
-  "Initialize CA ConfigMaps for persisted namespaces once the native CA is available."
+  "Initialize CA ConfigMaps for persisted namespaces once the native CA is available, and the
+kube-apiserver-serving ClusterTrustBundle."
   (dolist (namespace (list-core-resources store "namespaces"))
-    (ensure-namespace-root-ca store (gethash "name" (gethash "metadata" namespace)))))
+    (ensure-namespace-root-ca store (gethash "name" (gethash "metadata" namespace))))
+  (handler-case (ensure-kube-apiserver-serving-bundle store)
+    (kubernetes-error (condition)
+      (format *error-output* "~&kube-apiserver-serving ClusterTrustBundle: ~A~%" (kubernetes-error-message condition)))))
 
 (defun complete-created-bootstrap-resource (store resource object dry-run)
   "Create the default account and API trust anchor after a real Namespace is admitted."
