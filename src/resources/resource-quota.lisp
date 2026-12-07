@@ -172,6 +172,38 @@ with alternatives the most any alternative of that class asks for."
              (every (lambda (term) (quota-selector-term-matches-pod-p term object))
                     (gethash "matchExpressions" selector #()))))))
 
+(defun claim-volume-attributes-class-names (object)
+  "The VolumeAttributesClasses a claim OBJECT refers to, as upstream's quota evaluator reads them:
+its spec's, its current one and the one a modification targets."
+  (let* ((spec (gethash "spec" object (core-object)))
+         (status (gethash "status" object (core-object)))
+         (modify (and (hash-table-p status) (gethash "modifyVolumeStatus" status))))
+    (remove-duplicates
+     (remove-if-not (lambda (name) (and (stringp name) (plusp (length name))))
+                    (list (gethash "volumeAttributesClassName" spec)
+                          (and (hash-table-p status) (gethash "currentVolumeAttributesClassName" status))
+                          (and (hash-table-p modify) (gethash "targetVolumeAttributesClassName" modify))))
+     :test #'equal)))
+
+(defun quota-matches-claim-p (spec object)
+  "Whether quota SPEC's scopes cover a claim OBJECT, as upstream's PVC evaluator decides (KEP-3751):
+only the VolumeAttributesClass scope applies to claims, matching when one of the classes the claim
+refers to satisfies the term; a scope listed without an operator means Exists."
+  (let ((names (claim-volume-attributes-class-names object)))
+    (flet ((term-matches-p (scope operator values)
+             (and (equal scope "VolumeAttributesClass")
+                  (cond ((equal operator "Exists") (and names t))
+                        ((equal operator "DoesNotExist") (null names))
+                        ((equal operator "In") (some (lambda (name) (find name values :test #'equal)) names))
+                        ((equal operator "NotIn")
+                         (or (null names) (some (lambda (name) (not (find name values :test #'equal))) names)))))))
+      (and (every (lambda (scope) (term-matches-p scope "Exists" #())) (gethash "scopes" spec #()))
+           (let ((selector (gethash "scopeSelector" spec)))
+             (or (null selector)
+                 (every (lambda (term) (term-matches-p (gethash "scopeName" term) (gethash "operator" term)
+                                                       (gethash "values" term #())))
+                        (gethash "matchExpressions" selector #()))))))))
+
 (defun quota-object-usage (spec name resource object)
   "Return how much of hard resource NAME one OBJECT of RESOURCE consumes under quota SPEC."
   (cond ((equal resource "pods")
@@ -179,9 +211,10 @@ with alternatives the most any alternative of that class asks for."
              (multiple-value-bind (requests limits) (pod-spec-resource-totals (gethash "spec" object))
                (quota-pod-usage name requests limits))
              0))
+        ((equal resource "persistentvolumeclaims")
+         (if (quota-matches-claim-p spec object) (quota-claim-usage name object) 0))
         ((quota-spec-scopes spec) 0)
         ((equal resource "services") (quota-service-usage name object))
-        ((equal resource "persistentvolumeclaims") (quota-claim-usage name object))
         ((equal resource "resourceclaims") (quota-resource-claim-usage name object))
         (t 1)))
 
