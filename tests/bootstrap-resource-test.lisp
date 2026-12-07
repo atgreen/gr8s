@@ -295,6 +295,7 @@ through the served API, and clears when the next heartbeat reports none."
              (token (gethash "continue" (gethash "metadata" first))))
         (is (equal '("worker-a" "worker-b") (names first)))
         (is (stringp token))
+        (is (eql 1 (gethash "remainingItemCount" (gethash "metadata" first))) "an unselected page counts what remains")
         (let ((second (check-core-status 200 "/api/v1/nodes" :parameters `(("limit" . "2") ("continue" . ,token)))))
           (is (equal '("worker-c") (names second)))
           (is (null (gethash "continue" (gethash "metadata" second))))
@@ -302,6 +303,31 @@ through the served API, and clears when the next heartbeat reports none."
                      (gethash "resourceVersion" (gethash "metadata" second))))))
       (is (= 3 (length (gethash "items" (check-core-status 200 "/api/v1/nodes")))))
       (check-core-status 400 "/api/v1/nodes" :parameters '(("limit" . "-1"))))))
+
+;; KEP-365: APIService lists page with limit and continue, and Pod pages count what remains.
+(test apiservice-and-pod-lists-page-with-limit-and-continue
+  (with-core-api (store directory)
+    (values directory)
+    (gr8s.resources::create-core-resource store "namespaces"
+                                          (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "paging"))
+                                          nil)
+    (flet ((names (list) (map 'list (lambda (item) (gethash "name" (gethash "metadata" item))) (gethash "items" list))))
+      (let* ((all (names (check-core-status 200 "/apis/apiregistration.k8s.io/v1/apiservices")))
+             (first (check-core-status 200 "/apis/apiregistration.k8s.io/v1/apiservices" :parameters '(("limit" . "2"))))
+             (token (gethash "continue" (gethash "metadata" first))))
+        (is (> (length all) 3))
+        (is (equal (subseq all 0 2) (names first)))
+        (is (eql (- (length all) 2) (gethash "remainingItemCount" (gethash "metadata" first))))
+        (let ((rest (check-core-status 200 "/apis/apiregistration.k8s.io/v1/apiservices"
+                                       :parameters `(("limit" . "1000") ("continue" . ,token)))))
+          (is (equal (subseq all 2) (names rest)))
+          (is (null (gethash "continue" (gethash "metadata" rest))))))
+      (check-core-status 400 "/apis/apiregistration.k8s.io/v1/apiservices" :parameters '(("limit" . "x")))
+      (dolist (name '("p1" "p2" "p3"))
+        (create-pod store (parse-pod (format nil "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"~A\",\"namespace\":\"paging\"},\"spec\":{\"containers\":[{\"name\":\"c\",\"image\":\"busybox\"}]}}" name))))
+      (let ((first (check-core-status 200 "/api/v1/namespaces/paging/pods" :parameters '(("limit" . "1")))))
+        (is (equal '("p1") (names first)))
+        (is (eql 2 (gethash "remainingItemCount" (gethash "metadata" first))))))))
 
 (test node-list-and-watch-share-a-revision-over-http
   (with-core-api (store directory)

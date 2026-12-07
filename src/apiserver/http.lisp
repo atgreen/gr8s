@@ -609,7 +609,7 @@ not be changed; add or replace entries instead."
              ;; Tokens are signed with the key the first core write chooses; a store
              ;; that has made none lists whole, as the old Pod list always did.
              (wanted (and limit (plusp limit) (gr8s.store:pod-store-template-token-key store) limit))
-             (more nil) (last-returned nil)
+             (more nil) (last-returned nil) (remaining 0)
              (items
                ;; Each reconcile waits for the lock a reconciliation pass
                ;; holds while it starts or stops containers. Under churn a
@@ -627,12 +627,15 @@ not be changed; add or replace entries instead."
                           collect object and do (incf count) (setf last-returned pod)
                         ;; A page stops at its limit; Pods after it are the next page's.
                         when (and wanted (= count wanted))
-                          do (setf more (and rest t)) (loop-finish)))))
+                          do (setf more (and rest t) remaining (length rest)) (loop-finish)))))
              (metadata (json-object "resourceVersion" (write-to-string revision))))
         (when more
           (setf (gethash "continue" metadata)
                 (gr8s.resources::encode-template-token store namespace label-selector field-selector
-                                                      revision (funcall key last-returned) "pods")))
+                                                      revision (funcall key last-returned) "pods"))
+          ;; As upstream, an unselected page says how many Pods remain after it (KEP-365).
+          (when (and (member label-selector '(nil "") :test #'equal) (member field-selector '(nil "") :test #'equal))
+            (setf (gethash "remainingItemCount" metadata) remaining)))
         (json-response
          (json-object "apiVersion" "v1" "kind" "PodList" "metadata" metadata
                       "items" (coerce items 'vector)))))))

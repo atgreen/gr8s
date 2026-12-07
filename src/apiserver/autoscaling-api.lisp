@@ -391,7 +391,32 @@
   (cond
     (name (json-response (apiservice-by-name store name)))
     ((true-parameter-p (hunchentoot:parameter "watch")) (apiservice-watch-response store))
-    (t (let ((revision (pod-store-resource-revision store)))
-         (json-response (apiservice-list (apiservice-selection store (hunchentoot:parameter "labelSelector")
-                                                               (hunchentoot:parameter "fieldSelector") revision)
-                                         revision))))))
+    (t (json-response (apiservice-list-page store (hunchentoot:parameter "labelSelector")
+                                            (hunchentoot:parameter "fieldSelector")
+                                            (hunchentoot:parameter "limit") (hunchentoot:parameter "continue"))))))
+
+(defun apiservice-list-page (store labels fields limit-text continuation)
+  "List the selected APIServices, a page at a time with LIMIT-TEXT and CONTINUATION as other lists
+page (KEP-365): a signed token resumes after the last name, and an unselected page counts what remains.
+APIServices keep no history, so a later page shows them as they are then."
+  (let* ((limit (and limit-text (ignore-errors (parse-integer limit-text))))
+         (token (and (plusp (length (or continuation "")))
+                     (gr8s.resources::decode-template-token store continuation nil (or labels "") (or fields "") "apiservices")))
+         (last-key (and token (gethash "lastKey" token)))
+         (revision (if token (gethash "revision" token) (pod-store-resource-revision store))))
+    (when (and limit-text (not (and limit (>= limit 0)))) (core-resource-error 400 "BadRequest" "Invalid limit"))
+    (let* ((list (apiservice-list (apiservice-selection store labels fields revision) revision))
+           (all (remove-if (lambda (service) (and last-key (string<= (gethash "name" (gethash "metadata" service)) last-key)))
+                           (coerce (gethash "items" list) 'list)))
+           (wanted (and limit (plusp limit) (gr8s.store:pod-store-template-token-key store) limit)))
+      (if (and wanted (> (length all) wanted))
+          (let ((page (subseq all 0 wanted)) (metadata (gethash "metadata" list)))
+            (setf (gethash "continue" metadata)
+                  (gr8s.resources::encode-template-token store nil (or labels "") (or fields "") revision
+                                                         (gethash "name" (gethash "metadata" (car (last page))))
+                                                         "apiservices"))
+            (when (and (member labels '(nil "") :test #'equal) (member fields '(nil "") :test #'equal))
+              (setf (gethash "remainingItemCount" metadata) (- (length all) wanted)))
+            (setf (gethash "items" list) (coerce page 'vector)))
+          (setf (gethash "items" list) (coerce all 'vector)))
+      list)))

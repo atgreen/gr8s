@@ -125,6 +125,9 @@ CONTINUATION whose revision the Node journal no longer reaches gets 410 Expired 
                             when (funcall matches view) collect view))
                (page (if (and wanted (> (length views) wanted)) (subseq views 0 wanted) views))
                (metadata (core-object "resourceVersion" (write-to-string revision))))
+          (when (and (< (length page) (length views)) (member labels '(nil "") :test #'equal)
+                     (member fields '(nil "") :test #'equal))
+            (setf (gethash "remainingItemCount" metadata) (- (length views) (length page))))
           (when (< (length page) (length views))
             (setf (gethash "continue" metadata)
                   (gr8s.resources::encode-template-token store nil (or labels "") (or fields "") revision
