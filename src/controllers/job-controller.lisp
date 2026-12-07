@@ -502,10 +502,12 @@ stale, so creating replacements now could run an index past its backoff limit."
               (update-pod-unlocked store (parse-pod object) (pod-resource-version pod)))))))))
 
 (defun release-deleting-job-pods (reconciler)
-  "Release tracking for Pods of a Job with a pending foreground or orphan deletion."
+  "Release tracking for Pods of a Job with a pending foreground or orphan deletion. A Job managed by
+another controller keeps its Pods' finalizers while it exists, as upstream's job controller leaves
+them to that controller (KEP-4368)."
   (let ((store (reconciler-store reconciler)))
     (dolist (job (list-core-resources store "jobs"))
-      (when (gethash "deletionTimestamp" (workload-metadata job))
+      (when (and (gethash "deletionTimestamp" (workload-metadata job)) (job-managed-here-p job))
         (dolist (pod (list-pods store (gethash "namespace" (workload-metadata job))))
           (when (and (workload-owned-p (pod-to-object pod) job) (job-pod-tracked-p pod))
             (remove-accounted-job-finalizer store job pod :deleting t)))))))

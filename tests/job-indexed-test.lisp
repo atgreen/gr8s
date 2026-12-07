@@ -285,10 +285,29 @@
     (reconcile-until-settled reconciler)
     (is (null (list-pods store "alpha")))
     (is (zerop (hash-table-count (gethash "status" (job-now store))))))
-  (dolist (manager '("no-domain" "a/b/c" "/x" ""))
+  ;; As upstream's IsDomainPrefixedPath: the path after the domain may hold further slashes.
+  (dolist (manager '("no-domain" "/x" "" "Bad_Host/x" "example.com/" "example.com/a b"))
     (let ((input (batch-test-job)))
       (setf (gethash "managedBy" (gethash "spec" input)) manager)
-      (signals gr8s.model::kubernetes-error (normalize-test-job input)))))
+      (signals gr8s.model::kubernetes-error (normalize-test-job input) "~S" manager)))
+  (dolist (manager '("a/b/c" "example.com/team/job-controller" "kueue.x-k8s.io/multikueue"))
+    (let ((input (batch-test-job)))
+      (setf (gethash "managedBy" (gethash "spec" input)) manager)
+      (finishes (normalize-test-job input)))))
+
+(test a-deleting-job-managed-elsewhere-keeps-its-pods-tracking-finalizers
+  ;; As upstream's job controller: while a Job managed by another controller exists, even while
+  ;; it is being deleted, its Pods' job-tracking finalizers are left to that controller.
+  (with-job-controller-fixture (store runtime reconciler directory)
+    (declare (ignorable runtime directory))
+    (let* ((job (job-with-spec store "managedBy" "example.com/custom-job-controller"))
+           (uid (gethash "uid" (gethash "metadata" job))))
+      (create-pod store (parse-pod (format nil "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"work-1\",\"namespace\":\"alpha\",\"finalizers\":[\"batch.kubernetes.io/job-tracking\"],\"ownerReferences\":[{\"apiVersion\":\"batch/v1\",\"kind\":\"Job\",\"name\":\"work\",\"uid\":\"~A\",\"controller\":true}]},\"spec\":{\"restartPolicy\":\"Never\",\"containers\":[{\"name\":\"c\",\"image\":\"busybox\"}]}}" uid)))
+      (gr8s.resources::update-core-resource store "jobs" "alpha" "work"
+        (lambda (job) (setf (gethash "finalizers" (gethash "metadata" job)) #("example.com/hold")) job))
+      (gr8s.controllers::delete-workload-resource store "jobs" "alpha" "work")
+      (gr8s.controllers::release-deleting-job-pods reconciler)
+      (is (find "batch.kubernetes.io/job-tracking" (gr8s.kubelet::pod-finalizers (get-pod store "alpha" "work-1")) :test #'equal)))))
 
 (defstruct (job-slow-delete-runtime (:include gr8s.runtime::fake-runtime)
                                     (:constructor make-job-slow-delete-runtime ()))
