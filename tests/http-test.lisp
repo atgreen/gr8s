@@ -1376,6 +1376,70 @@
         (is (eql 422 (attempt (lambda (spec) (setf (gethash "hostname" spec) "other")))))
         (is (eql 422 (attempt (lambda (spec) (setf (gethash "tolerations" spec) #())))))))))
 
+;; KEP-3838: a gated Pod's scheduling directives change only within upstream's limits.
+(test gated-pod-directives-change-only-within-upstreams-limits
+  (with-temporary-store (store path)
+    (values path)
+    (let* ((object (com.inuoe.jzon:parse *valid-pod-json*))
+           (spec (gethash "spec" object)))
+      (setf (gethash "schedulingGates" spec) (vector (gr8s.resources::core-object "name" "example.com/hold"))
+            (gethash "nodeSelector" spec) (gr8s.resources::core-object "disk" "ssd")
+            (gethash "affinity" spec)
+            (gr8s.resources::core-object
+             "nodeAffinity" (gr8s.resources::core-object
+                             "requiredDuringSchedulingIgnoredDuringExecution"
+                             (gr8s.resources::core-object
+                              "nodeSelectorTerms" (vector (gr8s.resources::core-object
+                                                           "matchExpressions" (vector (gr8s.resources::core-object
+                                                                                       "key" "zone" "operator" "In" "values" #("a"))))))))
+            (gethash "tolerations" spec) (vector (gr8s.resources::core-object "key" "k" "operator" "Exists")))
+      (let ((created (create-pod store (parse-pod (com.inuoe.jzon:stringify object)))))
+        (flet ((attempt (change)
+                 (let* ((current (get-pod store (pod-namespace created) (pod-name created)))
+                        (object (gr8s.resources::copy-core-object (pod-to-object current))))
+                   (funcall change (gethash "spec" object))
+                   (handler-case (progn (let ((gr8s.resources::*pod-client-update* t))
+                                          (update-pod store (parse-pod object) (pod-resource-version current)))
+                                        :ok)
+                     (kubernetes-error (condition) (gr8s.model:kubernetes-error-message condition)))))
+               (term (spec) (aref (gethash "nodeSelectorTerms"
+                                           (gethash "requiredDuringSchedulingIgnoredDuringExecution"
+                                                    (gethash "nodeAffinity" (gethash "affinity" spec))))
+                                  0)))
+          ;; Allowed: a nodeSelector entry added, a requirement added to a term, preferred terms.
+          (is (eq :ok (attempt (lambda (spec) (setf (gethash "rack" (gethash "nodeSelector" spec)) "r1")))))
+          (is (eq :ok (attempt (lambda (spec)
+                                 (setf (gethash "matchExpressions" (term spec))
+                                       (concatenate 'vector (gethash "matchExpressions" (term spec))
+                                                    (vector (gr8s.resources::core-object "key" "arch" "operator" "Exists"))))))))
+          (is (eq :ok (attempt (lambda (spec)
+                                 (setf (gethash "preferredDuringSchedulingIgnoredDuringExecution"
+                                                (gethash "nodeAffinity" (gethash "affinity" spec)))
+                                       (vector (gr8s.resources::core-object
+                                                "weight" 1 "preference" (gr8s.resources::core-object
+                                                                         "matchExpressions" (vector (gr8s.resources::core-object
+                                                                                                     "key" "gpu" "operator" "Exists"))))))))))
+          ;; Refused: a nodeSelector entry changed, a term added or loosened, pod affinity, a toleration removed.
+          (is (search "only additions to spec.nodeSelector are allowed"
+                      (attempt (lambda (spec) (setf (gethash "disk" (gethash "nodeSelector" spec)) "hdd")))))
+          (is (search "no additions/deletions to non-empty NodeSelectorTerms list are allowed"
+                      (attempt (lambda (spec)
+                                 (let ((required (gethash "requiredDuringSchedulingIgnoredDuringExecution"
+                                                          (gethash "nodeAffinity" (gethash "affinity" spec)))))
+                                   (setf (gethash "nodeSelectorTerms" required)
+                                         (concatenate 'vector (gethash "nodeSelectorTerms" required)
+                                                      (vector (gr8s.resources::core-object
+                                                               "matchExpressions" (vector (gr8s.resources::core-object
+                                                                                           "key" "x" "operator" "Exists")))))))))))
+          (is (search "only additions are allowed (no mutations or deletions)"
+                      (attempt (lambda (spec) (setf (gethash "matchExpressions" (term spec)) #())))))
+          (is (stringp (attempt (lambda (spec)
+                                  (setf (gethash "podAntiAffinity" (gethash "affinity" spec))
+                                        (gr8s.resources::core-object
+                                         "requiredDuringSchedulingIgnoredDuringExecution"
+                                         (vector (gr8s.resources::core-object "topologyKey" "kubernetes.io/hostname"))))))))
+          (is (stringp (attempt (lambda (spec) (setf (gethash "tolerations" spec) #()))))))))))
+
 ;; KEP-3466: /metrics/slis reports each health check's result and how often it has run.
 (test health-checks-are-reported-as-slis
   (let ((gr8s.apiserver::*health-check-totals* (make-hash-table :test #'equal)))

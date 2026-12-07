@@ -265,6 +265,44 @@
   "True while a client's PUT or PATCH of a Pod is stored: upstream's rule on what a Pod update
 may change is an API rule, so gr8s's own controllers and agents are not held to it.")
 
+(defun validate-gated-pod-directive-update (old new)
+  "Upstream's limits on a gated Pod's scheduling directives (KEP-3838): nodeSelector entries may
+only be added, and required node affinity only narrowed -- its terms neither added nor removed
+once there are some, each keeping its expressions and fields and only gaining more."
+  (let ((old-selector (gethash "nodeSelector" old)) (new-selector (gethash "nodeSelector" new)))
+    (when (hash-table-p old-selector)
+      (maphash (lambda (key value)
+                 (unless (and (hash-table-p new-selector) (equal value (gethash key new-selector)))
+                   (invalid-pod "spec.nodeSelector: Invalid value: ~A: only additions to spec.nodeSelector are allowed (no mutations or deletions)"
+                                (if (hash-table-p new-selector) (com.inuoe.jzon:stringify new-selector) "null"))))
+               old-selector)))
+  (flet ((required-terms (spec)
+           (let* ((affinity (gethash "affinity" spec))
+                  (node (and (hash-table-p affinity) (gethash "nodeAffinity" affinity)))
+                  (required (and (hash-table-p node) (gethash "requiredDuringSchedulingIgnoredDuringExecution" node))))
+             (values (and (hash-table-p required) (coerce (gethash "nodeSelectorTerms" required #()) 'list))
+                     (hash-table-p required))))
+         (prefix-p (old-items new-items)
+           (and (<= (length old-items) (length new-items))
+                (every #'core-json-equal-p old-items (subseq new-items 0 (length old-items))))))
+    (multiple-value-bind (old-terms old-present) (required-terms old)
+      (when old-present
+        (let ((new-terms (required-terms new))
+              (path "spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms"))
+          (when (and old-terms (/= (length old-terms) (length new-terms)))
+            (invalid-pod "~A: Invalid value: ~A: no additions/deletions to non-empty NodeSelectorTerms list are allowed"
+                         path (com.inuoe.jzon:stringify (coerce new-terms 'vector))))
+          (loop for old-term in old-terms
+                for new-term in new-terms
+                for index from 0
+                do (flet ((items (term key) (coerce (gethash key term #()) 'list)))
+                     (unless (and (or (items old-term "matchExpressions") (items old-term "matchFields")
+                                      (not (or (items new-term "matchExpressions") (items new-term "matchFields"))))
+                                  (prefix-p (items old-term "matchExpressions") (items new-term "matchExpressions"))
+                                  (prefix-p (items old-term "matchFields") (items new-term "matchFields")))
+                       (invalid-pod "~A[~D]: Invalid value: ~A: only additions are allowed (no mutations or deletions)"
+                                    path index (com.inuoe.jzon:stringify new-term))))))))))
+
 (defun validate-pod-spec-update (existing replacement)
   "Refuse a Pod update that changes its spec beyond what upstream's ValidatePodUpdate allows:
 container images, a lowered activeDeadlineSeconds, added tolerations, a negative grace period
@@ -299,6 +337,18 @@ Runs after defaulting, so a client leaving a default out changes nothing."
         (when (and (integerp before) (minusp before) (eql 1 (gethash "terminationGracePeriodSeconds" new)))
           (restore "terminationGracePeriodSeconds")))
       (when gated
-        (dolist (field '("nodeSelector" "affinity" "tolerations")) (restore field)))
+        (validate-gated-pod-directive-update old new)
+        (restore "nodeSelector")
+        ;; Only node affinity may change; pod affinity and anti-affinity stay as they were.
+        (let ((old-affinity (gethash "affinity" old)) (new-affinity (gethash "affinity" new)))
+          (let ((old-node (and (hash-table-p old-affinity) (gethash "nodeAffinity" old-affinity))))
+            (cond ((not (hash-table-p new-affinity))
+                   (when old-node (setf (gethash "affinity" new) (core-object "nodeAffinity" (copy-core-object old-node)))))
+                  ((and (not (hash-table-p old-affinity))
+                        (null (gethash "podAffinity" new-affinity)) (null (gethash "podAntiAffinity" new-affinity)))
+                   (remhash "affinity" new))
+                  (t (if old-node
+                         (setf (gethash "nodeAffinity" new-affinity) (copy-core-object old-node))
+                         (remhash "nodeAffinity" new-affinity)))))))
       (unless (core-json-equal-p old new)
         (invalid-pod "spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)")))))
