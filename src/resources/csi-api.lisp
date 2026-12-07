@@ -42,7 +42,37 @@
   (when (zerop (length (gethash "volumeLifecycleModes" spec #())))
     (setf (gethash "volumeLifecycleModes" spec) (vector "Persistent")))
   (loop for mode across (gethash "volumeLifecycleModes" spec)
-        do (storage-string-enum mode '("Persistent" "Ephemeral") "spec.volumeLifecycleModes")))
+        do (storage-string-enum mode '("Persistent" "Ephemeral") "spec.volumeLifecycleModes"))
+  (validate-csi-driver-token-requests spec))
+
+(defun validate-csi-driver-token-requests (spec)
+  "Upstream's tokenRequests rules (KEP-1855): distinct audiences, each token living 10 minutes to
+2^32 seconds; and serviceAccountTokenInSecrets only with tokenRequests (KEP-5538)."
+  (let ((requests (gethash "tokenRequests" spec)) (seen '()))
+    (when (and requests (not (eq requests 'null)))
+      (unless (vectorp requests) (core-resource-error 422 "Invalid" "spec.tokenRequests must be a list"))
+      (loop for request across requests
+            for index from 0
+            for audience = (if (hash-table-p request) (gethash "audience" request "") "")
+            for seconds = (and (hash-table-p request) (gethash "expirationSeconds" request))
+            do (unless (hash-table-p request)
+                 (core-resource-error 422 "Invalid" "spec.tokenRequests[~D] must be an object" index))
+               (unless (stringp audience)
+                 (core-resource-error 422 "Invalid" "spec.tokenRequests[~D].audience must be a string" index))
+               (when (member audience seen :test #'string=)
+                 (core-resource-error 422 "Invalid" "spec.tokenRequests[~D].audience: Duplicate value: ~S" index audience))
+               (push audience seen)
+               (when (and seconds (not (eq seconds 'null)))
+                 (unless (integerp seconds)
+                   (core-resource-error 422 "Invalid" "spec.tokenRequests[~D].expirationSeconds must be an integer" index))
+                 (when (< seconds 600)
+                   (core-resource-error 422 "Invalid" "spec.tokenRequests[~D].expirationSeconds: Invalid value: ~D: may not specify a duration less than 10 minutes" index seconds))
+                 (when (> seconds (expt 2 32))
+                   (core-resource-error 422 "Invalid" "spec.tokenRequests[~D].expirationSeconds: Invalid value: ~D: may not specify a duration larger than 2^32 seconds" index seconds)))))
+    (multiple-value-bind (value present) (gethash "serviceAccountTokenInSecrets" spec)
+      (when (and present (not (eq value 'null)) (zerop (length (if (vectorp requests) requests #()))))
+        (core-resource-error 422 "Invalid" "spec.serviceAccountTokenInSecrets: Invalid value: ~A: serviceAccountTokenInSecrets is set but no tokenRequests are specified"
+                             (if value "true" "false"))))))
 
 (defun normalize-csi-storage-object (resource object existing)
   "Validate and default one CSI object, keeping controller-owned attachment status."

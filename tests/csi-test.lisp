@@ -1147,3 +1147,69 @@
         (gr8s.controllers::record-node-volumes-in-use store "worker-a" nil)
         (is-false (gr8s.resources::volume-attachment-detach-held-p store attachment 2000))
         (is (null (gethash "volumesInUse" (gethash "status" (gr8s.resources::node-api-object node)))))))))
+
+(test csi-driver-token-requests-are-validated-as-upstream
+  ;; KEP-1855 and KEP-5538: distinct audiences, a lifetime of 10 minutes to 2^32 seconds, and
+  ;; serviceAccountTokenInSecrets only with tokenRequests.
+  (with-temporary-store (store path)
+    (values path)
+    (flet ((refusal (name &rest keys)
+             (handler-case (progn (gr8s.resources::create-core-resource
+                                   store "csidrivers" (apply #'csi-test-driver-object name keys) nil)
+                                  nil)
+               (kubernetes-error (condition) (princ-to-string condition))))
+           (request (audience &optional seconds)
+             (let ((object (gr8s.resources::core-object "audience" audience)))
+               (when seconds (setf (gethash "expirationSeconds" object) seconds))
+               object)))
+      (is (null (refusal "a.example.test" :token-requests (vector (request "vault" 600) (request "")) :tokens-in-secrets t)))
+      (is (search "spec.tokenRequests[1].audience: Duplicate value: \"vault\""
+                  (refusal "b.example.test" :token-requests (vector (request "vault") (request "vault")))))
+      (is (search "may not specify a duration less than 10 minutes"
+                  (refusal "c.example.test" :token-requests (vector (request "vault" 599)))))
+      (is (search "may not specify a duration larger than 2^32 seconds"
+                  (refusal "d.example.test" :token-requests (vector (request "vault" (1+ (expt 2 32)))))))
+      (is (search "serviceAccountTokenInSecrets is set but no tokenRequests are specified"
+                  (refusal "e.example.test" :tokens-in-secrets t))))))
+
+(test requires-republish-drivers-are-published-again-for-fresh-tokens
+  ;; As upstream's kubelet: a published volume whose CSIDriver sets requiresRepublish is published
+  ;; again periodically (NodePublishVolume only, no restage); other drivers' volumes are left alone.
+  (with-temporary-store (store directory)
+    (with-fake-csi-driver (calls directory)
+      (csi-register-fake)
+      (let ((driver (csi-test-driver-object "csi.example.test" :attach-required nil))
+            (pod (csi-test-pod "first" "uid-1"))
+            (gr8s.kubelet::*csi-republished* (make-hash-table :test #'equal)))
+        (setf (gethash "requiresRepublish" (gethash "spec" driver)) t)
+        (gr8s.resources::create-core-resource store "csidrivers" driver nil)
+        (let ((volume (bound-csi-volume)))
+          (setf (gethash "capacity" (gethash "spec" volume)) (gr8s.resources::core-object "storage" "1Gi"))
+          (gr8s.resources::create-core-resource store "persistentvolumes" volume nil))
+        (let ((target (string-right-trim "/" (namestring (gr8s.kubelet::materialize-persistent-csi-volume
+                                                          store pod "data" (bound-csi-volume))))))
+          (is (equal '(:stage :publish) (csi-operations calls)))
+          ;; The volume is now mounted, as the driver would leave it.
+          (with-open-file (stream gr8s.kubelet::*pod-mount-table-path* :direction :output :if-exists :append)
+            (format stream "40 1 0:50 / ~A rw - ext4 /dev/sdb rw~%" target))
+          (setf calls nil)
+          ;; A Pod no longer on the node is not republished.
+          (is (null (gr8s.kubelet::republish-csi-volumes store '() :now 1000)))
+          (is (equal '(("uid-1" "data")) (gr8s.kubelet::republish-csi-volumes store (list pod) :now 1000)))
+          (is (equal '(:publish) (csi-operations calls)))
+          (is (equal target (gr8s.csi.v1::target-path (third (first calls)))))
+          ;; Not again until the period has passed.
+          (setf calls nil)
+          (is (null (gr8s.kubelet::republish-csi-volumes store (list pod) :now 1030)))
+          (is (null calls))
+          (is (equal '(("uid-1" "data")) (gr8s.kubelet::republish-csi-volumes store (list pod) :now 1060)))
+          (is (equal '(:publish) (csi-operations calls)))
+          ;; Once the driver stops asking, nothing is republished.
+          (gr8s.resources::update-core-resource store "csidrivers" nil "csi.example.test"
+                                                (lambda (old)
+                                                  (let ((copy (gr8s.resources::copy-core-object old)))
+                                                    (setf (gethash "requiresRepublish" (gethash "spec" copy)) nil)
+                                                    copy)))
+          (setf calls nil)
+          (is (null (gr8s.kubelet::republish-csi-volumes store (list pod) :now 2000)))
+          (is (null calls)))))))

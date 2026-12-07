@@ -2483,6 +2483,9 @@ while the server still assigns that UID at that version."
      :volumes-in-use-present (second volumes-report)
      :volume-expansions
      (when (containerd-runtime-p (node-runtime-runtime node-runtime))
+       ;; Drivers with requiresRepublish get their volumes published again, with fresh tokens.
+       (handler-case (gr8s.kubelet::republish-csi-volumes (node-runtime-store node-runtime) pods)
+         (error (condition) (format *error-output* "gr8s CSI volume republish failed: ~A~%" condition)))
        (handler-case
            (loop for (name capacity claim-uid error infeasible)
                    in (gr8s.kubelet::expand-csi-volumes (node-runtime-store node-runtime))

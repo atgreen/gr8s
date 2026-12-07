@@ -295,6 +295,58 @@ serviceAccountTokenInSecrets, in the secrets (KEP-1855, KEP-5538)."
             (setf attributes (append attributes (list entry))))))
     (values attributes secrets)))
 
+(defun csi-driver-requires-republish-p (driver-object)
+  "Whether a CSIDriver asks for its volumes to be published again periodically (requiresRepublish)."
+  (and driver-object (eq t (gethash "requiresRepublish" (gethash "spec" driver-object (core-object))))))
+
+(defparameter +csi-republish-seconds+ 60
+  "How often a published volume of a requiresRepublish driver is published again, about as often
+as upstream's kubelet syncs a Pod.")
+
+(defvar *csi-republished* (make-hash-table :test #'equal)
+  "When each (pod-uid volume-name) was last published again, in universal time.")
+
+(defvar *csi-republished-lock* (bt:make-lock "gr8s CSI republish"))
+
+(defun republish-csi-volumes (store pods &key (now (get-universal-time)))
+  "Publish again, as upstream's kubelet does for a CSIDriver with requiresRepublish, every volume
+this node has published for one of PODS whose driver asks for it, at most every
++CSI-REPUBLISH-SECONDS+, so the driver gets the Pod's refreshed service account tokens (KEP-1855).
+A failure is logged and retried on the next pass. Returns the (pod-uid volume-name) published."
+  (let ((done '()) (live '()))
+    (loop for (directory . record) in (csi-volume-records)
+          for parts = (reverse (remove "" (uiop:split-string (string-right-trim "/" directory) :separator '(#\/))
+                                       :test #'string=))
+          for name = (first parts)
+          for uid = (fourth parts)
+          for key = (list uid name)
+          for pod = (find uid pods :key #'pod-uid :test #'equal)
+          for driver = (gethash "driver" record)
+          for driver-object = (and pod (stringp driver)
+                                   (ignore-errors (get-core-resource store "csidrivers" nil driver)))
+          when (csi-driver-requires-republish-p driver-object)
+            do (push key live)
+               (let ((last (bt:with-lock-held (*csi-republished-lock*) (gethash key *csi-republished*))))
+                 (when (or (null last) (>= (- now last) +csi-republish-seconds+))
+                   (bt:with-lock-held (*csi-republished-lock*) (setf (gethash key *csi-republished*) now))
+                   (handler-case
+                       (let ((pv-name (gethash "persistentVolume" record "")))
+                         (if (plusp (length pv-name))
+                             (materialize-persistent-csi-volume
+                              store pod name (get-core-resource store "persistentvolumes" nil pv-name))
+                             (let ((volume (find name (gethash "volumes" (gethash "spec" (pod-to-object pod)) #())
+                                                 :key (lambda (volume) (gethash "name" volume)) :test #'equal)))
+                               (when (and volume (gethash "csi" volume))
+                                 (materialize-inline-csi-volume store pod volume))))
+                         (push key done))
+                     (error (condition)
+                       (format *error-output* "gr8s: republishing CSI volume ~A of Pod ~A: ~A~%" name uid condition))))))
+    (bt:with-lock-held (*csi-republished-lock*)
+      (loop for key in (loop for key being the hash-keys of *csi-republished* collect key)
+            unless (member key live :test #'equal)
+              do (remhash key *csi-republished*)))
+    (nreverse done)))
+
 (defun csi-pod-context (pod)
   "Describe the consuming Pod, as a kubelet does for drivers that ask."
   (list (cons "csi.storage.k8s.io/pod.name" (pod-name pod))
@@ -345,11 +397,12 @@ root that already has the group and those bits is left alone. Symbolic links are
 
 (defun publish-csi-volume (pod name &key driver handle fs-type mount-flags access-mode attributes
                                       publish-context stage-secrets publish-secrets readonly fs-group
-                                      persistent-volume)
+                                      persistent-volume requires-republish)
   "Stage and publish one volume for POD, returning the path to bind into its containers. FS-GROUP, when
 the CSIDriver's fsGroupPolicy applies it, goes to a driver that takes volume_mount_group, and is
 otherwise applied by changing the published tree's ownership. PERSISTENT-VOLUME, the PV's name, is
-recorded so the volume can later be expanded."
+recorded so the volume can later be expanded. A volume already published is published again only
+under REQUIRES-REPUBLISH, the CSIDriver's requiresRepublish, so the driver gets fresh tokens."
   (let* ((plugin (csi-plugin-for driver))
          (directory (csi-volume-directory (pod-uid pod) name))
          (target (concatenate 'string directory "mount"))
@@ -357,6 +410,14 @@ recorded so the volume can later be expanded."
          (staging (and (csi-plugin-stage-unstage-p plugin) (csi-staging-path driver handle))))
     (when (and fs-group (csi-plugin-mount-group-p plugin))
       (setf (gr8s.csi.v1::volume-mount-group (gr8s.csi.v1::mount capability)) (princ-to-string fs-group)))
+    (when (and requires-republish (nfs-target-mounted-p target))
+      (funcall *csi-call* (csi-plugin-endpoint plugin) :publish
+               (make-instance 'gr8s.csi.v1::node-publish-volume-request
+                              :volume-id handle :publish-context publish-context
+                              :staging-target-path (or staging "") :target-path target
+                              :volume-capability capability :readonly (not (null readonly))
+                              :secrets publish-secrets :volume-context attributes))
+      (return-from publish-csi-volume (uiop:ensure-directory-pathname target)))
     (unless (nfs-target-mounted-p target)
       (write-csi-volume-record directory (core-object "driver" driver "volumeHandle" handle
                                                       "targetPath" target "stagingPath" (or staging "")
@@ -411,6 +472,7 @@ recorded so the volume can later be expanded."
           :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) nil) extra-secrets)
           :readonly readonly
           :persistent-volume (gethash "name" (gethash "metadata" volume))
+          :requires-republish (csi-driver-requires-republish-p driver-object)
           :fs-group (and (csi-fs-group-applies-p
                           (and driver-object (gethash "fsGroupPolicy" (gethash "spec" driver-object)))
                           (gethash "fsType" source) (gethash "accessModes" spec))
@@ -442,6 +504,7 @@ recorded so the volume can later be expanded."
           :publish-secrets (append (csi-secret-data store (gethash "nodePublishSecretRef" source) (pod-namespace pod))
                                    extra-secrets)
           :readonly readonly
+          :requires-republish (csi-driver-requires-republish-p driver-object)
           ;; An inline volume is the Pod's alone, as a ReadWriteOnce one.
           :fs-group (and (csi-fs-group-applies-p (gethash "fsGroupPolicy" (gethash "spec" driver-object))
                                                  (gethash "fsType" source) #("ReadWriteOnce"))

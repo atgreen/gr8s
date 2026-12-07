@@ -25,7 +25,7 @@ each release's last patch.
 | Release | GA KEPs | In scope | Implemented | Partial | Missing | Not applicable |
 |---|---|---|---|---|---|---|
 | [v1.37](#v137) | 20 | 14 | 7 | 7 | 0 | 6 |
-| [v1.36](#v136) | 16 | 13 | 3 | 9 | 1 | 3 |
+| [v1.36](#v136) | 16 | 13 | 4 | 9 | 0 | 3 |
 | [v1.35](#v135) | 14 | 10 | 4 | 4 | 2 | 4 |
 | [v1.34](#v134) | 26 | 20 | 11 | 8 | 1 | 6 |
 | [v1.33](#v133) | 15 | 13 | 10 | 2 | 1 | 2 |
@@ -39,7 +39,7 @@ each release's last patch.
 | [v1.25](#v125) | 16 | 9 | 6 | 3 | 0 | 7 |
 | [v1.24](#v124) | 20 | 15 | 10 | 3 | 2 | 5 |
 | [v1.23](#v123) | 11 | 7 | 3 | 4 | 0 | 4 |
-| [v1.22](#v122) | 14 | 9 | 6 | 2 | 1 | 5 |
+| [v1.22](#v122) | 14 | 9 | 7 | 2 | 0 | 5 |
 | [v1.21](#v121) | 12 | 8 | 4 | 4 | 0 | 4 |
 | [v1.20](#v120) | 12 | 6 | 3 | 3 | 0 | 6 |
 | [v1.19](#v119) | 7 | 4 | 4 | 0 | 0 | 3 |
@@ -223,7 +223,7 @@ work list is: security, then silent misbehaviour, then completeness and observab
 | G3 | [4317](https://kep.k8s.io/4317) | PodCertificateRequest: validate status writes and require `sign` permission; accept upstream's key types | `src/controllers/pod-certificate-signer.lisp`, `src/resources/` | M | split into G3a and G3b |
 | G3a | [4317](https://kep.k8s.io/4317) | Status writes validated as upstream (conditions, terminal immutability, the issued chain against the requested key, times and lifetime) and needing `sign` for the signer | `src/controllers/pod-certificate-signer.lisp` | M | done |
 | G3b | [4317](https://kep.k8s.io/4317) | Accept upstream's key types: RSA 3072 and 4096, ECDSA P-256, P-384 and P-521, Ed25519, with proof of possession | `src/kubelet/pod-volume-projection.lisp`, `src/kubelet/pod-runtime-model.lisp` | M | done |
-| G4 | [1855](https://kep.k8s.io/1855), [5538](https://kep.k8s.io/5538) | CSIDriver `tokenRequests`: give drivers `csi.storage.k8s.io/serviceAccount.tokens`, and `serviceAccountTokenInSecrets` | `src/kubelet/csi-node.lisp` | M | open |
+| G4 | [1855](https://kep.k8s.io/1855), [5538](https://kep.k8s.io/5538) | CSIDriver `tokenRequests`: give drivers `csi.storage.k8s.io/serviceAccount.tokens`, and `serviceAccountTokenInSecrets` | `src/kubelet/csi-node.lisp`, `src/resources/csi-api.lisp` | M | done (tokens since #792; validation and requiresRepublish here) |
 | G5 | [4633](https://kep.k8s.io/4633) | AuthenticationConfiguration `anonymous.conditions`: anonymous access only for the configured paths | `src/resources/jwt-authenticator.lisp`, `src/apiserver/` | S | open |
 | G6 | [2579](https://kep.k8s.io/2579) | Pod Security Admission: an invalid label value falls back to restricted; exemptions and defaults from an admission configuration | `src/resources/pod-admission-policy.lisp` | M | open |
 | G7 | [3136](https://kep.k8s.io/3136) | `certificates.k8s.io/v1beta1` off by default, with `--runtime-config` to serve it | `src/apiserver/csr-http.lisp`, `src/server/main.lisp` | S | open |
@@ -402,6 +402,7 @@ Not counted here:
 | [4265](https://kep.k8s.io/4265) | `procMount: Unmasked` | `Unmasked` is allowed only when `hostUsers` is false (`pod-runtime-model.lisp` `validate-runtime-pod-spec`); Pod Security baseline allows it with user namespaces from v1.35 (`pod-security-admission.lisp`). Every other container gets upstream's masked and read-only `/proc` and `/sys` paths over CRI (`pod-volumes.lisp` `cri-masked-and-readonly-paths`). **Tests:** `pod-security-context-test.lisp` `security-context-policy-fields-are-validated`, `the-runtime-masks-proc-unless-the-container-asks-for-unmasked`. |
 | [4816](https://kep.k8s.io/4816) | DRA prioritized list (`firstAvailable`) | `src/controllers/scheduler.lisp` `dra-map-request-options-unlocked` tries subrequests in order and names results `request/subrequest`; constraints and config accept either name. `normalize-resource-claim-spec` requires exactly one of `exactly` and `firstAvailable`, and validates and defaults each subrequest as upstream (DNS-label names, unique, at most 8, a device class, `allocationMode: ExactCount` and `count: 1` by default). **Tests:** `scheduler-test.lisp` `scheduler-uses-the-first-satisfiable-dra-subrequest`, `scheduler-advances-first-available-after-constraint-rejection`; `typed-apis-test.lisp` `dra-subrequests-are-validated-and-defaulted`. |
 | [2258](https://kep.k8s.io/2258) | Node log query | **Code:** `src/apiserver/kubelet-server.lisp` `kubelet-log-query-response`, behind `--enable-system-log-query` (upstream's `enableSystemLogQuery`, off by default): `parse-node-log-query` and `validate-node-log-query` read and check `query`, `sinceTime`, `untilTime`, `tailLines`, `pattern` and `boot` as upstream, answering 400 or 406; a service in the journal is read with `journalctl` (`journalctl-arguments`), others and files from `/var/log` without leaving it (`log-query-file-text`). **Tests:** `kubelet-server-test.lisp` `node-log-query-parses-and-validates-as-upstream`, `kubelet-answers-node-log-queries-when-enabled`. |
+| [5538](https://kep.k8s.io/5538) | Service account tokens for CSI drivers in the secrets field | **Code:** `src/kubelet/csi-node.lisp` `csi-driver-request-fields` puts `csi.storage.k8s.io/serviceAccount.tokens` in the NodePublish secrets under `serviceAccountTokenInSecrets`, otherwise in the volume context; `src/resources/csi-api.lisp` `validate-csi-driver-token-requests` refuses the field without `tokenRequests`, as upstream. **Tests:** `csi-test.lisp` `csi-drivers-get-pod-details-and-tokens-only-when-they-ask`, `csi-driver-token-requests-are-validated-as-upstream`. |
 
 ### Partial
 
@@ -419,7 +420,6 @@ Not counted here:
 
 | KEP | Title | Notes |
 |---|---|---|
-| [5538](https://kep.k8s.io/5538) | Service account tokens for CSI drivers in the secrets field | CSIDriver `serviceAccountTokenInSecrets` is stored but unused. The feature it extends, `tokenRequests` (GA in v1.22), is missing too: `publish-csi-volume` never passes `csi.storage.k8s.io/serviceAccount.tokens`, so drivers that rely on workload identity get no token. |
 
 ### Not applicable
 
@@ -1088,6 +1088,7 @@ still alpha. 1539's and 1797's `kep.yaml` name their gates differently
 | [1539](https://kep.k8s.io/1539) | HugePages | `src/kubelet/container-resources.lisp`: sizes and multiples validated, limits to CRI (hugetlb cgroup), real pools as capacity; hugetlbfs emptyDirs (`ensure-pod-hugepage-volume`). **Tests:** `hugepages-test.lisp` (4 tests). |
 | [1797](https://kep.k8s.io/1797) | `setHostnameAsFQDN` | `src/kubelet/pod-hostname.lisp` `pod-sandbox-hostname`, with upstream's 64-character error. **Test:** `pod-hostname-test.lisp` `set-hostname-as-fqdn-names-the-sandbox-by-its-fqdn`. |
 | [2161](https://kep.k8s.io/2161) | `kubernetes.io/metadata.name` namespace label | `src/resources/namespace-lifecycle.lisp` sets it on every write. **Test:** `bootstrap-resource-test.lisp` `namespaces-carry-their-name-as-a-label`. |
+| [1855](https://kep.k8s.io/1855) | Service account tokens for CSI drivers | **Code:** the control plane mints a token per `tokenRequests` audience (`src/resources/service-account-tokens.lisp` `pod-csi-token-entries`); the kubelet passes them as `csi.storage.k8s.io/serviceAccount.tokens` (`csi-driver-request-fields`) and, for `requiresRepublish` drivers, publishes the volume again every minute so the driver gets refreshed tokens (`republish-csi-volumes`). CSIDriver validation matches upstream: distinct audiences, 10 minutes to 2^32 seconds (`validate-csi-driver-token-requests`). **Tests:** `csi-test.lisp` `csi-drivers-get-pod-details-and-tokens-only-when-they-ask`, `requires-republish-drivers-are-published-again-for-fresh-tokens`, `csi-driver-token-requests-are-validated-as-upstream`. |
 
 ### Partial
 
@@ -1100,7 +1101,6 @@ still alpha. 1539's and 1797's `kep.yaml` name their gates differently
 
 | KEP | Title | Notes |
 |---|---|---|
-| [1855](https://kep.k8s.io/1855) | Service account tokens for CSI drivers | CSIDriver `tokenRequests` is ignored: drivers never get `csi.storage.k8s.io/serviceAccount.tokens` (see 5538 under [v1.36](#v136)). |
 
 ### Not applicable
 
