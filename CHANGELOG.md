@@ -37,6 +37,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- API server tracing (KEP-647): the in-cluster listener starts a request's `KubernetesAPI` span before authentication and authorization, so the span covers them as upstream's does, and a traced request's store operations are child spans ("Create store", "Get store", "List store", "Update store", "Delete store") with the resource, namespace and name, marked as errors when they fail. Untraced requests and controllers pay one nil check (G32b).
 - API server tracing follows a request into admission webhooks and aggregated APIs (KEP-647). Each webhook call is a child span, "Call validating webhook" or "Call mutating webhook", with upstream's attributes, and the webhook receives that span's `traceparent`. An aggregated API server receives the request span's `traceparent`, so both join the caller's trace.
 - A Node's `status.volumesAttached` lists the CSI volumes attached to it, as upstream's attach/detach controller keeps it (KEP-3756). Each entry is named `kubernetes.io/csi/DRIVER^HANDLE`, and the list is recomputed from the VolumeAttachments that report the volume attached.
 - `--service-account-signing-endpoint` takes an abstract Unix socket, `@name`, as upstream does (KEP-740). An external signer's P-521 keys verify ES512 tokens and are published as P-521 keys in the OIDC JWKS. External OIDC issuers' P-521 keys verify ES512 tokens too.

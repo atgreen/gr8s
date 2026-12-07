@@ -427,8 +427,10 @@
              (drakma:http-request (format nil "http://127.0.0.1:~D/api" (hunchentoot:acceptor-port server))
                                   :additional-headers
                                   '(("traceparent" . "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")))
-             (loop repeat 100 until (bt:with-lock-held (lock) spans) do (sleep 0.1))
-             (let ((span (bt:with-lock-held (lock) (first spans))))
+             (loop repeat 100
+                   until (bt:with-lock-held (lock) (find "KubernetesAPI" spans :test #'equal :key #'gr8s.otel::span-name))
+                   do (sleep 0.1))
+             (let ((span (bt:with-lock-held (lock) (find "KubernetesAPI" spans :test #'equal :key #'gr8s.otel::span-name))))
                (is-true span)
                (when span
                  (is (equal "0af7651916cd43dd8448eb211c80319c" (gr8s.otel::span-trace-id span)))
@@ -624,3 +626,40 @@ collected in SPANS rather than exported."
                                             "clientConfig" (gr8s.resources::core-object "url" "https://webhook.example.com/check"))
        "{}" attributes nil nil))
     (is (null sent))))
+
+;; KEP-647: a traced request's store operations are child spans of its span, as upstream's
+;; etcd3 store starts "Create etcd3" and "Get etcd3"; a failed one is an error span.
+(test traced-store-operations-are-child-spans
+  (with-temporary-store (store directory)
+  (values directory)
+  (let* ((spans '())
+         (gr8s.otel::*apiserver-span-queue*
+           (gr8s.otel::make-otel-queue "test spans" (lambda (batch) (setf spans (append spans batch)) t)))
+         (parent (gr8s.otel::%make-span :trace-id "0af7651916cd43dd8448eb211c80319c" :span-id "b7ad6b7169203331"
+                                        :sampled-p t :name "KubernetesAPI" :start-ns 0)))
+    ;; Untraced, the store starts no span.
+    (gr8s.resources::create-core-resource
+     store "configmaps" (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "plain")) "default")
+    (let ((gr8s.otel:*apiserver-current-span* parent)
+          (gr8s.resources::*storage-span-function* #'gr8s.otel:call-with-storage-span))
+      (gr8s.resources::create-core-resource
+       store "configmaps" (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "traced")) "default")
+      (gr8s.resources::get-core-resource store "configmaps" "default" "traced")
+      (gr8s.resources::list-core-resources store "configmaps" "default")
+      (gr8s.resources::update-core-resource store "configmaps" "default" "traced"
+                                            (lambda (object) (setf (gethash "data" object) (gr8s.resources::core-object "a" "b")) object))
+      (signals gr8s.model::kubernetes-error (gr8s.resources::get-core-resource store "configmaps" "default" "missing"))
+      (gr8s.resources::delete-core-resource store "configmaps" "default" "traced"))
+    (let ((all (loop repeat 100
+                     for found = (append spans (reverse (gr8s.otel::otel-queue-items gr8s.otel::*apiserver-span-queue*)))
+                     when (= 6 (length found)) return found
+                     do (sleep 0.1))))
+      (is (equal '("Create store" "Get store" "List store" "Update store" "Get store" "Delete store")
+                 (mapcar #'gr8s.otel::span-name all)))
+      (dolist (span all)
+        (is (equal "0af7651916cd43dd8448eb211c80319c" (gr8s.otel::span-trace-id span)))
+        (is (equal "b7ad6b7169203331" (gr8s.otel::span-parent-span-id span)))
+        (is (equal "configmaps" (cdr (assoc "resource" (gr8s.otel::span-attributes span) :test #'equal)))))
+      (is (equal "traced" (cdr (assoc "name" (gr8s.otel::span-attributes (first all)) :test #'equal))))
+      (is (= 2 (gr8s.otel::span-status-code (fifth all))))
+      (is (/= 2 (gr8s.otel::span-status-code (second all))))))))
