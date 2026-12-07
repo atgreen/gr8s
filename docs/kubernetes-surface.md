@@ -145,6 +145,14 @@ headers, and supports namespace, username, and RuntimeClass exemptions. These
 checks run alongside the existing typed `SecurityContext` validation rather
 than replacing it.
 
+`gr8s serve --admission-control-config-file FILE` takes an `AdmissionConfiguration`
+(`apiserver.config.k8s.io/v1`), as kube-apiserver's flag does. gr8s reads only its
+`PodSecurity` plugin's `PodSecurityConfiguration`, given inline or by `path`. Its
+`defaults` apply to namespaces without labels, and its `exemptions` list usernames,
+namespaces and RuntimeClasses. A label value that is already stored and invalid
+falls back as upstream's does: enforce to `restricted`, audit and warn to
+`privileged`, and a version to `latest`.
+
 A container that names no seccomp profile runs `Unconfined`, as upstream's
 kubelet does by default. `gr8s serve` and `gr8s agent` take
 `--seccomp-default true`, the kubelet's `seccompDefault`, to give such containers
