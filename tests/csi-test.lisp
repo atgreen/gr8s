@@ -1057,7 +1057,8 @@
                      (gethash "conditions" (gethash "status" copy))
                      (vector (gr8s.resources::core-object "type" "FileSystemResizePending" "status" "True")))
                copy))))
-        ;; A failure is reported as NodeResizeFailed and retried.
+        ;; A failure is reported as upstream's kubelet reports one it will retry: NodeResizeInProgress
+        ;; with a NodeResizeError condition.
         (setf expand-error 13)
         (let ((reports (gr8s.kubelet::expand-csi-volumes store)))
           (is (= 1 (length calls)))
@@ -1065,8 +1066,9 @@
           (is (search "no room" (fourth (first reports))))
           (gr8s.resources::apply-node-volume-expansions store "worker-a" reports))
         (let ((status (gethash "status" (claim-object store "claim"))))
-          (is (equal "NodeResizeFailed" (gethash "storage" (gethash "allocatedResourceStatuses" status))))
-          (is (find "NodeResizeError" (gethash "conditions" status) :key (lambda (c) (gethash "type" c)) :test #'equal)))
+          (is (equal "NodeResizeInProgress" (gethash "storage" (gethash "allocatedResourceStatuses" status))))
+          (let ((condition (find "NodeResizeError" (gethash "conditions" status) :key (lambda (c) (gethash "type" c)) :test #'equal)))
+            (is (search "failed to expand pvc with" (gethash "message" condition "")))))
         (setf expand-error nil calls nil)
         (let ((reports (gr8s.kubelet::expand-csi-volumes store)))
           (is (equal (list (list "pv" "5Gi" claim-uid nil nil)) reports))

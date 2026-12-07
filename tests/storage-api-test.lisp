@@ -515,3 +515,35 @@
                               (gr8s.kubelet::containerd-pod-security-context pod (aref (pod-containers pod) 0) :volume-groups '(1234)))
                              'list))))))))
 (in-suite gr8s)
+
+;; KEP-1790: a claim's resize statuses and allocated resources are validated as upstream's
+;; ValidatePersistentVolumeClaimStatusUpdate validates them.
+(test claim-resize-status-writes-are-validated
+  (with-temporary-store (store path)
+    (values path)
+    (gr8s.resources::create-core-resource
+     store "persistentvolumeclaims"
+     (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "claim")
+                                  "spec" (gr8s.resources::core-object
+                                          "accessModes" #("ReadWriteOnce")
+                                          "resources" (gr8s.resources::core-object
+                                                       "requests" (gr8s.resources::core-object "storage" "1Gi"))))
+     "default")
+    (flet ((write-status (statuses allocated)
+             (let ((gr8s.resources::*storage-status-write* t))
+               (gr8s.resources::update-core-resource
+                store "persistentvolumeclaims" "default" "claim"
+                (lambda (old)
+                  (let ((copy (gr8s.resources::copy-core-object old)))
+                    (when statuses (setf (gethash "allocatedResourceStatuses" (gethash "status" copy)) statuses))
+                    (when allocated (setf (gethash "allocatedResources" (gethash "status" copy)) allocated))
+                    copy))))))
+      (finishes (write-status (gr8s.resources::core-object "storage" "ControllerResizeInProgress")
+                              (gr8s.resources::core-object "storage" "2Gi")))
+      (finishes (write-status (gr8s.resources::core-object "example.com/thing" "NodeResizePending") nil))
+      (dolist (case (list (list (gr8s.resources::core-object "storage" "NodeResizeFailed") nil "Unsupported value: \"storage\"")
+                          (list (gr8s.resources::core-object "cpu" "NodeResizePending") nil "supported values: \"storage\"")
+                          (list nil (gr8s.resources::core-object "storage" "lots") "status.allocatedResources")))
+        (handler-case (progn (apply #'write-status (subseq case 0 2)) (fail "~S was accepted" case))
+          (kubernetes-error (condition)
+            (is (search (third case) (princ-to-string condition)) "~A" condition)))))))

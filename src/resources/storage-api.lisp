@@ -269,11 +269,44 @@
                    (when class (setf (gethash "storageClassName" spec) (gethash "name" (gethash "metadata" class))))))
                (normalize-claim-data-sources spec :creating (not existing))
                (storage-ensure-protection-finalizer metadata "kubernetes.io/pvc-protection")))
-         (unless *storage-status-write*
-           (setf (gethash "status" object) (if existing (copy-core-object (gethash "status" existing)) (core-object "phase" "Pending"))))
+         (if *storage-status-write*
+             (when (equal resource "persistentvolumeclaims")
+               (validate-claim-resize-status (gethash "status" object)))
+             (setf (gethash "status" object) (if existing (copy-core-object (gethash "status" existing)) (core-object "phase" "Pending"))))
          (when (equal resource "persistentvolumes")
            (stamp-persistent-volume-phase-transition object existing)))))
     object))
+
+(defparameter +claim-resize-statuses+
+  '("ControllerResizeInProgress" "ControllerResizeInfeasible" "NodeResizeInProgress" "NodeResizeInfeasible"
+    "NodeResizePending")
+  "The allocatedResourceStatuses values upstream accepts on a claim (KEP-1790).")
+
+(defun validate-claim-resource-key (key path)
+  "Upstream's rule for a claim status resource KEY: a qualified name, and storage if native."
+  (unless (and (stringp key) (core-qualified-key-p key))
+    (core-resource-error 422 "Invalid" "~A: Invalid value: ~S: must be a qualified name" path key))
+  (when (and (or (not (find #\/ key)) (uiop:string-prefix-p "kubernetes.io/" key)) (not (equal key "storage")))
+    (core-resource-error 422 "Invalid" "~A: Unsupported value: ~S: supported values: \"storage\"" path key)))
+
+(defun validate-claim-resize-status (status)
+  "Check a claim's allocatedResourceStatuses and allocatedResources as upstream's
+ValidatePersistentVolumeClaimStatusUpdate does (KEP-1790)."
+  (when (hash-table-p status)
+    (let ((statuses (gethash "allocatedResourceStatuses" status)))
+      (when (hash-table-p statuses)
+        (maphash (lambda (key value)
+                   (validate-claim-resource-key key "status.allocatedResourceStatuses")
+                   (unless (member value +claim-resize-statuses+ :test #'equal)
+                     (core-resource-error 422 "Invalid" "status.allocatedResourceStatuses: Unsupported value: ~S: supported values: ~{~S~^, ~}"
+                                          key +claim-resize-statuses+)))
+                 statuses)))
+    (let ((allocated (gethash "allocatedResources" status)))
+      (when (hash-table-p allocated)
+        (maphash (lambda (key value)
+                   (validate-claim-resource-key key "status.allocatedResources")
+                   (storage-quantity value (format nil "status.allocatedResources[~A]" key)))
+                 allocated)))))
 
 (defun stamp-persistent-volume-phase-transition (object existing)
   "Stamp OBJECT's lastPhaseTransitionTime as upstream's PV strategies do (KEP-3762): at creation,
