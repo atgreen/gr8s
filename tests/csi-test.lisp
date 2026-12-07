@@ -1286,3 +1286,41 @@
                  copy))))
           (signals runtime-error (gr8s.kubelet::materialize-persistent-csi-volume store pod "data" (bound-csi-volume)))
           (is (equal '(:node-get-info) (csi-operations calls))))))))
+
+;; KEP-2485: as upstream's kubelet, a driver with SINGLE_NODE_MULTI_WRITER gets ReadWriteOncePod
+;; as SINGLE_NODE_SINGLE_WRITER and ReadWriteOnce as SINGLE_NODE_MULTI_WRITER; others get
+;; SINGLE_NODE_WRITER for both.
+(test read-write-once-pod-is-single-node-single-writer-for-capable-drivers
+  (is (= 1 (gr8s.kubelet::csi-access-mode #("ReadWriteOncePod"))))
+  (is (= 1 (gr8s.kubelet::csi-access-mode #("ReadWriteOnce"))))
+  (is (= 6 (gr8s.kubelet::csi-access-mode #("ReadWriteOncePod") t)))
+  (is (= 7 (gr8s.kubelet::csi-access-mode #("ReadWriteOnce") t)))
+  (is (= 5 (gr8s.kubelet::csi-access-mode #("ReadWriteMany") t)))
+  (is (= 3 (gr8s.kubelet::csi-access-mode #("ReadOnlyMany") t)))
+  (with-temporary-store (store directory)
+    (with-fake-csi-driver (calls directory)
+      (setf (gethash "csi.example.test" gr8s.kubelet::*csi-plugins*)
+            (gr8s.kubelet::make-csi-plugin :name "csi.example.test" :endpoint "/run/csi.sock" :stage-unstage-p nil
+                                           :multi-writer-p t))
+      (gr8s.resources::create-core-resource store "csidrivers" (csi-test-driver-object "csi.example.test" :attach-required nil) nil)
+      (gr8s.kubelet::materialize-persistent-csi-volume store (csi-test-pod "first" "uid-1") "data"
+                                                       (bound-csi-volume :modes #("ReadWriteOncePod")))
+      (is (= 6 (gr8s.csi.v1::mode (gr8s.csi.v1::access-mode (gr8s.csi.v1::volume-capability (third (first calls)))))))))
+  ;; The capability is read from the driver's NodeGetCapabilities at registration.
+  (with-temporary-store (store directory)
+    (declare (ignorable store))
+    (with-fake-csi-driver (calls directory)
+      (let ((gr8s.kubelet::*csi-call*
+              (let ((inner gr8s.kubelet::*csi-call*))
+                (lambda (socket operation request)
+                  (if (eq operation :node-capabilities)
+                      (make-instance 'gr8s.csi.v1::node-get-capabilities-response
+                                     :capabilities (list (make-instance 'gr8s.csi.v1::node-service-capability
+                                                                        :rpc (make-instance 'gr8s.csi.v1::rpc :type 5))))
+                      (funcall inner socket operation request))))))
+        (multiple-value-bind (path socket) (make-registry-socket gr8s.kubelet::*csi-kubelet-root* "csi.example.test-reg.sock")
+          (unwind-protect
+               (progn (gr8s.kubelet::scan-csi-plugin-registry)
+                      (is-true (gr8s.kubelet::csi-driver-multi-writer-p "csi.example.test")))
+            (sb-bsd-sockets:socket-close socket)
+            (delete-file path)))))))
