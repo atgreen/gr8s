@@ -8,6 +8,9 @@
 
 (in-package #:gr8s.kubelet)
 
+(defparameter +pod-certificate-key-types+ '("RSA3072" "RSA4096" "ECDSAP256" "ECDSAP384" "ECDSAP521" "ED25519")
+  "The podCertificate keyTypes upstream allows, in its order, all of which the node generates.")
+
 (defun pod-runtime-container-object (pod container)
   "Return CONTAINER's authoritative JSON specification within POD."
   (find (container-spec-name container)
@@ -377,7 +380,7 @@ Anything but Disabled needs a read-only mount whose propagation is None."
 
 (defun validate-pod-certificate-source (source paths)
   "Validate one podCertificate projection (KEP-4317): its required signerName, the
-   one keyType gr8s issues, its bounded lifetime and its distinct output paths.
+   keyType among upstream's, its bounded lifetime and its distinct output paths.
    Returns the paths it contributes, so the caller can keep them conflict-free."
   (drop-null-fields (require-object source "podCertificate"))
   (reject-unsupported-fields source '("signerName" "keyType" "maxExpirationSeconds"
@@ -386,8 +389,9 @@ Anything but Disabled needs a read-only mount whose propagation is None."
                              "podCertificate")
   (require-nonempty-string (gethash "signerName" source) "podCertificate.signerName")
   (let ((key-type (gethash "keyType" source)))
-    (unless (equal key-type "ECDSAP256")
-      (invalid-pod "podCertificate.keyType must be ECDSAP256 (the only type gr8s issues)")))
+    (unless (member key-type +pod-certificate-key-types+ :test #'equal)
+      (invalid-pod "podCertificate.keyType: Unsupported value: ~S: supported values: ~{~S~^, ~}"
+                   key-type +pod-certificate-key-types+)))
   ;; userAnnotations (copied verbatim into the request's unverifiedUserAnnotations
   ;; for the signer) must be a string map; user is the file owner UID gr8s honors
   ;; via fsGroup/ownership already.

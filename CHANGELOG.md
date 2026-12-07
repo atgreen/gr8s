@@ -9,6 +9,11 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+- A CSIDriver's `tokenRequests` are honoured (KEP-1855): each publish gets the Pod's
+  service account tokens for those audiences as `csi.storage.k8s.io/serviceAccount.tokens`,
+  in the secrets under `serviceAccountTokenInSecrets` (KEP-5538). Drivers that rely on
+  workload identity got no token. Pod details now go only to a driver that sets
+  `podInfoOnMount`; every driver got them before.
 PodCertificateRequest status writes are validated as upstream validates them (KEP-4317), and the writer needs `sign` permission for the request's signer. The built-in signer's certificates no longer outlive `spec.maxExpirationSeconds`: their five-minute backdating counted on top of the lifetime.
 A node writes only its own ResourceSlices (KEP-4381), as upstream's node authorizer and NodeRestriction admission allow. A node identity may create slices, but only with its own `spec.nodeName`; it may get, update, patch and delete only the slices that name it.
 ResourceClaim status writes are authorized as upstream's granular status authorization does (KEP-4817). A changed allocation or `reservedFor` needs `resourceclaims/binding`. Changed `status.devices` entries need `resourceclaims/driver` for each driver, with the `associated-node:` or `arbitrary-node:` verb. Before, any writer of `resourceclaims/status` could set any driver's entries.
@@ -24,6 +29,7 @@ Topology manager container scope (KEP-693), upstream's default for `--topology-m
 
 ### Added
 
+- Pod certificates accept every key type upstream allows (KEP-4317): RSA 3072 and 4096, ECDSA P-256, P-384 and P-521, and Ed25519. The node generates the key, writes it as PKCS#8 and signs the stub request with the algorithm Go would use. Before this, only ECDSA P-256 was accepted.
 The CEL authorizer library's resource checks take `fieldSelector()` and `labelSelector()` (KEP-4601), as upstream's authz library does. The selectors reach the authorizers with the check's other attributes, so admission policies that use them now compile.
 Swap (KEP-2400): `--memory-swap-behavior LimitedSwap` gives a Burstable container that requests memory a share of the node's swap, in proportion to its request, as upstream does. `NoSwap` remains the default. Nodes publish their swap as `status.nodeInfo.swap.capacity`.
 External service account token signing (KEP-740): `gr8s serve --service-account-signing-endpoint PATH` signs service account tokens through an ExternalJWTSigner gRPC service on a Unix socket, using upstream's API. The signer's Metadata bounds token lifetimes, and its header is checked as upstream checks it. Its FetchKeys keys verify tokens and are published in the OIDC JWKS.
@@ -736,11 +742,6 @@ meaning to.
   reports the metric missing and scales nothing, as upstream's does (KEP-1610); it read
   as zero usage and scaled the target down to `minReplicas`. The metric's `name`,
   `container` and `target` are required, as upstream validates them.
-- A CSIDriver's `tokenRequests` are honoured (KEP-1855): each publish gets the Pod's
-  service account tokens for those audiences as `csi.storage.k8s.io/serviceAccount.tokens`,
-  in the secrets under `serviceAccountTokenInSecrets` (KEP-5538). Drivers that rely on
-  workload identity got no token. Pod details now go only to a driver that sets
-  `podInfoOnMount`; every driver got them before.
 - Service account tokens can be bound to a Node, and a Node-bound token is valid only
   while that Node exists and has the UID it recorded (KEP-4193). Tokens from the
   TokenRequest API for a Pod now name its node, as projected ones already did.
