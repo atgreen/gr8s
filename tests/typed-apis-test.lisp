@@ -987,3 +987,37 @@
                                                                  (gr8s.resources::core-object "driver" "c" "pool" "p" "device" "z")))
                   (gr8s.resources::core-object "devices" (vector (gr8s.resources::core-object "driver" "b" "pool" "p" "device" "y")
                                                                  (gr8s.resources::core-object "driver" "c" "pool" "p" "device" "z")))))))))
+
+;; KEP-4381: as upstream's node authorizer and NodeRestriction, a node writes only its own ResourceSlices.
+(test nodes-write-only-their-own-resource-slices
+  (with-temporary-store (store path)
+    (values path)
+    (let ((node-a (gr8s.resources::make-api-user-identity :username "system:node:node-a"
+                                                          :groups #("system:nodes" "system:authenticated"))))
+      (flet ((slice (name node)
+               (gr8s.resources::core-object
+                "apiVersion" "resource.k8s.io/v1" "kind" "ResourceSlice"
+                "metadata" (gr8s.resources::core-object "name" name)
+                "spec" (gr8s.resources::core-object
+                        "driver" "gpu.example.com" "nodeName" node
+                        "pool" (gr8s.resources::core-object "name" node "generation" 1 "resourceSliceCount" 1)
+                        "devices" (vector (gr8s.resources::core-object "name" "gpu-0")))))
+             (allowed (verb name)
+               (gr8s.resources::node-authorizer-allows-p store node-a verb "resource.k8s.io" "resourceslices" name nil))
+             (refusal (function)
+               (handler-case (progn (funcall function) nil)
+                 (kubernetes-error (condition)
+                   (list (gr8s.model::kubernetes-error-status-code condition) (gr8s.model::kubernetes-error-message condition))))))
+        (gr8s.resources::create-core-resource store "resourceslices" (slice "theirs" "node-b") nil)
+        (let ((gr8s.resources::*authenticated-api-identity* node-a))
+          ;; It may create its own, and only its own.
+          (is (null (refusal (lambda () (gr8s.resources::create-core-resource store "resourceslices" (slice "mine" "node-a") nil)))))
+          (is (equal (list 403 "resourceslices.resource.k8s.io \"stolen\" is forbidden: can only create ResourceSlice with the same NodeName as the requesting node")
+                     (refusal (lambda () (gr8s.resources::create-core-resource store "resourceslices" (slice "stolen" "node-b") nil)))))
+          ;; Nor may it delete another node's.
+          (is (eql 403 (first (refusal (lambda () (gr8s.resources::delete-core-resource store "resourceslices" nil "theirs")))))))
+        ;; The node authorizer lets it change only what names it.
+        (is-true (allowed "create" nil))
+        (is-true (allowed "update" "mine"))
+        (is-false (allowed "update" "theirs"))
+        (is-false (allowed "list" nil))))))

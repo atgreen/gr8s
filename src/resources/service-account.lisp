@@ -556,6 +556,14 @@ It passes admission as upstream's service account controller's create does."
 (defun node-authorizer-allows-p (store identity verb group resource name namespace)
   "Allow a node to get a Secret, ConfigMap or PersistentVolumeClaim a Pod bound to it uses, and to
 review tokens and access for the requests its kubelet endpoints receive, as upstream's node rules do."
+  ;; KEP-4381: as upstream's node authorizer, a node creates ResourceSlices, and reads or
+  ;; changes only those naming it; NodeRestriction checks what it creates and deletes.
+  (when (and (node-identity-name identity) (equal group "resource.k8s.io") (equal resource "resourceslices"))
+    (return-from node-authorizer-allows-p
+      (or (equal verb "create")
+          (and (member verb '("get" "update" "patch" "delete") :test #'equal) name
+               (let ((slice (gethash (core-resource-key "resourceslices" nil name) (pod-store-resources store))))
+                 (and slice (equal (node-identity-name identity) (table-get slice "spec" "nodeName"))))))))
   (when (and (node-identity-name identity) (equal verb "create")
              (or (and (equal group "authentication.k8s.io") (equal resource "tokenreviews"))
                  (and (equal group "authorization.k8s.io")
