@@ -24,6 +24,7 @@ Topology manager container scope (KEP-693), upstream's default for `--topology-m
 
 ### Added
 
+- Pod certificates accept every key type upstream allows (KEP-4317): RSA 3072 and 4096, ECDSA P-256, P-384 and P-521, and Ed25519. The node generates the key, writes it as PKCS#8 and signs the stub request with the algorithm Go would use. Before this, only ECDSA P-256 was accepted.
 The CEL authorizer library's resource checks take `fieldSelector()` and `labelSelector()` (KEP-4601), as upstream's authz library does. The selectors reach the authorizers with the check's other attributes, so admission policies that use them now compile.
 Swap (KEP-2400): `--memory-swap-behavior LimitedSwap` gives a Burstable container that requests memory a share of the node's swap, in proportion to its request, as upstream does. `NoSwap` remains the default. Nodes publish their swap as `status.nodeInfo.swap.capacity`.
 External service account token signing (KEP-740): `gr8s serve --service-account-signing-endpoint PATH` signs service account tokens through an ExternalJWTSigner gRPC service on a Unix socket, using upstream's API. The signer's Metadata bounds token lifetimes, and its header is checked as upstream checks it. Its FetchKeys keys verify tokens and are published in the OIDC JWKS.

@@ -119,9 +119,6 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
 ;;; node, which then writes the credential bundle. Until the request is signed
 ;;; the volume stays unmaterialized, so the pod stays Pending and is retried.
 
-(defparameter +pod-certificate-key-type+ "ECDSAP256"
-  "The one podCertificate keyType gr8s can generate and serialize (KEP-4317).")
-
 (defparameter +pod-certificate-default-max-expiration-seconds+ 86400
   "The lifetime a node requests when a podCertificate source names none. The
    kubelet always sets maxExpirationSeconds, and signers dereference it, so it
@@ -159,43 +156,164 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
                  "metadata" (core-object "name" name "namespace" namespace)
                  "spec" spec)))
 
-(defun ec-private-key-pkcs8-pem (private-key)
-  "Encode an EC (P-256) PRIVATE-KEY as PKCS#8 with PEM block type \"PRIVATE KEY\"
-   -- the form KEP-4317 credential bundles use. SEC1 (\"EC PRIVATE KEY\") is what
-   the ACME helper emits, but strict loaders (Agent Substrate's credential
-   reader) accept only PKCS#8, so build PrivateKeyInfo around the SEC1 blob."
-  (let* ((key-data (ironclad:destructure-private-key private-key))
-         (d-bytes (getf key-data :x))
-         (public-point (getf key-data :y))
-         ;; Inner SEC1 ECPrivateKey; the curve lives in the PKCS#8 algorithm, so
-         ;; omit the [0] parameters and keep only the optional [1] public key.
-         (sec1 (pure-tls/acme::encode-sequence
-                (pure-tls/acme::encode-integer 1)
-                (pure-tls/acme::encode-octet-string d-bytes)
-                (pure-tls/acme::encode-context-tag 1 (pure-tls/acme::encode-bit-string public-point))))
-         (pkcs8 (pure-tls/acme::encode-sequence
-                 (pure-tls/acme::encode-integer 0)
-                 (pure-tls/acme::encode-sequence
-                  (pure-tls/acme::encode-oid pure-tls/acme::*oid-ec-public-key*)
-                  (pure-tls/acme::encode-oid pure-tls/acme::*oid-secp256r1*))
-                 (pure-tls/acme::encode-octet-string sec1))))
-    (pure-tls/acme::wrap-pem "PRIVATE KEY" pkcs8)))
+(defparameter +pod-certificate-key-type+ "ECDSAP256"
+  "The podCertificate keyType a source that names none gets (KEP-4317).")
 
-(defun pod-certificate-stub-pkcs10-request (private-key public-key)
+(defparameter +pod-certificate-ec-curves+
+  '(("ECDSAP256" :secp256r1 (1 2 840 10045 3 1 7) :sha256 (1 2 840 10045 4 3 2))
+    ("ECDSAP384" :secp384r1 (1 3 132 0 34) :sha384 (1 2 840 10045 4 3 3))
+    ("ECDSAP521" :secp521r1 (1 3 132 0 35) :sha512 (1 2 840 10045 4 3 4)))
+  "For each ECDSA keyType: ironclad's curve, the curve's OID, and the digest and signature OID
+its stub request is signed with, as Go's x509 picks them.")
+
+(defparameter +ed25519-oid+ '(1 3 101 112))
+
+(defparameter +sha256-digest-info-prefix+
+  (coerce #(#x30 #x31 #x30 #x0d #x06 #x09 #x60 #x86 #x48 #x01 #x65 #x03 #x04 #x02 #x01 #x05 #x00 #x04 #x20)
+          '(simple-array (unsigned-byte 8) (*)))
+  "The DER DigestInfo prefix of a SHA-256 digest, for PKCS#1 v1.5 signatures.")
+
+(defun generate-rsa-key (bits)
+  "A plist (:type :rsa :n :e :d :p :q) for a fresh BITS-bit RSA key with exponent 65537.
+ironclad's own generator picks a random exponent, which Go refuses to load."
+  (let ((e 65537) (half (floor bits 2)))
+    (flet ((prime (size)
+             (loop for prime = (ironclad::generate-prime size)
+                   when (= 1 (gcd e (1- prime))) return prime)))
+      (loop for p = (prime (- bits half))
+            for q = (prime half)
+            for n = (* p q)
+            when (and (/= p q) (= bits (integer-length n)))
+              return (list :type :rsa :n n :e e :p p :q q
+                           :d (ironclad::modular-inverse e (* (1- p) (1- q))))))))
+
+(defun generate-pod-certificate-key (key-type)
+  "A fresh key of the podCertificate KEY-TYPE, as a plist with :type :rsa, :ec or :ed25519."
+  (let ((ec (assoc key-type +pod-certificate-ec-curves+ :test #'equal)))
+    (cond (ec
+           (multiple-value-bind (private public) (ironclad:generate-key-pair (second ec))
+             (list :type :ec :key-type key-type :private private :public public)))
+          ((equal key-type "ED25519")
+           (multiple-value-bind (private public) (ironclad:generate-key-pair :ed25519)
+             (list :type :ed25519 :private private :public public)))
+          ((equal key-type "RSA3072") (generate-rsa-key 3072))
+          ((equal key-type "RSA4096") (generate-rsa-key 4096))
+          (t (error "podCertificate keyType ~A is not supported" key-type)))))
+
+(defun pod-certificate-key-from-ironclad (private-key public-key)
+  "The key plist for an ironclad P-256 key pair."
+  (list :type :ec :key-type "ECDSAP256" :private private-key :public public-key))
+
+(defun der-integer (value) (pure-tls/acme::encode-integer value))
+
+(defun pod-certificate-key-spki (key)
+  "KEY's PKIX SubjectPublicKeyInfo DER."
+  (ecase (getf key :type)
+    (:ec (pure-tls/acme::encode-sequence
+          (pure-tls/acme::encode-sequence
+           (pure-tls/acme::encode-oid pure-tls/acme::*oid-ec-public-key*)
+           (pure-tls/acme::encode-oid (third (assoc (getf key :key-type) +pod-certificate-ec-curves+ :test #'equal))))
+          (pure-tls/acme::encode-bit-string (getf (ironclad:destructure-public-key (getf key :public)) :y))))
+    (:ed25519 (pure-tls/acme::encode-sequence
+               (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid +ed25519-oid+))
+               (pure-tls/acme::encode-bit-string (getf (ironclad:destructure-public-key (getf key :public)) :y))))
+    (:rsa (pure-tls/acme::encode-sequence
+           (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid pure-tls/acme::*oid-rsa-encryption*)
+                                           (pure-tls/acme::encode-null))
+           (pure-tls/acme::encode-bit-string
+            (pure-tls/acme::encode-sequence (der-integer (getf key :n)) (der-integer (getf key :e))))))))
+
+(defun pod-certificate-key-pkcs8-pem (key)
+  "KEY as PKCS#8 with PEM block type \"PRIVATE KEY\" -- the form KEP-4317 credential bundles use,
+as Go's x509.MarshalPKCS8PrivateKey writes it. Strict loaders (Agent Substrate's credential
+reader) accept only PKCS#8."
+  (pure-tls/acme::wrap-pem
+   "PRIVATE KEY"
+   (ecase (getf key :type)
+     (:ec
+      (let* ((data (ironclad:destructure-private-key (getf key :private)))
+             ;; Inner SEC1 ECPrivateKey; the curve lives in the PKCS#8 algorithm, so
+             ;; omit the [0] parameters and keep only the optional [1] public key.
+             (sec1 (pure-tls/acme::encode-sequence
+                    (pure-tls/acme::encode-integer 1)
+                    (pure-tls/acme::encode-octet-string (getf data :x))
+                    (pure-tls/acme::encode-context-tag 1 (pure-tls/acme::encode-bit-string (getf data :y))))))
+        (pure-tls/acme::encode-sequence
+         (pure-tls/acme::encode-integer 0)
+         (pure-tls/acme::encode-sequence
+          (pure-tls/acme::encode-oid pure-tls/acme::*oid-ec-public-key*)
+          (pure-tls/acme::encode-oid (third (assoc (getf key :key-type) +pod-certificate-ec-curves+ :test #'equal))))
+         (pure-tls/acme::encode-octet-string sec1))))
+     (:ed25519
+      (pure-tls/acme::encode-sequence
+       (pure-tls/acme::encode-integer 0)
+       (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid +ed25519-oid+))
+       ;; CurvePrivateKey ::= OCTET STRING, the 32-byte seed (RFC 8410)
+       (pure-tls/acme::encode-octet-string
+        (pure-tls/acme::encode-octet-string (getf (ironclad:destructure-private-key (getf key :private)) :x)))))
+     (:rsa
+      (destructuring-bind (&key n e d p q &allow-other-keys) key
+        (pure-tls/acme::encode-sequence
+         (pure-tls/acme::encode-integer 0)
+         (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid pure-tls/acme::*oid-rsa-encryption*)
+                                         (pure-tls/acme::encode-null))
+         (pure-tls/acme::encode-octet-string
+          (pure-tls/acme::encode-sequence
+           (der-integer 0) (der-integer n) (der-integer e) (der-integer d) (der-integer p) (der-integer q)
+           (der-integer (mod d (1- p))) (der-integer (mod d (1- q)))
+           (der-integer (ironclad::modular-inverse q p))))))))))
+
+(defun ec-private-key-pkcs8-pem (private-key)
+  "Encode an ironclad P-256 PRIVATE-KEY as PKCS#8 (\"PRIVATE KEY\")."
+  (pod-certificate-key-pkcs8-pem
+   (list :type :ec :key-type "ECDSAP256" :private private-key)))
+
+(defun rsa-pkcs1v15-sha256-sign (key bytes)
+  "BYTES signed with the RSA KEY plist, RSASSA-PKCS1-v1_5 over SHA-256."
+  (let* ((n (getf key :n))
+         (size (ceiling (integer-length n) 8))
+         (digest-info (concatenate '(vector (unsigned-byte 8)) +sha256-digest-info-prefix+
+                                   (ironclad:digest-sequence :sha256 bytes)))
+         (padding (- size (length digest-info) 3))
+         (encoded (concatenate '(vector (unsigned-byte 8)) #(0 1)
+                               (make-array padding :initial-element #xff) #(0) digest-info)))
+    (ironclad:integer-to-octets (ironclad:expt-mod (ironclad:octets-to-integer encoded) (getf key :d) n)
+                                :n-bits (* 8 size))))
+
+(defun pod-certificate-key-sign (key bytes)
+  "(values signature algorithm-identifier-der) for BYTES signed with KEY, using the algorithm
+Go's x509.CreateCertificateRequest picks for the key."
+  (ecase (getf key :type)
+    (:ec
+     (destructuring-bind (curve oid digest signature-oid)
+         (rest (assoc (getf key :key-type) +pod-certificate-ec-curves+ :test #'equal))
+       (declare (ignore curve oid))
+       (values (pure-tls::encode-ecdsa-signature-der
+                (ironclad:sign-message (getf key :private) (ironclad:digest-sequence digest bytes)))
+               (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid signature-oid)))))
+    (:ed25519
+     (values (ironclad:sign-message (getf key :private) bytes)
+             (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid +ed25519-oid+))))
+    (:rsa
+     (values (rsa-pkcs1v15-sha256-sign key bytes)
+             (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid pure-tls/acme::*oid-sha256-with-rsa*)
+                                             (pure-tls/acme::encode-null))))))
+
+(defun pod-certificate-stub-pkcs10-request (key &optional public-key)
   "The DER PKCS#10 request a kubelet sends as stubPKCS10Request: an empty subject
-   and no attributes, carrying PUBLIC-KEY and signed with PRIVATE-KEY
-   (ecdsa-with-SHA256), so a signer can read the key and check possession of it.
-   Upstream's kubelet makes the same request from an empty template."
-  (let ((info (pure-tls/acme::encode-sequence
-               (pure-tls/acme::encode-integer 0)
-               (pure-tls/acme::encode-sequence)
-               (pure-tls/acme::encode-ec-public-key public-key)
-               ;; attributes [0] IMPLICIT SET OF Attribute, here empty
-               (pure-tls/acme::encode-context-tag 0 (make-array 0 :element-type '(unsigned-byte 8))))))
-    (pure-tls/acme::encode-sequence
-     info
-     (pure-tls/acme::encode-sequence (pure-tls/acme::encode-oid pure-tls/acme::*oid-ecdsa-with-sha256*))
-     (pure-tls/acme::encode-bit-string (ecdsa-sign-der private-key info)))))
+   and no attributes, carrying KEY's public key and signed with KEY, so a signer
+   can read the key and check possession of it. Upstream's kubelet makes the same
+   request from an empty template. KEY is a key plist, or an ironclad P-256
+   private key with its PUBLIC-KEY."
+  (let* ((key (if (listp key) key (pod-certificate-key-from-ironclad key public-key)))
+         (info (pure-tls/acme::encode-sequence
+                (pure-tls/acme::encode-integer 0)
+                (pure-tls/acme::encode-sequence)
+                (pod-certificate-key-spki key)
+                ;; attributes [0] IMPLICIT SET OF Attribute, here empty
+                (pure-tls/acme::encode-context-tag 0 (make-array 0 :element-type '(unsigned-byte 8))))))
+    (multiple-value-bind (signature algorithm) (pod-certificate-key-sign key info)
+      (pure-tls/acme::encode-sequence info algorithm (pure-tls/acme::encode-bit-string signature)))))
 
 (defun pod-certificate-credential-bundle (private-key-pem certificate-chain-pem)
   "The credentialBundlePath contents for a signed pod certificate: the PEM
@@ -222,19 +340,19 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
             (subseq digest 0 16))))
 
 (defun make-pod-certificate-key-material (store pod source name generation)
-  "Generate a fresh ECDSA P-256 keypair for POD's podCertificate SOURCE and the
+  "Generate a fresh key of POD's podCertificate SOURCE's keyType and the
    PodCertificateRequest claim NAME asks the control plane for."
-  (multiple-value-bind (private-key public-key) (ironclad:generate-key-pair :secp256r1)
+  (let ((key (generate-pod-certificate-key (gethash "keyType" source +pod-certificate-key-type+))))
     (let* ((spec (gethash "spec" (pod-to-object pod)))
            (sa-name (or (gethash "serviceAccountName" spec) "default"))
            (sa (ignore-errors (get-core-resource store "serviceaccounts" (pod-namespace pod) sa-name))))
       (list :pod (pod-uid pod) :name name :namespace (pod-namespace pod) :generation generation
-            :private-key-pem (ec-private-key-pkcs8-pem private-key)
+            :private-key-pem (pod-certificate-key-pkcs8-pem key)
             :claim (list :name name :namespace (pod-namespace pod)
                          :signer-name (gethash "signerName" source)
                          :pkix-public-key ""
                          :stub-pkcs10-request (ag-grpc:base64-encode
-                                               (pod-certificate-stub-pkcs10-request private-key public-key))
+                                               (pod-certificate-stub-pkcs10-request key))
                          :pod-name (pod-name pod) :pod-uid (pod-uid pod)
                          :service-account-name sa-name
                          :service-account-uid (and sa (gethash "uid" (gethash "metadata" sa)))
@@ -244,7 +362,7 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
 
 (defun ensure-pod-certificate-key-material (store pod source)
   "Return the node-generated key material for POD's podCertificate SOURCE,
-   generating an ECDSA P-256 keypair on first use and caching it so the private
+   generating a key of its keyType on first use and caching it so the private
    key stays on the node and the public key in its claim never changes. The
    cached entry also carries the control plane's PodCertificateRequest claim."
   (let* ((name (pod-certificate-request-name pod source))
@@ -305,10 +423,9 @@ An unset limit reports node allocatable, as a Pod with no limit can use all of i
    store. Until a signer has filled status.certificateChain it signals a
    runtime-error, so the volume stays unmaterialized and the pod stays Pending."
   (let ((key-type (gethash "keyType" source +pod-certificate-key-type+)))
-    (unless (equal key-type +pod-certificate-key-type+)
+    (unless (member key-type +pod-certificate-key-types+ :test #'equal)
       (error 'runtime-error
-             :message (format nil "podCertificate keyType ~A is not supported (only ~A)"
-                              key-type +pod-certificate-key-type+))))
+             :message (format nil "podCertificate keyType ~A is not supported" key-type))))
   (let* ((store (containerd-runtime-resource-store runtime))
          (material (let ((current (ensure-pod-certificate-key-material store pod source)))
                      (multiple-value-bind (chain pcr) (pod-certificate-issued store current)
