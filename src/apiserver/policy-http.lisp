@@ -42,19 +42,23 @@
     (let* ((*policy-status-write* t)
            (dry-run (core-resource-dry-run-p))
            (content-type (request-media-type))
-           (input (if (eq method :put)
-                      (core-resource-request-object (core-resource-kind resource))
-                      (progn
-                        (unless (member content-type '("application/merge-patch+json" "application/strategic-merge-patch+json"
-                                                       "application/json-patch+json")
-                                        :test #'equal)
-                          (core-resource-error 415 "UnsupportedMediaType" "Unsupported ResourceQuota status patch type"))
-                        (com.inuoe.jzon:parse (hunchentoot:raw-post-data :force-binary t))))))
+           (applied (and (eq method :patch) (equal content-type "application/apply-patch+yaml")))
+           ;; KEP-555: an apply records its own ownership; any other status write is an Update manager.
+           (*apply-update-manager* (unless applied (list (apply-default-manager) "status")))
+           (input (cond ((eq method :put) (core-resource-request-object (core-resource-kind resource)))
+                        (applied (apply-read-configuration resource namespace name))
+                        (t
+                         (unless (member content-type '("application/merge-patch+json" "application/strategic-merge-patch+json"
+                                                        "application/json-patch+json")
+                                         :test #'equal)
+                           (core-resource-error 415 "UnsupportedMediaType" "Unsupported ResourceQuota status patch type"))
+                         (com.inuoe.jzon:parse (hunchentoot:raw-post-data :force-binary t))))))
       (json-response
        (update-core-resource
         store resource namespace name
         (lambda (old)
           (let* ((requested (cond ((eq method :put) input)
+                                  (applied (apply-status-configuration (copy-core-object old) input resource))
                                   ((equal content-type "application/json-patch+json")
                                    (apply-core-json-patch (copy-core-object old) input))
                                   (t (merge-json-object (copy-core-object old) (require-object input "patch")))))
@@ -63,6 +67,11 @@
                          (member (gethash "namespace" metadata namespace) (list namespace "") :test #'equal))
               (core-resource-error 400 "BadRequest" "ResourceQuota status metadata does not match its URL"))
             (setf (gethash "status" old) (copy-core-object (require-object (gethash "status" requested (core-object)) "status")))
+            (when applied
+              (let ((entries (gethash "managedFields" metadata)))
+                (if entries
+                    (setf (gethash "managedFields" (gethash "metadata" old)) (copy-core-object entries))
+                    (remhash "managedFields" (gethash "metadata" old)))))
             (unless (member (gethash "resourceVersion" metadata) '(nil "") :test #'equal)
               (setf (gethash "resourceVersion" (gethash "metadata" old)) (gethash "resourceVersion" metadata)))
             old))
@@ -111,9 +120,15 @@ allocatable amount given for one of them is the one charged."
            (requested
              (if (eq method :put)
                  (core-resource-request-object "Node")
-                 (let ((patch (com.inuoe.jzon:parse (hunchentoot:raw-post-data :force-binary t))))
+                 (let ((patch (if (equal content-type "application/apply-patch+yaml")
+                                  (parse-yaml (hunchentoot:raw-post-data :force-text t))
+                                  (com.inuoe.jzon:parse (hunchentoot:raw-post-data :force-binary t)))))
                    (cond ((equal content-type "application/json-patch+json")
                           (apply-core-json-patch (copy-core-object current) patch))
+                         ;; Node status keeps no managed fields here, so an apply merges what it
+                         ;; declares, as an autoscaler's status apply does (KEP-555).
+                         ((equal content-type "application/apply-patch+yaml")
+                          (merge-json-object (copy-core-object current) (require-object patch "patch")))
                          ((member content-type '("application/merge-patch+json" "application/strategic-merge-patch+json")
                                   :test #'equal)
                           (merge-json-object (copy-core-object current) (require-object patch "patch")))
