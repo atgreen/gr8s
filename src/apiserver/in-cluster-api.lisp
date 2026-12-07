@@ -347,8 +347,20 @@ NIL to disable API audit logging. Bound by serve from --audit-log-path.")
       (finish-output stream))))
 
 (defun build-api-audit-event (identity verb group resource name namespace
-                              source-ip user-agent request-uri status)
-  "Build a Metadata-level API audit event (who did what, when, from where, result)."
+                              source-ip user-agent request-uri status &optional annotations)
+  "Build a Metadata-level API audit event (who did what, when, from where, result), carrying the
+audit ANNOTATIONS (a hash table) admission added, in key order."
+  (let ((event (build-api-audit-event-1 identity verb group resource name namespace
+                                        source-ip user-agent request-uri status)))
+    (when (and (hash-table-p annotations) (plusp (hash-table-count annotations)))
+      (let ((sorted (core-object)))
+        (dolist (key (sort (loop for key being the hash-keys of annotations collect key) #'string<))
+          (setf (gethash key sorted) (gethash key annotations)))
+        (setf (gethash "annotations" event) sorted)))
+    event))
+
+(defun build-api-audit-event-1 (identity verb group resource name namespace
+                                source-ip user-agent request-uri status)
   (core-object
    "kind" "Event"
    "apiVersion" "audit.k8s.io/v1"
@@ -381,11 +393,12 @@ NIL to disable API audit logging. Bound by serve from --audit-log-path.")
                         (hunchentoot:remote-addr request))
                     (hunchentoot:header-in :user-agent request)
                     (hunchentoot:request-uri request)
-                    status)))))))
+                    status *audit-annotations*)))))))
 
 (defmethod hunchentoot:acceptor-dispatch-request ((acceptor gr8s-in-cluster-acceptor) request)
   "Enforce authentication and authorization on the dedicated TLS API listener."
-  (let ((identity nil))
+  (let ((identity nil)
+        (*audit-annotations* (and *api-audit-sink* (make-hash-table :test #'equal))))
     (unwind-protect
          (handler-case
              (let* ((*flowcontrol-request-level* nil)

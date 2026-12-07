@@ -223,11 +223,18 @@
           (gr8s.apiserver::admit-pod-security store attributes pod)))
       (let* ((attributes (gr8s.apiserver::admission-attributes-for store "CREATE" "pods" "team" "p"))
              (pod (psa-pod))
-             (audit (with-output-to-string (stream)
-                      (let ((*error-output* stream))
-                        (gr8s.apiserver::admit-pod-security store attributes pod)))))
+             (gr8s.apiserver::*audit-annotations* (make-hash-table :test #'equal)))
+        (gr8s.apiserver::admit-pod-security store attributes pod)
         (is (= 1 (length (gr8s.apiserver::admission-warnings attributes))))
-        (is (search "pod-security.kubernetes.io/audit-violations" audit)))
+        ;; Audit goes to the request's audit event, as upstream's annotations.
+        (is (equal "baseline:latest" (gethash "pod-security.kubernetes.io/enforce-policy" gr8s.apiserver::*audit-annotations*)))
+        (is (search "would violate PodSecurity \"restricted:latest\": "
+                    (gethash "pod-security.kubernetes.io/audit-violations" gr8s.apiserver::*audit-annotations* ""))))
+      (let ((gr8s.apiserver::*pod-security-exempt-namespaces* '("team"))
+            (gr8s.apiserver::*audit-annotations* (make-hash-table :test #'equal)))
+        (gr8s.apiserver::admit-pod-security
+         store (gr8s.apiserver::admission-attributes-for store "CREATE" "pods" "team" "p") (psa-pod))
+        (is (equal "namespace" (gethash "pod-security.kubernetes.io/exempt" gr8s.apiserver::*audit-annotations*))))
       (let ((gr8s.apiserver::*pod-security-exempt-namespaces* '("team")))
         (is (eq t (gr8s.apiserver::admit-pod-security
                    store (gr8s.apiserver::admission-attributes-for store "CREATE" "pods" "team" "p")

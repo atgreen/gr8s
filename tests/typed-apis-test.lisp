@@ -1021,3 +1021,43 @@
         (is-true (allowed "update" "mine"))
         (is-false (allowed "update" "theirs"))
         (is-false (allowed "list" nil))))))
+
+;; KEP-3488: a binding's Audit action and a policy's auditAnnotations go to the request's audit
+;; event, as upstream's dispatcher publishes them, whether the request is denied or not.
+(test validating-admission-policy-audit-goes-to-the-audit-event
+  (with-typed-http (store)
+    (values store)
+    (typed-policed-namespaces)
+    (typed-policy "validatingadmissionpolicies" "audited" "validatingadmissionpolicybindings"
+                  (gr8s.resources::core-object "validationActions" #("Audit" "Deny"))
+                  "validations" (vector (gr8s.resources::core-object "expression" "true")
+                                        (gr8s.resources::core-object "expression" "object.data.mode == 'on'"
+                                                                     "message" "mode must be on"))
+                  "auditAnnotations" (vector (gr8s.resources::core-object "key" "mode" "valueExpression" "object.data.mode")
+                                             (gr8s.resources::core-object "key" "skipped" "valueExpression" "null")))
+    (let ((saved gr8s.apiserver::*audit-annotations*))
+      (unwind-protect
+           (progn
+             (setf gr8s.apiserver::*audit-annotations* (make-hash-table :test #'equal))
+             (typed-check 422 "/api/v1/namespaces/policed/configmaps" :method :post :object (typed-configmap "off" "mode" "off"))
+             (let ((annotations gr8s.apiserver::*audit-annotations*))
+               (is (equal "off" (gethash "audited/mode" annotations)))
+               (is (null (nth-value 1 (gethash "audited/skipped" annotations))))
+               (is (equal "[{\"message\":\"mode must be on\",\"policy\":\"audited\",\"binding\":\"audited\",\"expressionIndex\":1,\"validationActions\":[\"Audit\",\"Deny\"]}]"
+                          (gethash "validation.policy.admission.k8s.io/validation_failure" annotations))))
+             (setf gr8s.apiserver::*audit-annotations* (make-hash-table :test #'equal))
+             (typed-check 201 "/api/v1/namespaces/policed/configmaps" :method :post :object (typed-configmap "on" "mode" "on"))
+             (is (equal "on" (gethash "audited/mode" gr8s.apiserver::*audit-annotations*)))
+             (is (null (nth-value 1 (gethash "validation.policy.admission.k8s.io/validation_failure"
+                                             gr8s.apiserver::*audit-annotations*)))))
+        (setf gr8s.apiserver::*audit-annotations* saved)))))
+
+(test audit-events-carry-admission-annotations
+  (let ((annotations (make-hash-table :test #'equal)))
+    (setf (gethash "b/key" annotations) "2" (gethash "a/key" annotations) "1")
+    (let ((event (gr8s.apiserver::build-api-audit-event nil "create" "" "configmaps" "x" "ns"
+                                                        "127.0.0.1" "test" "/api/v1/namespaces/ns/configmaps" 201
+                                                        annotations)))
+      (is (equal "{\"a/key\":\"1\",\"b/key\":\"2\"}" (com.inuoe.jzon:stringify (gethash "annotations" event))))))
+  (is (null (nth-value 1 (gethash "annotations" (gr8s.apiserver::build-api-audit-event
+                                                 nil "get" "" "pods" nil nil nil nil "/" 200 (make-hash-table)))))))

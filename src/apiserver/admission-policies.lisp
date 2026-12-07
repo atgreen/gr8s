@@ -178,18 +178,46 @@ A second value of T means parameters are required, absent, and the binding denie
 
 ;;; Validation
 
+(defvar *admission-policy-audit-annotations* nil
+  "While validating policies run: ((policy-name . key) . values) collected from their audit annotations.")
+
+(defvar *admission-policy-validation-failures* nil
+  "While validating policies run: the failed validations of bindings with the Audit action, newest first.")
+
+(defparameter +max-audit-annotation-value-length+ (* 10 1024))
+(defparameter +max-validation-failures+ 50)
+
 (defun admission-record-audit-annotations (policy binding bindings)
   "Evaluate POLICY's audit annotations, whose failures follow failurePolicy; a null value omits one.
-No audit backend exists to carry the values, so they go to the server log."
+Each value is collected for the audit event's \"policy/key\" annotation, as upstream's are."
+  (declare (ignore binding))
   (loop for annotation across (let ((value (gethash "auditAnnotations" (gethash "spec" policy))))
                                 (if (member value '(nil null)) #() value))
         do (let* ((*cel-declared-variables* +admission-policy-variables+)
                   (value (evaluate-cel-value (compile-cel-expression (gethash "valueExpression" annotation)) bindings)))
              (cond ((eq value 'null) nil)
                    ((stringp value)
-                    (format *error-output* "~&Audit annotation ~A/~A from binding ~A: ~A~%"
-                            (object-name policy) (gethash "key" annotation) (object-name binding) value))
+                    (let* ((value (if (> (length value) +max-audit-annotation-value-length+)
+                                      (subseq value 0 +max-audit-annotation-value-length+)
+                                      value))
+                           (key (cons (object-name policy) (gethash "key" annotation)))
+                           (entry (assoc key *admission-policy-audit-annotations* :test #'equal)))
+                      (cond ((null entry) (push (list key value) *admission-policy-audit-annotations*))
+                            ((not (member value (rest entry) :test #'string=))
+                             (setf (rest entry) (append (rest entry) (list value)))))))
                    (t (cel-fail "valueExpression must evaluate to a string or null"))))))
+
+(defun publish-admission-policy-audit-annotations ()
+  "Put the collected audit annotations and Audit-action failures on the request's audit event:
+\"policy/key\" with distinct values joined by commas, and the failures, at most 50, as JSON under
+validation.policy.admission.k8s.io/validation_failure, as upstream's dispatcher publishes them."
+  (loop for ((policy . key) . values) in (reverse *admission-policy-audit-annotations*)
+        do (add-audit-annotation (format nil "~A/~A" policy key) (format nil "~{~A~^, ~}" values)))
+  (let ((failures (reverse *admission-policy-validation-failures*)))
+    (when failures
+      (add-audit-annotation "validation.policy.admission.k8s.io/validation_failure"
+                            (com.inuoe.jzon:stringify
+                             (coerce (subseq failures 0 (min +max-validation-failures+ (length failures))) 'vector))))))
 
 (defun admission-policy-denial-code (reason)
   "Map a Validation's reason to its HTTP status, defaulting as upstream does."
@@ -212,10 +240,15 @@ No audit backend exists to carry the values, so they go to the server log."
         (and (stringp message) (plusp (length message)) message))
       (format nil "failed expression: ~A" (gethash "expression" validation))))
 
-(defun admission-apply-validation-failure (policy binding validation bindings attributes)
-  "Carry out BINDING's validationActions for one failed VALIDATION."
+(defun admission-apply-validation-failure (policy binding validation bindings attributes &optional (index 0))
+  "Carry out BINDING's validationActions for one failed VALIDATION, the INDEXth of POLICY's."
   (let ((actions (gethash "validationActions" (gethash "spec" binding) #()))
         (message (admission-validation-message validation bindings)))
+    (when (find "Audit" actions :test #'equal)
+      (push (core-object "message" message "policy" (gethash "policyName" (gethash "spec" binding) (object-name policy))
+                         "binding" (object-name binding) "expressionIndex" index
+                         "validationActions" (coerce actions 'vector))
+            *admission-policy-validation-failures*))
     (when (find "Warn" actions :test #'equal)
       (push (format nil "Validation failed for ~A '~A' with binding '~A': ~A"
                     (gethash "kind" policy) (object-name policy) (object-name binding) message)
@@ -227,7 +260,13 @@ No audit backend exists to carry the values, so they go to the server log."
                              (gethash "kind" policy) (object-name policy) (object-name binding) message)))))
 
 (defun admission-run-validating-policies (store attributes)
-  "Evaluate every selected validating policy and binding, refusing on a denial."
+  "Evaluate every selected validating policy and binding, refusing on a denial. What their audit
+annotations and Audit actions recorded goes to the request's audit event, denied or not."
+  (let ((*admission-policy-audit-annotations* '()) (*admission-policy-validation-failures* '()))
+    (unwind-protect (admission-run-validating-policies-1 store attributes)
+      (publish-admission-policy-audit-annotations))))
+
+(defun admission-run-validating-policies-1 (store attributes)
   (loop for (policy binding parameter denied) in (admission-policy-pairs store "validatingadmissionpolicies" attributes)
         do (when denied
              (admission-policy-failure policy binding attributes "no params found for policy binding"))
@@ -239,12 +278,17 @@ No audit backend exists to carry the values, so they go to the server log."
                         (bindings (admission-policy-bindings store policy parameter attributes)))
                    (when (with-cel-budget (+cel-match-conditions-budget+)
                            (admission-policy-conditions-pass-p policy bindings))
-                     (loop for validation across (let ((value (gethash "validations" (gethash "spec" policy))))
-                                                   (if (member value '(nil null)) #() value))
-                           unless (let ((*cel-declared-variables* +admission-policy-variables+))
-                                    (evaluate-cel-condition (compile-admission-policy-condition (gethash "expression" validation)) bindings))
-                             do (admission-apply-validation-failure policy binding validation bindings attributes))
-                     (admission-record-audit-annotations policy binding bindings)))
+                     ;; As upstream, every validation and audit annotation is evaluated before
+                     ;; their decisions are carried out, so a denied request is still audited.
+                     (let ((failed (loop for validation across (let ((value (gethash "validations" (gethash "spec" policy))))
+                                                                 (if (member value '(nil null)) #() value))
+                                         for index from 0
+                                         unless (let ((*cel-declared-variables* +admission-policy-variables+))
+                                                  (evaluate-cel-condition (compile-admission-policy-condition (gethash "expression" validation)) bindings))
+                                           collect (cons validation index))))
+                       (admission-record-audit-annotations policy binding bindings)
+                       (loop for (validation . index) in failed
+                             do (admission-apply-validation-failure policy binding validation bindings attributes index)))))
                ((or cel-compile-error cel-evaluation-error) (condition)
                  (admission-policy-failure policy binding attributes condition))))))
 
