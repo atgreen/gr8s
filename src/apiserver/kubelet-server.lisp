@@ -822,6 +822,16 @@ of a UID) knows the Pod, image."
                                  'vector))
                  "status" (core-object))))
 
+(defun kubelet-request-route (path method)
+  "The kubelet route serving a request of METHOD on PATH, as upstream's restful container names
+it (/logs/{logpath:*} for a log file), or NIL when none does."
+  (cond ((and (uiop:string-prefix-p "/logs/" path) (member method '(:get :head))) "/logs/{logpath:*}")
+        ((member path '("/logs" "/metrics" "/metrics/probes" "/metrics/cadvisor" "/metrics/resource"
+                        "/stats/summary" "/pods" "/runningpods" "/configz" "/healthz" "/healthz/ping"
+                        "/healthz/log" "/healthz/syncloop")
+                 :test #'equal)
+         path)))
+
 (defmethod hunchentoot:acceptor-dispatch-request ((acceptor kubelet-acceptor) request)
   "Authenticate, authorize as the kubelet's filter does, then serve the endpoint."
   (let* ((path (hunchentoot:script-name request)) (method (hunchentoot:request-method request))
@@ -836,7 +846,11 @@ of a UID) knows the Pod, image."
                              subresources)
                  (kubelet-text-response 403 (format nil "Forbidden (user=~A, verb=~A, resource=nodes, subresource(s)=[~{~A~^ ~}])~%"
                                                     (api-identity-username identity) verb subresources)))))
-            (t (kubelet-endpoint-response acceptor path method))))
+            ;; KEP-2831: past the authentication and authorization filters, as upstream's
+            ;; tracing filter is, each request is a SERVER span.
+            (t (gr8s.otel:call-with-kubelet-server-span
+                method (kubelet-request-route path method) path (hunchentoot:header-in :traceparent request)
+                (lambda () (kubelet-endpoint-response acceptor path method))))))
       ((or error sb-sys:deadline-timeout sb-ext:timeout) (condition)
         (format *error-output* "gr8s kubelet request ~A: ~A~%" path condition)
         (kubelet-text-response 500 (format nil "Internal Error: ~A~%" condition))))))

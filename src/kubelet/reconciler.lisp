@@ -826,13 +826,24 @@ terminal phase clients saw, even when a node rebuilt its acknowledgement from le
 span, or NIL. Kubelet tracing (KEP-2831) sets it, so each pass over a Pod is a syncPod or
 syncTerminatingPod span and the CRI calls it makes are its children.")
 
+(defun pod-sync-span-name (reconciler pod)
+  "The span upstream's pod worker gives a pass over POD: syncTerminatedPod once its containers
+have stopped for good (its last observed phase is Succeeded or Failed), syncTerminatingPod while
+it is deleted and still running, and syncPod otherwise."
+  (let* ((status (pod-observed-status (reconciler-store reconciler) pod))
+         (phase (and (hash-table-p status) (gethash "phase" status))))
+    (cond ((member phase '("Succeeded" "Failed") :test #'equal) "syncTerminatedPod")
+          ((deletion-requested-p pod) "syncTerminatingPod")
+          (t "syncPod"))))
+
 (defun call-with-pod-sync-span (reconciler pod thunk)
-  "Call THUNK, inside a syncPod span for POD (syncTerminatingPod while it is deleted) when the
-kubelet is traced and RECONCILER's runtime runs the containers itself."
+  "Call THUNK, inside a syncPod, syncTerminatingPod or syncTerminatedPod span for POD
+(POD-SYNC-SPAN-NAME) when the kubelet is traced and RECONCILER's runtime runs the containers
+itself."
   (let ((tracer *pod-sync-tracer*))
     (if (and tracer (runtime-runs-containers-p (reconciler-runtime reconciler)))
         (funcall tracer
-                 (if (deletion-requested-p pod) "syncTerminatingPod" "syncPod")
+                 (pod-sync-span-name reconciler pod)
                  (list (cons "k8s.pod.uid" (pod-uid pod))
                        (cons "k8s.pod" (format nil "~A/~A" (pod-namespace pod) (pod-name pod)))
                        (cons "k8s.pod.name" (pod-name pod))

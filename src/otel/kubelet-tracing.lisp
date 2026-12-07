@@ -63,6 +63,46 @@ when THUNK exits abnormally."
            (setf finished t))
       (end-kubelet-span span :error (not finished) :message (unless finished "sync did not finish")))))
 
+;;; HTTP server
+
+(defparameter +otelrestful-instrumentation-scope+
+  "go.opentelemetry.io/contrib/instrumentation/github.com/emicklei/go-restful/otelrestful")
+
+(defun start-kubelet-server-span (method route path &key traceparent)
+  "A SERVER span for a request of METHOD on the kubelet's PATH, served by ROUTE (NIL when no
+route serves it), as otelrestful's filter starts one: named for the method and route, joining
+the trace TRACEPARENT names; NIL when the kubelet isn't traced."
+  (let ((configuration *kubelet-tracing*))
+    (when configuration
+      (multiple-value-bind (trace-id parent sampled) (parse-traceparent traceparent)
+        (let ((trace-id (or trace-id (otel-random-id 16)))
+              (method (string-upcase (string method))))
+          (%make-span :trace-id trace-id :span-id (otel-random-id 8) :parent-span-id parent
+                      :sampled-p (if parent
+                                     sampled
+                                     (tracing-ratio-sampled-p trace-id (tracing-sampling-rate-per-million configuration)))
+                      :name (if route (format nil "~A ~A" method route) method)
+                      :kind 2 :scope +otelrestful-instrumentation-scope+ :start-ns (otel-now-ns)
+                      :attributes (reverse (remove nil (list (cons "http.request.method" method)
+                                                             (cons "url.path" path)
+                                                             (and route (cons "http.route" route)))))))))))
+
+(defun end-kubelet-server-span (span status-code)
+  "Finish the kubelet SERVER SPAN with the response's STATUS-CODE, an error for a 5xx."
+  (when span
+    (span-set-attribute span "http.response.status_code" status-code)
+    (end-kubelet-span span :error (and (integerp status-code) (>= status-code 500)))))
+
+(defun call-with-kubelet-server-span (method route path traceparent thunk)
+  "THUNK's values, called inside the kubelet SERVER span for a request of METHOD on PATH served
+by ROUTE; the CRI calls it makes are the span's children, and the status it answered with
+finishes the span."
+  (let ((span (start-kubelet-server-span method route path :traceparent traceparent)))
+    (if (null span)
+        (funcall thunk)
+        (unwind-protect (let ((*kubelet-current-span* span)) (funcall thunk))
+          (end-kubelet-server-span span (ignore-errors (hunchentoot:return-code*)))))))
+
 ;;; CRI calls
 
 (defclass cri-tracing-interceptor (ag-grpc:client-interceptor) ()

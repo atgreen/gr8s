@@ -663,3 +663,36 @@ collected in SPANS rather than exported."
       (is (equal "traced" (cdr (assoc "name" (gr8s.otel::span-attributes (first all)) :test #'equal))))
       (is (= 2 (gr8s.otel::span-status-code (fifth all))))
       (is (/= 2 (gr8s.otel::span-status-code (second all))))))))
+
+;; KEP-2831: a kubelet request past authorization is a SERVER span named for its method and
+;; route, as otelrestful's filter starts one, joining the caller's trace.
+(test kubelet-requests-are-server-spans-named-for-their-route
+  (is (equal "/logs/{logpath:*}" (gr8s.apiserver::kubelet-request-route "/logs/syslog" :get)))
+  (is (equal "/stats/summary" (gr8s.apiserver::kubelet-request-route "/stats/summary" :post)))
+  (is (null (gr8s.apiserver::kubelet-request-route "/nothing" :get)))
+  (is (null (gr8s.otel::start-kubelet-server-span :get "/pods" "/pods")))
+  (with-kubelet-test-tracing (spans :rate 0)
+    (let ((span (gr8s.otel::start-kubelet-server-span
+                 :get "/pods" "/pods" :traceparent "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")))
+      (is (equal "GET /pods" (gr8s.otel::span-name span)))
+      (is (= 2 (gr8s.otel::span-kind span)))
+      (is (equal "0af7651916cd43dd8448eb211c80319c" (gr8s.otel::span-trace-id span)))
+      (is (equal "b7ad6b7169203331" (gr8s.otel::span-parent-span-id span)))
+      (is (equal "/pods" (cdr (assoc "http.route" (gr8s.otel::span-attributes span) :test #'equal))))
+      (gr8s.otel::end-kubelet-server-span span 503)
+      (is (= 2 (gr8s.otel::span-status-code span)))
+      (is (eql 503 (cdr (assoc "http.response.status_code" (gr8s.otel::span-attributes span) :test #'equal)))))
+    ;; No route: the span is named for the method alone; a new trace is sampled by rate.
+    (let ((span (gr8s.otel::start-kubelet-server-span :get nil "/nothing")))
+      (is (equal "GET" (gr8s.otel::span-name span)))
+      (is-false (gr8s.otel::span-sampled-p span)))))
+
+;; KEP-2831: once a Pod's containers have stopped for good, a pass over it is syncTerminatedPod.
+(test terminated-pod-syncs-are-sync-terminated-pod-spans
+  (with-temporary-store (store directory)
+    (values directory)
+    (let* ((reconciler (make-reconciler store (make-fake-runtime)))
+           (pod (create-pod store (parse-pod *valid-pod-json*))))
+      (is (equal "syncPod" (gr8s.kubelet::pod-sync-span-name reconciler pod)))
+      (gr8s.controllers::update-pod-observed-status store pod (gr8s.resources::core-object "phase" "Succeeded"))
+      (is (equal "syncTerminatedPod" (gr8s.kubelet::pod-sync-span-name reconciler pod))))))
