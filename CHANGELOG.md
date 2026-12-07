@@ -34,6 +34,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- `gr8s serve` and `gr8s agent` take `--fail-swap-on true`, which refuses to start a node that has swap, with upstream's message (KEP-2400). The default stays `false`, because `NoSwap` already gives containers no swap.
 - `gr8s serve` and `gr8s agent` take `--memory-manager-policy` and `--reserved-memory` (KEP-1769). `--memory-manager-policy None` leaves memory unpinned while CPUs and devices still align. `Static`, the default, pins memory as before. `--reserved-memory 0:memory=1Gi,hugepages-2Mi=64Mi;1:memory=1Gi`, in upstream's format, keeps memory and hugepages on each NUMA node for the system.
 - A DeviceTaintRule reports its `EvictionInProgress` condition as upstream's device taint eviction controller does (KEP-5055). For NoExecute the reason is `PodsPendingEviction` (with how many Pods in how many namespaces), `Completed` or `NotStarted`. For None it is `NoEffect`, with the devices selected and the Pods NoExecute would evict. Any other effect gets `OtherEffect`. The message also counts the Pods evicted since the controller started.
 - The API server's serving CA is published as the `kubernetes.io/kube-apiserver-serving` ClusterTrustBundle, as upstream's publisher does (KEP-3257). Pods can mount it with a `clusterTrustBundle` projection by signer name. A projection that selects several bundles now holds each certificate only once.

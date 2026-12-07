@@ -223,3 +223,18 @@ gigabytes. No quantity means more than 2^63-1 in Kubernetes, so a total stops th
       ;; No swap at all is a capacity of 0, not none.
       (gr8s.controllers::update-node-agent-info store "worker-a" "v1.37.2" "amd64" nil 0)
       (is (= 0 (gethash "capacity" (swap)))))))
+
+;; KEP-2400: --fail-swap-on true refuses a node with swap, with upstream's message; gr8s's
+;; default leaves it off, as NoSwap already keeps containers out of swap.
+(test fail-swap-on-refuses-a-node-with-swap
+  (let ((gr8s.kubelet::*node-swap-enabled-fn* (constantly t)))
+    (handler-case (progn (gr8s.server::parse-serve-options '("--fail-swap-on" "true"))
+                         (fail "a node with swap started under --fail-swap-on true"))
+      (error (condition)
+        (is (search "running with swap on is not supported, please disable swap or set --fail-swap-on flag to false"
+                    (princ-to-string condition)))))
+    (finishes (gr8s.server::parse-serve-options '("--fail-swap-on" "false")))
+    (finishes (gr8s.server::parse-serve-options '())))
+  (let ((gr8s.kubelet::*node-swap-enabled-fn* (constantly nil)))
+    (finishes (gr8s.server::parse-serve-options '("--fail-swap-on" "true"))))
+  (signals error (gr8s.server::parse-serve-options '("--fail-swap-on" "maybe"))))

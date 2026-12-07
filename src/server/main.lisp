@@ -262,7 +262,10 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
   options)
 
 (defun validate-node-resource-options (options)
-  "Reject policies that cannot be enforced by this node's runtime."
+  "Reject policies that cannot be enforced by this node's runtime, and, under --fail-swap-on true,
+a node with swap, as upstream's kubelet refuses one."
+  (when (and (getf options :fail-swap-on) (gr8s.kubelet::node-swap-enabled-p))
+    (error "running with swap on is not supported, please disable swap or set --fail-swap-on flag to false"))
   (let ((static (equal "static" (getf options :cpu-manager-policy)))
         (numa (not (equal "none" (getf options :topology-manager-policy "none")))))
     (when (and static (null (gr8s.kubelet::parse-cpu-set (or (getf options :reserved-cpus) ""))))
@@ -540,6 +543,11 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("NoSwap" "LimitedSwap") :test #'string=)
                   (error "--memory-swap-behavior must be NoSwap or LimitedSwap"))
                 (setf (getf options :memory-swap-behavior) value))
+               ;; KEP-2400: upstream's failSwapOn, refusing to start on a node with swap.
+               ((string= option "--fail-swap-on")
+                (unless (member value '("true" "false") :test #'string=)
+                  (error "--fail-swap-on must be true or false"))
+                (setf (getf options :fail-swap-on) (string= value "true")))
                ((string= option "--seccomp-default")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--seccomp-default must be true or false"))
@@ -879,6 +887,11 @@ registry serving a cert-manager certificate from the cluster's ca issuer."
                 (unless (member value '("NoSwap" "LimitedSwap") :test #'string=)
                   (error "--memory-swap-behavior must be NoSwap or LimitedSwap"))
                 (setf (getf options :memory-swap-behavior) value))
+               ;; KEP-2400: upstream's failSwapOn, refusing to start on a node with swap.
+               ((string= option "--fail-swap-on")
+                (unless (member value '("true" "false") :test #'string=)
+                  (error "--fail-swap-on must be true or false"))
+                (setf (getf options :fail-swap-on) (string= value "true")))
                ((string= option "--seccomp-default")
                 (unless (member value '("true" "false") :test #'string=)
                   (error "--seccomp-default must be true or false"))
