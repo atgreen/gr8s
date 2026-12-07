@@ -717,3 +717,46 @@ node reserving CPU 0: its refusal reason, or each container's (cpuset mems)."
                    (place "single-numa-node" "container" '(("first" "3") ("second" "3")))))
         (is (equal "TopologyAffinityError"
                    (place "single-numa-node" "pod" '(("first" "3") ("second" "3")))))))))
+
+;; KEP-1769: --reserved-memory, in upstream's format, comes out of each NUMA node's memory and
+;; hugepages, and --memory-manager-policy None pins no memory.
+(test reserved-memory-and-the-memory-manager-policy
+  (is (equal '((0 ("hugepages-2Mi" . 4194304) ("memory" . 536870912)) (1 ("memory" . 268435456)))
+             (mapcar (lambda (entry) (cons (car entry) (sort (copy-list (cdr entry)) #'string< :key #'car)))
+                     (gr8s.kubelet::parse-reserved-memory "0:memory=512Mi,hugepages-2Mi=4Mi;1:memory=256Mi"))))
+  (is (equal '((0 ("memory" . 3072))) (gr8s.kubelet::parse-reserved-memory "0:memory=1Ki;0:memory=2Ki")) "a node given twice adds up")
+  (dolist (bad '("memory=1Gi" "x:memory=1Gi" "0:cpu=1" "0:memory=lots"))
+    (signals error (gr8s.kubelet::parse-reserved-memory bad)))
+  (let ((topology (gr8s.kubelet::apply-reserved-memory
+                   (rm-test-topology) (gr8s.kubelet::parse-reserved-memory "0:memory=512Mi;1:hugepages-2Mi=32Mi"))))
+    (is (= (* 512 1024 1024) (gr8s.kubelet::topology-node-memory topology 0 "memory")))
+    (is (= (* 32 1024 1024) (gr8s.kubelet::topology-node-memory topology 1 "hugepages-2Mi"))))
+  (signals error (gr8s.kubelet::apply-reserved-memory (rm-test-topology) (gr8s.kubelet::parse-reserved-memory "7:memory=1Mi")))
+  (signals error (gr8s.kubelet::apply-reserved-memory (rm-test-topology) (gr8s.kubelet::parse-reserved-memory "0:memory=2Gi")))
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    (signals error (test-resource-manager path :memory-policy "Dynamic"))
+    ;; Static (gr8s's default): a Guaranteed Pod's memory is pinned with its CPUs.
+    (let* ((manager (test-resource-manager path :topology-policy "single-numa-node" :reserved-memory "0:memory=1023Mi"))
+           (container (rm-test-container "main" "1" "32Mi"))
+           (pod (rm-test-pod "static" (list container))))
+      (gr8s.kubelet::prepare-node-pod-resources manager pod)
+      ;; Node 0 has only 1Mi left once reserved, so the Pod goes to node 1.
+      (is (equal "1" (gr8s.cri.v1::cpuset-mems (gr8s.kubelet::node-container-resources manager pod container))))))
+  (with-temporary-store (store path)
+    (declare (ignore store))
+    ;; None: CPUs still align, but memory is neither reserved nor confined.
+    (let* ((manager (test-resource-manager path :topology-policy "single-numa-node" :memory-policy "None"))
+           (container (rm-test-container "main" "1" "32Mi"))
+           (pod (rm-test-pod "unpinned" (list container))))
+      (gr8s.kubelet::prepare-node-pod-resources manager pod)
+      (is (zerop (hash-table-count (gethash "memory" (gethash (pod-uid pod) (gr8s.kubelet::node-resource-manager-allocations manager))))))
+      (is (equal "" (gr8s.cri.v1::cpuset-mems (gr8s.kubelet::node-container-resources manager pod container)))))))
+
+(test memory-manager-flags-are-parsed-as-upstream
+  (let ((options (gr8s.server::parse-serve-options
+                  '("--memory-manager-policy" "None" "--reserved-memory" "0:memory=1Gi" "--reserved-memory" "1:memory=2Gi"))))
+    (is (equal "None" (getf options :memory-manager-policy)))
+    (is (equal "0:memory=1Gi;1:memory=2Gi" (getf options :reserved-memory)) "given twice, the reservations add up"))
+  (signals error (gr8s.server::parse-serve-options '("--memory-manager-policy" "Dynamic")))
+  (signals error (gr8s.server::parse-serve-options '("--reserved-memory" "0:cpu=1"))))

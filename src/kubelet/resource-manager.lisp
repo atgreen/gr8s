@@ -9,6 +9,8 @@
 (defstruct (node-resource-manager (:constructor %make-node-resource-manager))
   topology policy topology-policy (topology-scope "container") topology-options reserved checkpoint checkpoint-present-p cpu-state-path devices runtime store
   policy-options
+  ;; KEP-1769: Static pins a Guaranteed Pod's memory to its NUMA nodes; None leaves memory alone.
+  (memory-policy "Static")
   (allocations (core-object)) (lock (bt:make-lock "node resource allocations")))
 
 (defun reject-node-resource-admission (reason control &rest arguments)
@@ -73,6 +75,9 @@ and BestEffort containers to the rest."
                              "topologyPolicy" (node-resource-manager-topology-policy manager)
                              "reserved" (format-cpu-set (node-resource-manager-reserved manager))
                              "topology" (node-resource-manager-topology manager))))
+    ;; Only when it differs from the default, so an older checkpoint still matches.
+    (unless (equal "Static" (node-resource-manager-memory-policy manager))
+      (setf (gethash "memoryPolicy" config) (node-resource-manager-memory-policy manager)))
     ;; Only when set, so a checkpoint written before policy options existed still matches.
     (when (node-resource-manager-policy-options manager)
       (setf (gethash "policyOptions" config) (coerce (node-resource-manager-policy-options manager) 'vector)))
@@ -159,19 +164,74 @@ new placements, and checkpoints from before they were read have none."
        (com.inuoe.jzon:stringify (core-object "policyName" (node-resource-manager-policy manager)
                                              "defaultCpuSet" (format-cpu-set (resource-shared-cpus manager)) "entries" entries))))))
 
+(defun parse-reserved-memory (text)
+  "Parse --reserved-memory as upstream's kubelet does: NUMA node reservations separated by ';', each
+NODE:RESOURCE=QUANTITY[,RESOURCE=QUANTITY...] with RESOURCE memory or hugepages-SIZE, as
+((node . ((resource . bytes) ...)) ...), a node given twice adding up."
+  (let ((reservations '()))
+    (dolist (part (remove "" (mapcar (lambda (piece) (string-trim " " piece))
+                                     (uiop:split-string (or text "") :separator '(#\;)))
+                          :test #'equal))
+      (let* ((colon (position #\: part))
+             (node (and colon (ignore-errors (parse-integer part :end colon)))))
+        (unless (and node (>= node 0))
+          (error "--reserved-memory ~S: expected NUMA-NODE:RESOURCE=QUANTITY,..." part))
+        (dolist (item (uiop:split-string (subseq part (1+ colon)) :separator '(#\,)))
+          (let* ((equals (position #\= item))
+                 (resource (and equals (string-trim " " (subseq item 0 equals))))
+                 (quantity (and equals (ignore-errors (container-quantity-value
+                                                       (parse-container-quantity (string-trim " " (subseq item (1+ equals)))))))))
+            (unless (and resource (or (equal resource "memory") (hugepage-size resource)))
+              (error "--reserved-memory ~S: only memory and hugepages-<size> may be reserved" item))
+            (unless (and (realp quantity) (>= quantity 0))
+              (error "--reserved-memory ~S: invalid quantity" item))
+            (let* ((entry (or (assoc node reservations) (car (push (list node) reservations))))
+                   (held (assoc resource (cdr entry) :test #'equal)))
+              (if held
+                  (incf (cdr held) (ceiling quantity))
+                  (push (cons resource (ceiling quantity)) (cdr entry))))))))
+    (sort reservations #'< :key #'car)))
+
+(defun apply-reserved-memory (topology reservations)
+  "A copy of TOPOLOGY whose NUMA nodes' memory and hugepage capacity lack RESERVATIONS, as upstream's
+memory manager takes them out of each node's allocatable (KEP-1769). Refuses a reservation on a
+node that doesn't exist or larger than what the node has."
+  (let ((copy (gr8s.resources::copy-core-object topology)))
+    (loop for (node . amounts) in reservations
+          for entry = (find node (gethash "nodes" copy) :key (lambda (entry) (gethash "id" entry)))
+          do (unless entry (error "--reserved-memory names NUMA node ~D, which this machine doesn't have" node))
+             (loop for (resource . bytes) in amounts
+                   do (if (equal resource "memory")
+                          (let ((left (- (gethash "memory" entry 0) bytes)))
+                            (when (minusp left)
+                              (error "--reserved-memory reserves more memory than NUMA node ~D has" node))
+                            (setf (gethash "memory" entry) left))
+                          (let* ((pages (gethash "hugepages" entry (gr8s.resources::core-object)))
+                                 (left (- (parse-integer (gethash resource pages "0")) bytes)))
+                            (when (minusp left)
+                              (error "--reserved-memory reserves more ~A than NUMA node ~D has" resource node))
+                            (setf (gethash resource pages) (write-to-string left)
+                                  (gethash "hugepages" entry) pages)))))
+    copy))
+
 (defun make-node-resource-manager (directory &key (policy "none") (topology-policy "none") (topology-scope "container")
                                                  topology-policy-options reserved-cpus
                                                  topology devices runtime store cpu-state-path
-                                                 (policy-options *cpu-manager-policy-options*))
-  "Restore only checkpoints matching the configured policies and physical topology."
+                                                 (policy-options *cpu-manager-policy-options*)
+                                                 (memory-policy "Static") reserved-memory)
+  "Restore only checkpoints matching the configured policies and physical topology. RESERVED-MEMORY,
+--reserved-memory's text, comes out of each NUMA node's memory; MEMORY-POLICY None pins no memory."
   (unless (member policy '("none" "static") :test #'equal) (error "Unsupported CPU manager policy ~A" policy))
+  (unless (member memory-policy '("None" "Static") :test #'equal)
+    (error "Unsupported memory manager policy ~A: expected None or Static" memory-policy))
   (dolist (option policy-options)
     (unless (member option '("full-pcpus-only" "strict-cpu-reservation") :test #'equal)
       (error "Unsupported CPU manager policy option ~A" option))
     (unless (equal policy "static") (error "CPU manager policy option ~A requires the static policy" option)))
   (unless (member topology-policy +topology-manager-policies+ :test #'equal) (error "Unsupported topology manager policy ~A" topology-policy))
   (unless (member topology-scope '("container" "pod") :test #'equal) (error "Unsupported topology manager scope ~A" topology-scope))
-  (let* ((topology (or topology (discover-resource-topology)))
+  (let* ((topology (let ((found (or topology (discover-resource-topology))))
+                     (if reserved-memory (apply-reserved-memory found (parse-reserved-memory reserved-memory)) found)))
          (online (coerce (gethash "online" topology) 'list)) (reserved (parse-cpu-set (or reserved-cpus "")))
          (manager (%make-node-resource-manager
                    :topology topology :policy policy :topology-policy topology-policy
@@ -179,7 +239,7 @@ new placements, and checkpoints from before they were read have none."
                    :topology-options (parse-topology-policy-options topology-policy-options)
                    :reserved reserved
                    :devices devices :runtime runtime :store store :cpu-state-path cpu-state-path
-                   :policy-options policy-options
+                   :policy-options policy-options :memory-policy memory-policy
                    :checkpoint (merge-pathnames "resources/allocations.json" (uiop:ensure-directory-pathname directory)))))
     (unless (subsetp reserved online) (error "Reserved CPUs must be online"))
     (check-topology-manager-machine manager)
@@ -197,6 +257,10 @@ new placements, and checkpoints from before they were read have none."
         (setf (node-resource-manager-allocations manager) (gethash "allocations" root))))
     (validate-resource-checkpoint manager)
     manager))
+
+(defun resource-pins-memory-p (manager)
+  "Whether MANAGER's memory manager pins memory, as its Static policy does."
+  (equal "Static" (node-resource-manager-memory-policy manager)))
 
 (defun resource-numa-distances (manager)
   "((ID . DISTANCES) ...) of MANAGER's NUMA nodes under prefer-closest-numa-nodes, else NIL."
@@ -524,7 +588,7 @@ groups count every container of the Pod, and free memory those that run beside i
       (dolist (container (resource-pod-containers pod))
         (let* ((name (gethash "name" container))
                (n (resource-exclusive-count manager spec container))
-               (memory-requests (and strict (container-memory-requests container)))
+               (memory-requests (and strict (resource-pins-memory-p manager) (container-memory-requests container)))
                (device-requests (container-device-requests manager container))
                (beside (remove-if-not (lambda (entry) (device-container-conflicts-p pod name (car entry))) placed))
                (own-groups (loop for (nil . info) in placed
@@ -604,7 +668,7 @@ groups count every container of the Pod, and free memory those that run beside i
                                         :test #'equal))
              (all-nodes (numa-mask-union (loop for (nil . info) in placed collect (getf info :nodes))))
              (memory (core-object)))
-        (when strict
+        (when (and strict (resource-pins-memory-p manager))
           (loop for (resource . amount) in (pod-memory-requests (pod-spec-resource-totals spec))
                 do (setf (gethash resource memory) amount)))
         (core-object "node" (and (= 1 (length all-nodes)) (first all-nodes))
@@ -650,7 +714,7 @@ groups count every container of the Pod, and free memory those that run beside i
          (pinned (equal "Guaranteed" (pod-spec-qos-class spec)))
          (aligned (resource-topology-aligns-p manager))
          (strict (and aligned pinned))
-         (memory-requests (and strict (pod-memory-requests requests)))
+         (memory-requests (and strict (resource-pins-memory-p manager) (pod-memory-requests requests)))
          (device-requests (pod-device-requests manager pod))
          (static (equal "static" (node-resource-manager-policy manager)))
          (hint (make-topology-hint nil t))
@@ -794,7 +858,9 @@ groups count every container of the Pod, and free memory those that run beside i
         (when nodes (setf shared (intersection shared (resource-nodes-cpus manager nodes))))
         (unless (or cpus shared) (reject-node-resource-admission "OutOfcpu" "NUMA affinity has no shared CPUs"))
         (setf (gr8s.cri.v1::cpuset-cpus resources) (format-cpu-set (or cpus shared)))))
-    (when nodes (setf (gr8s.cri.v1::cpuset-mems resources) (format-cpu-set nodes)))
+    ;; Only the Static memory manager confines memory to the NUMA nodes (KEP-1769).
+    (when (and nodes (resource-pins-memory-p manager))
+      (setf (gr8s.cri.v1::cpuset-mems resources) (format-cpu-set nodes)))
     ;; Prioritise OOM kills by QoS the way the kubelet does, so the kernel
     ;; sacrifices BestEffort before Burstable before Guaranteed under memory
     ;; pressure instead of treating every container's default score of 0 alike.
