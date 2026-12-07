@@ -27,7 +27,7 @@ each release's last patch.
 | [v1.37](#v137) | 20 | 14 | 7 | 7 | 0 | 6 |
 | [v1.36](#v136) | 16 | 13 | 4 | 9 | 0 | 3 |
 | [v1.35](#v135) | 14 | 10 | 4 | 4 | 2 | 4 |
-| [v1.34](#v134) | 26 | 20 | 11 | 8 | 1 | 6 |
+| [v1.34](#v134) | 26 | 20 | 12 | 8 | 0 | 6 |
 | [v1.33](#v133) | 15 | 13 | 10 | 2 | 1 | 2 |
 | [v1.32](#v132) | 11 | 10 | 8 | 2 | 0 | 1 |
 | [v1.31](#v131) | 11 | 9 | 6 | 3 | 0 | 2 |
@@ -224,7 +224,7 @@ work list is: security, then silent misbehaviour, then completeness and observab
 | G3a | [4317](https://kep.k8s.io/4317) | Status writes validated as upstream (conditions, terminal immutability, the issued chain against the requested key, times and lifetime) and needing `sign` for the signer | `src/controllers/pod-certificate-signer.lisp` | M | done |
 | G3b | [4317](https://kep.k8s.io/4317) | Accept upstream's key types: RSA 3072 and 4096, ECDSA P-256, P-384 and P-521, Ed25519, with proof of possession | `src/kubelet/pod-volume-projection.lisp`, `src/kubelet/pod-runtime-model.lisp` | M | done |
 | G4 | [1855](https://kep.k8s.io/1855), [5538](https://kep.k8s.io/5538) | CSIDriver `tokenRequests`: give drivers `csi.storage.k8s.io/serviceAccount.tokens`, and `serviceAccountTokenInSecrets` | `src/kubelet/csi-node.lisp`, `src/resources/csi-api.lisp` | M | done (tokens since #792; validation and requiresRepublish here) |
-| G5 | [4633](https://kep.k8s.io/4633) | AuthenticationConfiguration `anonymous.conditions`: anonymous access only for the configured paths | `src/resources/jwt-authenticator.lisp`, `src/apiserver/` | S | open |
+| G5 | [4633](https://kep.k8s.io/4633) | AuthenticationConfiguration `anonymous.conditions`: anonymous access only for the configured paths | `src/resources/jwt-authenticator.lisp`, `src/apiserver/` | S | done (#895; stale row) |
 | G6 | [2579](https://kep.k8s.io/2579) | Pod Security Admission: an invalid label value falls back to restricted; exemptions and defaults from an admission configuration | `src/resources/pod-admission-policy.lisp` | M | open |
 | G7 | [3136](https://kep.k8s.io/3136) | `certificates.k8s.io/v1beta1` off by default, with `--runtime-config` to serve it | `src/apiserver/csr-http.lisp`, `src/server/main.lisp` | S | open |
 | G8 | [1287](https://kep.k8s.io/1287) | Resize: don't lower a memory limit below current usage (stay in progress, as upstream); `PodResizeInProgress` reason `Error` on a failed update | `src/kubelet/pod-resize.lisp` | M | open |
@@ -522,6 +522,7 @@ Not counted here:
 | [3063](https://kep.k8s.io/3063) | Dynamic resource allocation | **API:** DeviceClass, ResourceClaim, ResourceClaimTemplate and ResourceSlice at `resource.k8s.io/v1`. **Code:** `src/controllers/resource-claim-controller.lisp` makes claims from templates, owned by the Pod; the kubelet registers drivers and calls `NodePrepareResources`/`NodeUnprepareResources` with CDI (`src/kubelet/dra-node.lisp`). `release-finished-resource-claims` drops ended Pods from `reservedFor` and deallocates; allocated claims carry `resource.kubernetes.io/delete-protection`. **Tests:** `csi-test.lisp` `upstream-dra-driver-registers-publishes-prepares-and-unprepares`, `dra-claims-are-projected-only-to-their-reserved-pod`; `scheduler-test.lisp` `dra-claims-are-released-when-their-pods-go-and-protected-while-held`. The kubelet's unprepare isn't awaited before a released device is allocated again, which upstream doesn't wait for either. |
 | [4601](https://kep.k8s.io/4601) | Authorize with field and label selectors | A list scoped by `metadata.name` is authorized as that name (`in-cluster-api.lisp` `field-selector-exact-name`), as upstream does. SubjectAccessReview selectors are validated (`validate-access-review-selector`; `typed-apis-test.lisp` `subject-access-review-selectors-are-validated`). The CEL authorizer library's resource checks take `fieldSelector()` and `labelSelector()`, passed to the authorizers as raw selectors (`admission-policies.lisp`; `crd-validation-rules-test.lisp` `cel-authorizer-checks-carry-field-and-label-selectors`). RBAC ignores selectors, as upstream's does. |
 | [4381](https://kep.k8s.io/4381) | DRA structured parameters | **Code:** `src/controllers/scheduler.lisp` allocates from complete ResourceSlice pools with CEL selectors and constraints, then writes the allocation and `reservedFor`. **Tests:** `scheduler-test.lisp` `scheduler-allocates-an-unallocated-dra-claim-from-a-node-resource-slice`, `scheduler-applies-device-class-cel-selectors`, `dra-claims-are-shared-by-several-pods-up-to-the-limit`; `reservedFor` is at most 256 Pods, each once (`resource-claim-reserved-for-is-bounded-and-unique`). ResourceQuota counts claims' devices per DeviceClass, `<class>.deviceclass.resource.k8s.io/devices`, as upstream's claim evaluator (`resource-quota.lisp` `quota-resource-claim-usage`; `policy-api-test.lisp` `quota-counts-resource-claim-devices-by-device-class`). A node writes only its own ResourceSlices, as upstream's node authorizer and NodeRestriction allow (`node-authorizer-allows-p`, `node-restrict-resource-slice`; `typed-apis-test.lisp` `nodes-write-only-their-own-resource-slices`). |
+| [4633](https://kep.k8s.io/4633) | Anonymous access only for configured endpoints | **Code:** `src/resources/jwt-authenticator.lisp` `parse-authentication-anonymous` reads the AuthenticationConfiguration `anonymous` section with upstream's validation (conditions only when enabled, unique non-empty paths); `anonymous-identity-for` gives `system:anonymous` in `system:unauthenticated` only for those paths, and only to a request with no credentials (`src/apiserver/in-cluster-api.lisp`); RBAC still decides. Anonymous is off by default. **Tests:** `jwt-authenticator-test.lisp` `anonymous-requests-follow-the-authentication-configuration`, `authentication-configuration-reloads-when-valid`. |
 
 ### Partial
 
@@ -540,7 +541,6 @@ Not counted here:
 
 | KEP | Title | Notes |
 |---|---|---|
-| [4633](https://kep.k8s.io/4633) | Anonymous access only for configured endpoints | gr8s refuses every anonymous request, as upstream does with `anonymous.enabled: false`; there are no `anonymous.conditions`. Safe, but anonymous health probes and OIDC discovery (`/.well-known/openid-configuration`, `/openid/v1/jwks`) used by cloud workload identity get 401. Not listed as a difference. |
 
 ### Not applicable
 
