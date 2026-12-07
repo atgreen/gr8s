@@ -68,6 +68,12 @@
                      (or (not (gethash "uid" metadata)) (equal (gethash "uid" metadata) (gethash "uid" old-meta))))
           (core-resource-error 409 "Conflict" "CRD status resource version or UID has changed"))
         (setf (gethash "status" copy) (validate-crd-status-write store existing (gethash "status" input)))
+        ;; KEP-555: an apply brings the ownership it recorded; any other write's manager comes to
+        ;; own what it changed.
+        (if *apply-update-manager*
+            (apply-track-write existing copy "customresourcedefinitions")
+            (let ((entries (gethash "managedFields" metadata)))
+              (when entries (setf (gethash "managedFields" (gethash "metadata" copy)) (copy-core-object entries)))))
         (when (crd-json-equal-p copy existing) (return-from write-crd-status copy))
         (prepare-core-resource-metadata copy existing revision)
         (setf (gethash (core-resource-key "customresourcedefinitions" nil name) index) copy)
@@ -80,9 +86,15 @@
     (cond ((eq method :get) (json-response old))
           ((member method '(:put :patch))
            (let* ((type (request-media-type))
+                  (applied (equal type "application/apply-patch+yaml"))
+                  (*apply-update-manager* (unless applied (list (apply-default-manager) "status")))
                   (input (if (eq method :put) (core-resource-request-object "CustomResourceDefinition")
-                             (let ((patch (crd-parse-json-content (hunchentoot:raw-post-data :force-text t))))
-                               (cond ((equal type "application/merge-patch+json") (merge-json-object old patch))
+                             (let ((patch (unless applied (crd-parse-json-content (hunchentoot:raw-post-data :force-text t)))))
+                               (cond (applied
+                                      (apply-subresource-configuration
+                                       (copy-core-object old) (apply-read-configuration "customresourcedefinitions" nil name)
+                                       "customresourcedefinitions" "status"))
+                                     ((equal type "application/merge-patch+json") (merge-json-object old patch))
                                      ((equal type "application/json-patch+json") (apply-core-json-patch old patch))
                                      (t (core-resource-error 415 "UnsupportedMediaType" "CRD status supports JSON/merge patches")))))))
              (json-response (write-crd-status store name

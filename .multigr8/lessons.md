@@ -234,3 +234,10 @@ Start each entry file with `- `; the helper adds the text as given.
 ## Check the gap list against the code before starting an item
 G4 and G5 were already done (#792, #895) though their rows said otherwise. Before an item,
 grep for its feature and look at `git log -S`; a stale row needs only a docs fix.
+
+## Specials defined in later files bind lexically
+`*apply-schema*` is defined in `server-side-apply.lisp`, which loads after `crd-http.lisp`,
+`csr-http.lisp` and `crd-status.lisp`, so a `let` of it there is lexical and silently does
+nothing (SBCL says only "using the lexical binding" in a style warning). Call a function from
+the defining file instead (`apply-subresource-configuration`), and read the style warnings of
+the files you touch.

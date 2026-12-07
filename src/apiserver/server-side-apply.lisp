@@ -354,7 +354,10 @@ Holding a list item's \".\" keeps only the item, and any field inside an item ke
   "Return LIVE with CONFIGURATION applied for MANAGER, updating field ownership."
   (let* ((owned (apply-owned-configuration configuration resource
                                            ;; /scale serves the parent's spec.replicas (KEP-555).
-                                           (if (equal subresource "scale") "spec" subresource)))
+                                           ;; /approval serves a CSR's status.conditions.
+                                           (cond ((equal subresource "scale") "spec")
+                                                 ((equal subresource "approval") "status")
+                                                 (t subresource))))
          (set (apply-field-set owned))
          (paths (apply-field-paths set))
          (entries (apply-managed-entries live))
@@ -670,6 +673,13 @@ for a write to an object that serves status at its own endpoint."
             (admitted-create-core-resource store resource input namespace :dry-run dry-run)
             dry-run)
            201)))))
+
+(defun apply-subresource-configuration (live configuration resource subresource)
+  "Merge the applied CONFIGURATION into LIVE at SUBRESOURCE for the request's manager, recording its
+ownership by RESOURCE's schema. Files loaded before this one call it rather than bind the apply
+specials themselves, which they can't see as special."
+  (let ((*apply-schema* (apply-resource-schema resource)) (*apply-update-manager* nil))
+    (apply-merge live configuration resource (apply-field-manager) (apply-force-p) subresource)))
 
 (defun apply-status-configuration (live configuration resource)
   "Merge the applied status CONFIGURATION into LIVE for the request's manager, recording its ownership."

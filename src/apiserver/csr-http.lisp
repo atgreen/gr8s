@@ -73,8 +73,15 @@
   "Read typed replacement or actual schema-aware JSON patch once per request."
   (if (eq method :put) (core-resource-request-object "CertificateSigningRequest")
       (let* ((type (request-media-type))
-             (patch (crd-parse-json-content (hunchentoot:raw-post-data :force-text t))))
-        (cond ((equal type "application/json-patch+json") (apply-core-json-patch (copy-core-object old) patch))
+             (patch (unless (equal type "application/apply-patch+yaml")
+                      (crd-parse-json-content (hunchentoot:raw-post-data :force-text t)))))
+        (cond ((equal type "application/apply-patch+yaml")
+               ;; KEP-555: an apply owns what it declares under its subresource.
+               (apply-subresource-configuration
+                (copy-core-object old)
+                (apply-read-configuration "certificatesigningrequests" nil (gethash "name" (gethash "metadata" old)))
+                "certificatesigningrequests" (string-downcase *csr-write-path*)))
+              ((equal type "application/json-patch+json") (apply-core-json-patch (copy-core-object old) patch))
               ((equal type "application/merge-patch+json") (merge-json-object (copy-core-object old) (require-object patch "patch")))
               ((equal type "application/strategic-merge-patch+json")
                (template-strategic-merge (copy-core-object old) (require-object patch "patch") (template-schema *csr-schema-name*)))
@@ -109,6 +116,9 @@
       (when (eq method :get) (return-from dispatch-csr-subresource (json-response old)))
       (unless (member method '(:put :patch)) (core-resource-error 405 "MethodNotAllowed" "Unsupported CSR subresource method"))
       (let* ((dry-run (core-resource-dry-run-p))
+             ;; An apply records its own ownership; any other write is an Update manager.
+             (*apply-update-manager* (unless (and (eq method :patch) (equal (request-media-type) "application/apply-patch+yaml"))
+                                       (list (apply-default-manager) (string-downcase *csr-write-path*))))
              (requested (admit-subresource-write store "certificatesigningrequests"
                                                  (string-downcase *csr-write-path*) nil name
                                                  (csr-subresource-input old method) old :dry-run dry-run)))

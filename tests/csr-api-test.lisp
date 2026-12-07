@@ -348,3 +348,46 @@
                              :parameters '(("fieldSelector" . "spec.signerName=example.com/e2e")))
           (check-core-status 200 collection :method :delete :parameters '(("labelSelector" . "e2e=pcr")))
           (check-core-status 404 item))))))
+
+;; KEP-555: CSR /approval and /status, and a CRD's /status, take server-side apply, owning what
+;; they declare under their subresource; other writes record an Update manager.
+(test csr-and-crd-status-subresources-take-apply
+  (with-csr-api (store directory)
+    (let ((item "/apis/certificates.k8s.io/v1/certificatesigningrequests/example-csr"))
+      (csr-api-request 201 "/apis/certificates.k8s.io/v1/certificatesigningrequests" :method :post
+                       :object (csr-fixture (csr-crypto-fixture directory "ec")))
+      (flet ((entry (path manager)
+               (find manager (gethash "managedFields" (gethash "metadata" (csr-api-request 200 path)))
+                     :test #'equal :key (lambda (entry) (gethash "manager" entry))))
+             (apply-to (path text manager)
+               (multiple-value-bind (body status)
+                   (drakma:http-request (format nil "http://127.0.0.1:~D~A" *csr-api-port* path)
+                                        :method :patch :content-type "application/apply-patch+yaml" :content text
+                                        :parameters (list (cons "fieldManager" manager)))
+                 (is (= 200 status) "~A: ~A" path body)
+                 (com.inuoe.jzon:parse body))))
+        (let ((approved (apply-to (concatenate 'string item "/approval")
+                                  (format nil "apiVersion: certificates.k8s.io/v1~%kind: CertificateSigningRequest~%metadata:~%  name: example-csr~%status:~%  conditions:~%  - type: Approved~%    status: \"True\"~%    reason: ApprovedByPolicy~%")
+                                  "approver")))
+          (is (equal "Approved" (gethash "type" (aref (gethash "conditions" (gethash "status" approved)) 0)))))
+        (let ((approver (entry item "approver")))
+          (is (equal "Apply" (and approver (gethash "operation" approver))))
+          (is (equal "approval" (and approver (gethash "subresource" approver)))))
+        (csr-api-request 200 (concatenate 'string item "/status") :method :patch :content-type "application/merge-patch+json"
+                         :object (gr8s.resources::core-object
+                                  "status" (gr8s.resources::core-object
+                                            "certificate" (ag-grpc:base64-encode (csr-crypto-fixture directory "rsa" :certificate t)))))
+        (is (find "Update" (gethash "managedFields" (gethash "metadata" (csr-api-request 200 item)))
+                  :test #'equal :key (lambda (entry) (gethash "operation" entry)))
+            "a merge-patch to /status records an Update manager")
+        ;; A CRD's /status.
+        (csr-api-request 201 "/apis/apiextensions.k8s.io/v1/customresourcedefinitions" :method :post :object (crd-fixture))
+        (let* ((definition "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/widgets.widgets.example.test")
+               (status (apply-to (concatenate 'string definition "/status")
+                                 (format nil "apiVersion: apiextensions.k8s.io/v1~%kind: CustomResourceDefinition~%metadata:~%  name: widgets.widgets.example.test~%status:~%  conditions:~%  - type: Example~%    status: \"True\"~%    reason: Testing~%    message: applied~%")
+                                 "crd-tool")))
+          (is (find "Example" (gethash "conditions" (gethash "status" status)) :test #'equal
+                    :key (lambda (condition) (gethash "type" condition))))
+          (let ((tool (entry definition "crd-tool")))
+            (is (equal "Apply" (and tool (gethash "operation" tool))))
+            (is (equal "status" (and tool (gethash "subresource" tool))))))))))

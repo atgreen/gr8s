@@ -32,6 +32,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- Server-side apply works on a CertificateSigningRequest's `/status` and `/approval` and on a CustomResourceDefinition's `/status`, owning what it declares under that subresource (KEP-555). Other writes to those subresources now record their field manager. Applies to custom resources' `/status` and `/scale` now use the resource's schema to merge lists; before, it was silently ignored.
 - Server-side apply works on `resourcequotas/status` and `nodes/status` (KEP-555). A ResourceQuota status apply owns the fields it declares under subresource `status`, and other status writes record their field manager. A Node status apply merges what it declares. Before, both answered 415.
 - A custom resource's `/scale` subresource takes server-side apply (KEP-555). The apply owns the CRD's `specReplicasPath` under subresource `scale` and conflicts with that field's other managers until forced. Its other Scale writes now record their field manager. Before, apply there answered 415.
 - A node refreshes the volume count a CSI driver allows (CSINode `allocatable.count`) as upstream's kubelet does (KEP-4876). It calls `NodeGetInfo` again every CSIDriver `nodeAllocatableUpdatePeriodSeconds`, and at once when an attach fails with `ResourceExhausted`. The period must be at least 10 seconds. A CSINode driver entry may change only its allocatable count, and a driver that re-registers with a new node ID has its entry replaced.

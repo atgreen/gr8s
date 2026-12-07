@@ -227,9 +227,8 @@ group/version/kind, base64 encoded, with the core group spelled core."
                                               nil
                                               (crd-parse-json-content (hunchentoot:raw-post-data :force-text t)))))
                                (cond ((equal type "application/apply-patch+yaml")
-                                      (let ((*apply-schema* (apply-resource-schema resource)) (*apply-update-manager* nil))
-                                        (apply-merge view (apply-read-configuration resource namespace name) resource
-                                                     (apply-field-manager) (apply-force-p) "status")))
+                                      (apply-subresource-configuration
+                                       view (apply-read-configuration resource namespace name) resource "status"))
                                      ((equal type "application/merge-patch+json") (merge-json-object view patch))
                                      ((equal type "application/json-patch+json") (apply-core-json-patch view patch))
                                      (t (core-resource-error 415 "UnsupportedMediaType" "Custom status supports JSON/merge patches and apply"))))))
@@ -307,12 +306,12 @@ group/version/kind, base64 encoded, with the core group spelled core."
                (configuration (core-object "apiVersion" (format nil "~A/~A" (gethash "group" (gethash "spec" definition))
                                                                  *crd-request-version*)
                                            "kind" (gethash "kind" (gethash "names" (gethash "spec" definition)))
-                                           "metadata" (core-object "name" name) "spec" (core-object)))
-               (manager (apply-field-manager)) (force (apply-force-p)))
+                                           "metadata" (core-object "name" name) "spec" (core-object))))
           (when replicas (crd-write-json-path configuration (gethash "specReplicasPath" scale) replicas))
-          (let ((updated (let ((*apply-update-manager* nil) (*apply-schema* (apply-resource-schema resource)))
+          (let ((updated (let ((*apply-update-manager* nil))
                            (update-core-resource store resource namespace name
-                                                 (lambda (current) (apply-merge current configuration resource manager force "scale"))
+                                                 (lambda (current)
+                                                   (apply-subresource-configuration current configuration resource "scale"))
                                                  :dry-run dry-run))))
             (return-from dispatch-crd-scale (scale-response (crd-scale-view (crd-api-view updated) definition))))))
       (ecase method
