@@ -4,8 +4,8 @@
 ;;;; Purpose:
 ;;;; Measure API requests as kube-apiserver v1.37's route instrumentation and
 ;;;; in-flight filter do: apiserver_request_total, apiserver_request_duration_seconds,
-;;;; apiserver_request_sli_duration_seconds, apiserver_longrunning_requests and
-;;;; apiserver_current_inflight_requests. Only requests that reach a resource handler
+;;;; apiserver_request_sli_duration_seconds, apiserver_longrunning_requests,
+;;;; apiserver_current_inflight_requests and apiserver_requested_deprecated_apis. Only requests that reach a resource handler
 ;;;; are counted, once each when the handler returns, so a watch counts at its end with
 ;;;; its whole duration, and is a long-running request meanwhile. Non-resource URLs,
 ;;;; unrouted paths and aggregated proxies are not counted, and a flow-control 429
@@ -32,6 +32,8 @@ labels, and the in-flight counts with their per-second watermarks by request kin
   (durations (make-hash-table :test #'equal))
   (sli (make-hash-table :test #'equal))
   (longrunning (make-hash-table :test #'equal))
+  ;; KEP-1693: (group version resource subresource removed_release) of each deprecated API requested.
+  (deprecated (make-hash-table :test #'equal))
   (inflight (list :read-only 0 :mutating 0))
   (watermark (list :read-only 0 :mutating 0))
   (published (list :read-only 0 :mutating 0))
@@ -43,6 +45,36 @@ labels, and the in-flight counts with their per-second watermarks by request kin
 
 (defvar *apiserver-request-routed* nil
   "True while the current request is answered by a handler, false once it falls through unrouted.")
+
+(defvar *deprecated-api-request* nil
+  "While a resource request runs, :NONE, or the release a deprecated API it uses is removed in
+(\"\" when none is planned) once its handler says it is deprecated.")
+
+(defparameter +deprecated-builtin-apis+
+  '(("certificates.k8s.io" "v1beta1" "podcertificaterequests" "PodCertificateRequest" "1.37" "1.40"))
+  "The built-in group, version, resource and kind gr8s serves that upstream v1.37 marks deprecated,
+with the release that deprecated it and the one that removes it (prerelease-lifecycle-gen).")
+
+(defun note-deprecated-api-request (removed-release)
+  "Record that the current request uses a deprecated API REMOVED-RELEASE (\"\" for none) removes:
+apiserver_requested_deprecated_apis, and the k8s.io/deprecated audit annotations."
+  (when *deprecated-api-request*
+    (setf *deprecated-api-request* (or removed-release ""))
+    (add-audit-annotation "k8s.io/deprecated" "true")
+    (when (plusp (length removed-release))
+      (add-audit-annotation "k8s.io/removed-release" removed-release))))
+
+(defun note-deprecated-builtin-request (group version resource)
+  "Warn of and record a request for the deprecated built-in GROUP VERSION RESOURCE, as upstream's
+handler does for a type whose prerelease lifecycle has deprecated it."
+  (let ((entry (find-if (lambda (entry) (and (equal group (first entry)) (equal version (second entry))
+                                             (equal resource (third entry))))
+                        +deprecated-builtin-apis+)))
+    (when entry
+      (destructuring-bind (group version resource kind deprecated removed) entry
+        (declare (ignore resource))
+        (add-warning-header (format nil "~A/~A ~A is deprecated in v~A+, unavailable in v~A+" group version kind deprecated removed))
+        (note-deprecated-api-request removed)))))
 
 (defun apiserver-watch-request-p (path)
   "Report whether the current GET is a watch, by ?watch= or the legacy /watch/ path, as upstream decides."
@@ -126,13 +158,15 @@ at PATH, or NIL for anything else."
          (long-key (and long-running (cons (first labels) (cddr labels))))
          (metrics *apiserver-request-metrics*)
          (started (get-internal-real-time))
-         (*apiserver-request-routed* t))
+         (*apiserver-request-routed* t)
+         (*deprecated-api-request* :none))
     (bt:with-lock-held ((apiserver-request-metrics-lock metrics))
       (if long-running
           (let ((table (apiserver-request-metrics-longrunning metrics)))
             (when (or (gethash long-key table) (< (hash-table-count table) +apiserver-request-series-limit+))
               (incf (gethash long-key table 0))))
           (note-inflight-change kind 1)))
+    (when (first labels) (note-deprecated-builtin-request (third labels) (fourth labels) (fifth labels)))
     (unwind-protect (funcall function)
       (bt:with-lock-held ((apiserver-request-metrics-lock metrics))
         (if long-running
@@ -141,6 +175,13 @@ at PATH, or NIL for anything else."
             (note-inflight-change kind -1)))
       (when (and (first labels) *apiserver-request-routed*)
         (let ((code (hunchentoot:return-code*)))
+          (when (stringp *deprecated-api-request*)
+            (destructuring-bind (group version resource subresource) (subseq labels 2 6)
+              (bt:with-lock-held ((apiserver-request-metrics-lock metrics))
+                (let ((table (apiserver-request-metrics-deprecated metrics))
+                      (key (list group version resource subresource *deprecated-api-request*)))
+                  (when (or (gethash key table) (< (hash-table-count table) +apiserver-request-series-limit+))
+                    (setf (gethash key table) 1))))))
           (ignore-errors
            (record-apiserver-request
             labels code
@@ -187,4 +228,13 @@ at PATH, or NIL for anything else."
        "[STABLE] Counter of apiserver requests broken out for each verb, dry run value, group, version, resource, scope, component, and HTTP response code."
        "counter" (loop for key being the hash-keys of (apiserver-request-metrics-counts metrics) using (hash-value count)
                        collect (list (sorted-labels (cons (cons "code" (car (last key))) (apiserver-label-text (butlast key) t)))
-                                     count))))))
+                                     count)))
+      (write-prometheus-family
+       out "apiserver_requested_deprecated_apis"
+       "[STABLE] Gauge of deprecated APIs that have been requested, broken out by API group, version, resource, subresource, and removed_release."
+       "gauge" (loop for (group version resource subresource removed) being the hash-keys of (apiserver-request-metrics-deprecated metrics)
+                       using (hash-value value)
+                     collect (list (sorted-labels (list (cons "group" group) (cons "removed_release" removed)
+                                                        (cons "resource" resource) (cons "subresource" subresource)
+                                                        (cons "version" version)))
+                                   value))))))
