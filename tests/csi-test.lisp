@@ -1213,3 +1213,74 @@
           (setf calls nil)
           (is (null (gr8s.kubelet::republish-csi-volumes store (list pod) :now 2000)))
           (is (null calls)))))))
+
+;; KEP-4876: a CSINode driver entry may change only its allocatable count, and a driver that
+;; re-registers with a new node ID replaces its entry; nodeAllocatableUpdatePeriodSeconds is at least 10.
+(test csinode-entries-change-only-their-allocatable-count
+  (with-temporary-store (store path)
+    (values path)
+    (flet ((registration (id count)
+             (make-instance 'gr8s.node.v1::csi-driver-registration :name "csi.example.test" :node-id id :max-volumes count))
+           (entry () (aref (gethash "drivers" (gethash "spec" (gr8s.resources::get-core-resource store "csinodes" nil "worker-a"))) 0)))
+      (gr8s.resources::update-node-csi-registrations store "worker-a" (list (registration "n1" 16)))
+      (gr8s.resources::update-node-csi-registrations store "worker-a" (list (registration "n1" 8)))
+      (is (= 8 (gethash "count" (gethash "allocatable" (entry)))))
+      ;; A client can't change a driver's nodeID in place.
+      (handler-case (progn (gr8s.resources::update-core-resource
+                            store "csinodes" nil "worker-a"
+                            (lambda (old)
+                              (let ((copy (gr8s.resources::copy-core-object old)))
+                                (setf (gethash "nodeID" (aref (gethash "drivers" (gethash "spec" copy)) 0)) "other")
+                                copy)))
+                           (fail "nodeID changed in place"))
+        (kubernetes-error (condition) (is (search "field is immutable" (princ-to-string condition)))))
+      ;; The node itself replaces the entry of a driver that re-registered as another node ID.
+      (gr8s.resources::update-node-csi-registrations store "worker-a" (list (registration "n2" 8)))
+      (is (equal "n2" (gethash "nodeID" (entry))))))
+  (with-temporary-store (store path)
+    (values path)
+    (let ((driver (csi-test-driver-object "csi.example.test")))
+      (setf (gethash "nodeAllocatableUpdatePeriodSeconds" (gethash "spec" driver)) 5)
+      (signals kubernetes-error (gr8s.resources::create-core-resource store "csidrivers" driver nil)))))
+
+(test drivers-that-ask-are-asked-again-for-their-volume-count
+  ;; As upstream's kubelet: every nodeAllocatableUpdatePeriodSeconds, and at once when an attach
+  ;; failed with ResourceExhausted, the node calls NodeGetInfo again and reports the new count.
+  (with-temporary-store (store directory)
+    (with-fake-csi-driver (calls directory)
+      (csi-register-fake)
+      (setf (gr8s.kubelet::csi-plugin-refreshed (gr8s.kubelet::csi-plugin-for "csi.example.test")) 1000)
+      (flet ((count-reported () (slot-value (first (gr8s.kubelet::csi-driver-registrations)) 'gr8s.node.v1::max-volumes)))
+        ;; Without a period, nothing is refreshed.
+        (gr8s.resources::create-core-resource store "csidrivers" (csi-test-driver-object "csi.example.test") nil)
+        (is (null (gr8s.kubelet::refresh-csi-plugin-allocatable store :now 5000)))
+        (gr8s.resources::update-core-resource store "csidrivers" nil "csi.example.test"
+                                              (lambda (old)
+                                                (let ((copy (gr8s.resources::copy-core-object old)))
+                                                  (setf (gethash "nodeAllocatableUpdatePeriodSeconds" (gethash "spec" copy)) 60)
+                                                  copy)))
+        (is (null (gr8s.kubelet::refresh-csi-plugin-allocatable store :now 1030)) "not yet due")
+        (is (equal '("csi.example.test") (gr8s.kubelet::refresh-csi-plugin-allocatable store :now 1060)))
+        (is (eq :node-get-info (first (first calls))))
+        (is (= 8 (count-reported)) "the count NodeGetInfo reported")
+        ;; An attach refused with ResourceExhausted refreshes at once.
+        (setf calls nil)
+        (let* ((pod (csi-test-pod "first" "uid-1"))
+               (name (gr8s.resources::volume-attachment-name "csi.example.test" "disk-1" "worker-a")))
+          (gr8s.resources::create-core-resource
+           store "volumeattachments"
+           (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" name)
+                                        "spec" (gr8s.resources::core-object "attacher" "csi.example.test" "nodeName" "worker-a"
+                                                                            "source" (gr8s.resources::core-object "persistentVolumeName" "pv")))
+           nil)
+          (let ((gr8s.resources::*storage-status-write* t))
+            (gr8s.resources::update-core-resource
+             store "volumeattachments" nil name
+             (lambda (old)
+               (let ((copy (gr8s.resources::copy-core-object old)))
+                 (setf (gethash "status" copy)
+                       (gr8s.resources::core-object "attached" nil
+                                                    "attachError" (gr8s.resources::core-object "message" "too many volumes" "errorCode" 8)))
+                 copy))))
+          (signals runtime-error (gr8s.kubelet::materialize-persistent-csi-volume store pod "data" (bound-csi-volume)))
+          (is (equal '(:node-get-info) (csi-operations calls))))))))
