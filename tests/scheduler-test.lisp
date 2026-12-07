@@ -1743,10 +1743,34 @@
       ;; NoExecute rules on gpu-1 and gpu-2: the untolerating consumer goes at once, the other waits.
       (rule "evict-1" "gpu-1" "NoExecute")
       (rule "evict-2" "gpu-2" "NoExecute")
-      (let ((reconciler (gr8s.kubelet::make-reconciler store (make-fake-runtime))))
+      (let ((reconciler (gr8s.kubelet::make-reconciler store (make-fake-runtime)))
+            (gr8s.resources::*device-taint-rule-evictions* (make-hash-table :test #'equal)))
         (gr8s.resources::reconcile-device-taint-evictions reconciler)
         (is-true (deleting-p "first"))
-        (is-false (deleting-p "patient"))))))
+        (is-false (deleting-p "patient"))
+        ;; KEP-5055: each rule reports its EvictionInProgress condition as upstream's controller does.
+        (flet ((condition-of (name)
+                 (find "EvictionInProgress"
+                       (gethash "conditions" (gethash "status" (gr8s.resources::get-core-resource store "devicetaintrules" nil name)
+                                                      (gr8s.resources::core-object))
+                                #())
+                       :test #'equal :key (lambda (condition) (gethash "type" condition)))))
+          (let ((drain (condition-of "drain")) (done (condition-of "evict-1")) (waiting (condition-of "evict-2")))
+            (is (equal '("False" "OtherEffect" "Eviction only happens for the NoExecute effect.")
+                       (and drain (list (gethash "status" drain) (gethash "reason" drain) (gethash "message" drain)))))
+            (is (equal '("False" "Completed" "1 pod evicted since starting the controller.")
+                       (and done (list (gethash "status" done) (gethash "reason" done) (gethash "message" done)))))
+            (is (equal '("True" "PodsPendingEviction" "1 pod needs to be evicted in 1 namespace.")
+                       (and waiting (list (gethash "status" waiting) (gethash "reason" waiting) (gethash "message" waiting)))))
+            (is (eql 1 (and waiting (gethash "observedGeneration" waiting))))
+            (is (stringp (and waiting (gethash "lastTransitionTime" waiting)))))
+          ;; A None rule describes what NoExecute would do, once.
+          (rule "observe" "gpu-1" "None")
+          (gr8s.resources::reconcile-device-taint-rule-statuses store)
+          (let ((observe (condition-of "observe")))
+            (is (equal "NoEffect" (and observe (gethash "reason" observe))))
+            (is (search "1 published device selected. 1 allocated device selected. 0 pods would be evicted in 0 different namespaces if the effect was NoExecute."
+                        (and observe (gethash "message" observe))))))))))
 
 ;; KEP-5004: a Pod's extended resource a DeviceClass provides, and no node advertises, is
 ;; satisfied by DRA devices through a ResourceClaim made for the Pod.
