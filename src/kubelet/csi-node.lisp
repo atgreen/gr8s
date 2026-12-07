@@ -607,7 +607,7 @@ has made or tried, kept until the claim's status shows the new capacity.")
 
 (defvar *csi-volume-expansions-lock* (bt:make-lock "gr8s CSI volume expansions"))
 
-(defparameter +csi-node-resizable-statuses+ '("" "NodeResizePending" "NodeResizeInProgress" "NodeResizeFailed")
+(defparameter +csi-node-resizable-statuses+ '("" "NodeResizePending" "NodeResizeInProgress")
   "The claim allocatedResourceStatuses under which the kubelet grows a volume on the node.")
 
 (defun csi-storage-bytes (quantity)

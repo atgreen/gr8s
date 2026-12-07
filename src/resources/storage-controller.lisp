@@ -534,9 +534,10 @@ requested or target class, which Kubernetes' vac-protection controller also chec
           (storage-claim-consumers-unlocked store claim))))
 
 (defun storage-claim-node-resized (claim capacity error infeasible)
-  "CLAIM's status after the node's expansion to CAPACITY, as the kubelet records it: on success
-the new capacity, without FileSystemResizePending, NodeResizeError or a storage resize status;
-on failure NodeResizeFailed, or NodeResizeInfeasible, and a NodeResizeError condition."
+  "CLAIM's status after the node's expansion to CAPACITY, as upstream's kubelet records it: on
+success the new capacity, without FileSystemResizePending, NodeResizeError or a storage resize
+status; on a failure it will retry, NodeResizeInProgress, and on a final one NodeResizeInfeasible,
+each with a NodeResizeError condition."
   (let* ((status (or (gethash "status" claim) (setf (gethash "status" claim) (core-object))))
          (statuses (gethash "allocatedResourceStatuses" status))
          (conditions (remove-if (lambda (condition)
@@ -553,12 +554,12 @@ on failure NodeResizeFailed, or NodeResizeInfeasible, and a NodeResizeError cond
          (when (zerop (hash-table-count statuses)) (remhash "allocatedResourceStatuses" status))))
       (t
        (setf (gethash "storage" (or statuses (setf (gethash "allocatedResourceStatuses" status) (core-object))))
-             (if infeasible "NodeResizeInfeasible" "NodeResizeFailed"))
+             (if infeasible "NodeResizeInfeasible" "NodeResizeInProgress"))
        (setf conditions (append conditions
                                 (list (core-object "type" "NodeResizeError" "status" "True"
                                                    "lastProbeTime" (current-timestamp)
                                                    "lastTransitionTime" (current-timestamp)
-                                                   "message" (format nil "NodeExpandVolume failed: ~A" error)))))))
+                                                   "message" (format nil "failed to expand pvc with ~A" error)))))))
     (if conditions
         (setf (gethash "conditions" status) (coerce conditions 'vector))
         (remhash "conditions" status))
@@ -585,7 +586,9 @@ that claim, which a Pod on the node uses; one the claim already shows changes no
                           (shown (gethash "storage" (gethash "capacity" status (core-object))))
                           (resize (gethash "storage" (gethash "allocatedResourceStatuses" status (core-object)))))
                      (unless (if error
-                                 (equal resize (if infeasible "NodeResizeInfeasible" "NodeResizeFailed"))
+                                 (and (equal resize (if infeasible "NodeResizeInfeasible" "NodeResizeInProgress"))
+                                      (find "NodeResizeError" (gethash "conditions" status #()) :test #'equal
+                                            :key (lambda (condition) (gethash "type" condition))))
                                  (and shown (>= (storage-quantity shown "capacity") (storage-quantity capacity "capacity"))))
                        (let ((*storage-status-write* t))
                          (update-core-resource store "persistentvolumeclaims" (gethash "namespace" ref) (gethash "name" ref)
