@@ -799,6 +799,11 @@ lastHeartbeatTime: renewing the lease must not change the object clients see."
                               (node-record-runtime-handlers node))))
                  (when (node-record-volumes-in-use node)
                    (setf (gethash "volumesInUse" status) (coerce (node-record-volumes-in-use node) 'vector)))
+                 ;; KEP-3756: the volumes attached to it, as upstream's attach/detach controller reports them.
+                 (when (gr8s.model::node-record-volumes-attached node)
+                   (setf (gethash "volumesAttached" status)
+                         (map 'vector (lambda (entry) (core-object "name" (first entry) "devicePath" (second entry)))
+                              (gr8s.model::node-record-volumes-attached node))))
                  ;; KEP-5328: what its agent implements of upstream's node feature registry.
                  (when (gr8s.model::node-record-declared-features node)
                    (setf (gethash "declaredFeatures" status)

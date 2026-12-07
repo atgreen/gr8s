@@ -255,7 +255,9 @@ work list is: security, then silent misbehaviour, then completeness and observab
 | G28 | [740](https://kep.k8s.io/740) | External token signer: abstract socket names and ES512 keys | `src/resources/external-jwt-signer.lisp`, `src/protocol/grpc-unix.lisp` | S | done |
 | G29 | [2485](https://kep.k8s.io/2485) | CSI `SINGLE_NODE_SINGLE_WRITER` for ReadWriteOncePod | `src/kubelet/csi-node.lisp` | S | done |
 | G30 | [3960](https://kep.k8s.io/3960) | An interruptible sleep hook | `src/kubelet/container-hooks.lisp` | S | done |
-| G31 | [3756](https://kep.k8s.io/3756) | Find mounts the agent's records don't know after a lost store | `src/kubelet/` | M | open |
+| G31 | [3756](https://kep.k8s.io/3756) | Find mounts the agent's records don't know after a lost store | `src/kubelet/` | M | split into G31a and G31b |
+| G31a | [3756](https://kep.k8s.io/3756) | Node `status.volumesAttached` from the attached VolumeAttachments | `src/controllers/scheduler.lisp` | S | done |
+| G31b | [3756](https://kep.k8s.io/3756) | Find and clean up volume mounts under the kubelet root that the agent's records don't know, after a lost store | `src/kubelet/` | M | open |
 | G32 | [647](https://kep.k8s.io/647) | API server child spans (storage, admission, authorization) and trace context to webhooks and aggregated APIs | `src/otel/`, `src/apiserver/` | M | open |
 | G33 | [2831](https://kep.k8s.io/2831) | Kubelet HTTP server spans and `syncTerminatedPod` | `src/otel/`, `src/apiserver/kubelet-server.lisp` | S | open |
 | G34 | [1693](https://kep.k8s.io/1693), [3466](https://kep.k8s.io/3466), [3695](https://kep.k8s.io/3695) | Metrics: `apiserver_requested_deprecated_apis`, the kubelet's `/metrics/slis`, `pod_resources_endpoint_*` | `src/apiserver/` | S | open |
@@ -747,7 +749,7 @@ Not counted here:
 
 | KEP | Title | Evidence | What is missing |
 |---|---|---|---|
-| [3756](https://kep.k8s.io/3756) | Volume reconstruction after a kubelet restart | Replaced by durable records: the agent keeps its Pods and per-volume records (CSI `vol_data.json`) and cleans up from them after a restart (`cleanup-pod-volumes`). **Tests:** `csi-test.lisp` `the-last-pod-using-a-volume-unstages-it`; `agent-runtime-test.lisp`. | Mounts the records don't know (a lost store) are never found. Nodes report `status.volumesInUse` and `reconcile-volume-attachments` holds a detach until the node has unmounted the volume (`volume-attachment-detach-held-p`; `csi-test.lisp` `attachments-wait-for-the-node-to-stop-using-the-volume`), but `status.volumesAttached` isn't filled in. |
+| [3756](https://kep.k8s.io/3756) | Volume reconstruction after a kubelet restart | Replaced by durable records: the agent keeps its Pods and per-volume records (CSI `vol_data.json`) and cleans up from them after a restart (`cleanup-pod-volumes`). **Tests:** `csi-test.lisp` `the-last-pod-using-a-volume-unstages-it`; `agent-runtime-test.lisp`. Nodes report `status.volumesInUse`, and `reconcile-volume-attachments` holds a detach until the node has unmounted the volume (`volume-attachment-detach-held-p`; `csi-test.lisp` `attachments-wait-for-the-node-to-stop-using-the-volume`); `status.volumesAttached` lists the CSI volumes attached to the node, as upstream's attach/detach controller keeps it (`reconcile-node-volumes-attached`; `nodes-report-their-attached-volumes`). | Mounts the records don't know (a lost store) are never found (G31b). |
 
 ### Not applicable
 

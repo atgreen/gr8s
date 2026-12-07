@@ -36,6 +36,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- A Node's `status.volumesAttached` lists the CSI volumes attached to it, as upstream's attach/detach controller keeps it (KEP-3756). Each entry is named `kubernetes.io/csi/DRIVER^HANDLE`, and the list is recomputed from the VolumeAttachments that report the volume attached.
 - `--service-account-signing-endpoint` takes an abstract Unix socket, `@name`, as upstream does (KEP-740). An external signer's P-521 keys verify ES512 tokens and are published as P-521 keys in the OIDC JWKS. External OIDC issuers' P-521 keys verify ES512 tokens too.
 - `gr8s serve` and `gr8s agent` take `--fail-swap-on true`, which refuses to start a node that has swap, with upstream's message (KEP-2400). The default stays `false`, because `NoSwap` already gives containers no swap.
 - `gr8s serve` and `gr8s agent` take `--memory-manager-policy` and `--reserved-memory` (KEP-1769). `--memory-manager-policy None` leaves memory unpinned while CPUs and devices still align. `Static`, the default, pins memory as before. `--reserved-memory 0:memory=1Gi,hugepages-2Mi=64Mi;1:memory=1Gi`, in upstream's format, keeps memory and hugepages on each NUMA node for the system.
