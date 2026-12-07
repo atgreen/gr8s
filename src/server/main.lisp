@@ -598,9 +598,8 @@ a node with swap, as upstream's kubelet refuses one."
                       (setf (getf options :admission-control-config-file) value))
                      ((string= option "--tracing-config-file")
                       (setf (getf options :tracing-config-file) value))
+                     ;; A Unix socket path, or @name for an abstract socket, as upstream takes it.
                      ((string= option "--service-account-signing-endpoint")
-                      (when (uiop:string-prefix-p "@" value)
-                        (error "--service-account-signing-endpoint must be a Unix socket path; abstract sockets aren't supported"))
                       (setf (getf options :service-account-signing-endpoint) value))
                      ((string= option "--image-credential-provider-config")
                       (setf (getf options :image-credential-provider-config) value))

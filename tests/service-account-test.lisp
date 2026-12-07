@@ -868,3 +868,87 @@
       (is (search "bad signing algorithm" (refused (external-signer-test-header "HS256" "k"))))
       (is (search "unknown field" (refused (gr8s.resources::jwt-json-segment
                                             (gr8s.resources::core-object "alg" "RS256" "kid" "k" "typ" "JWT" "x5c" #()))))))))
+
+(defun abstract-socket-proxy (name target)
+  "Listen on the abstract Unix socket NAME and relay each connection to the socket file TARGET.
+Returns the listener; closing it stops the proxy."
+  (let ((listener (make-instance 'sb-bsd-sockets:local-abstract-socket :type :stream)))
+    (sb-bsd-sockets:socket-bind listener name)
+    (sb-bsd-sockets:socket-listen listener 8)
+    (flet ((pump (from to)
+             (let ((buffer (make-array 16384 :element-type '(unsigned-byte 8))))
+               (ignore-errors
+                (loop (multiple-value-bind (data length) (sb-bsd-sockets:socket-receive from buffer nil)
+                        (declare (ignore data))
+                        (when (or (null length) (zerop length)) (return))
+                        (sb-bsd-sockets:socket-send to buffer length))))
+               (ignore-errors (sb-bsd-sockets:socket-close to)))))
+      (bt:make-thread
+       (lambda ()
+         (ignore-errors
+          (loop (let ((client (sb-bsd-sockets:socket-accept listener))
+                      (upstream (make-instance 'sb-bsd-sockets:local-socket :type :stream)))
+                  (sb-bsd-sockets:socket-connect upstream target)
+                  (bt:make-thread (lambda () (pump client upstream)) :name "abstract proxy up")
+                  (bt:make-thread (lambda () (pump upstream client)) :name "abstract proxy down")))))
+       :name "abstract proxy"))
+    listener))
+
+;; KEP-740: the signing endpoint may be an abstract socket, @name, and the signer's keys may be
+;; P-521, signing ES512, as upstream allows both.
+(test an-es512-external-signer-is-reached-by-an-abstract-socket
+  (with-temporary-store (store path)
+    (multiple-value-bind (private public) (ironclad:generate-key-pair :secp521r1)
+      (let* ((socket (namestring (merge-pathnames "signer.sock" path)))
+             (name (format nil "gr8s-test-signer-~36R" (random (expt 36 8) (make-random-state t))))
+             (server (gr8s.kubelet::start-local-resource-server
+                      socket
+                      (lambda (server)
+                        (gr8s.externaljwt.v1::register-external-jwt-signer-service
+                         server
+                         :sign-handler
+                         (lambda (request context)
+                           (declare (ignore context))
+                           (let* ((header (external-signer-test-header "ES512" "p521"))
+                                  (signed (concatenate 'string header "." (gr8s.externaljwt.v1::claims request))))
+                             (make-instance 'gr8s.externaljwt.v1::sign-jwt-response
+                                            :header header
+                                            :signature (gr8s.resources::base64url-encode
+                                                        (ironclad:sign-message
+                                                         private (ironclad:digest-sequence
+                                                                  :sha512 (trivial-utf-8:string-to-utf-8-bytes signed)))))))
+                         :fetch-keys-handler
+                         (lambda (request context)
+                           (declare (ignore request context))
+                           (make-instance 'gr8s.externaljwt.v1::fetch-keys-response
+                                          :keys (list (make-instance 'gr8s.externaljwt.v1::key
+                                                                     :key-id "p521"
+                                                                     :key (pure-tls/acme::encode-sequence
+                                                                           (pure-tls/acme::encode-sequence
+                                                                            (pure-tls/acme::encode-oid pure-tls/acme::*oid-ec-public-key*)
+                                                                            (pure-tls/acme::encode-oid '(1 3 132 0 35)))
+                                                                           (pure-tls/acme::encode-bit-string
+                                                                            (getf (ironclad:destructure-public-key public) :y)))))
+                                          :refresh-hint-seconds 60))
+                         :metadata-handler
+                         (lambda (request context)
+                           (declare (ignore request context))
+                           (make-instance 'gr8s.externaljwt.v1::metadata-response :max-token-expiration-seconds 3600))))))
+             (proxy (abstract-socket-proxy name socket)))
+        (unwind-protect
+             (progn
+               (gr8s.resources::configure-external-jwt-signer (concatenate 'string "@" name))
+               (let ((account (gr8s.resources::create-core-resource
+                               store "serviceaccounts"
+                               (gr8s.resources::core-object "metadata" (gr8s.resources::core-object "name" "builder"))
+                               "default")))
+                 (let ((claims (gr8s.resources::verify-service-account-jwt-signature
+                                store (gr8s.resources::mint-service-account-token store account))))
+                   (is (equal "system:serviceaccount:default:builder" (and claims (gethash "sub" claims))))))
+               (is (equal '("ES512") (gr8s.resources::external-jwt-signing-algorithms)))
+               (let ((key (aref (gethash "keys" (gr8s.resources::service-account-jwks-object store)) 0)))
+                 (is (equal "P-521" (gethash "crv" key)))
+                 (is (= 66 (length (gr8s.resources::base64url-decode (gethash "x" key)))))))
+          (gr8s.resources::configure-external-jwt-signer nil)
+          (ignore-errors (sb-bsd-sockets:socket-close proxy))
+          (gr8s.kubelet::stop-local-resource-server server))))))

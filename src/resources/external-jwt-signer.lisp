@@ -42,8 +42,8 @@
       (ag-grpc:channel-close channel))))
 
 (defun spki-der-public-key (der)
-  "The JWK-PUBLIC-KEY form of a PKIX SubjectPublicKeyInfo DER key: (:rsa n e), (:ec256 point) or
-(:ec384 point); NIL for one of another kind."
+  "The JWK-PUBLIC-KEY form of a PKIX SubjectPublicKeyInfo DER key: (:rsa n e), (:ec256 point),
+(:ec384 point) or (:ec521 point); NIL for one of another kind."
   (let* ((spki (pure-tls::parse-subject-public-key-info (pure-tls::parse-der (coerce der '(simple-array (unsigned-byte 8) (*))))))
          (algorithm (getf spki :algorithm))
          (bits (getf spki :public-key)))
@@ -52,7 +52,8 @@
        (let ((parts (pure-tls::asn1-children (pure-tls::parse-der (coerce bits '(simple-array (unsigned-byte 8) (*)))))))
          (list :rsa (pure-tls::asn1-node-value (first parts)) (pure-tls::asn1-node-value (second parts)))))
       (:prime256v1 (list :ec256 (coerce bits '(vector (unsigned-byte 8)))))
-      (:secp384r1 (list :ec384 (coerce bits '(vector (unsigned-byte 8))))))))
+      (:secp384r1 (list :ec384 (coerce bits '(vector (unsigned-byte 8)))))
+      (:secp521r1 (list :ec521 (coerce bits '(vector (unsigned-byte 8))))))))
 
 (defun fetch-external-jwt-keys ()
   "Fetch the external signer's public keys and refresh hint. Call with the lock held."
@@ -136,7 +137,7 @@ JWT, a kid of at most 1KB, an algorithm it allows, and a key not excluded from O
           (ignore-errors (com.inuoe.jzon:parse (base64url-decode (second parts)))))))))
 
 (defun external-jwt-key-algorithm (key)
-  (case (first key) (:rsa "RS256") (:ec256 "ES256") (:ec384 "ES384")))
+  (case (first key) (:rsa "RS256") (:ec256 "ES256") (:ec384 "ES384") (:ec521 "ES512")))
 
 (defun external-jwt-jwks-object ()
   "The JWKS of the external signer's keys that may be discovered, in key-id order."
@@ -149,8 +150,8 @@ JWT, a kid of at most 1KB, an algorithm it allows, and a key not excluded from O
                         (core-object "use" "sig" "kty" "RSA" "alg" "RS256" "kid" kid
                                      "n" (base64url-encode (ironclad:integer-to-octets (second key)))
                                      "e" (base64url-encode (ironclad:integer-to-octets (third key))))
-                        (let* ((point (second key)) (size (if (eq :ec256 (first key)) 32 48)))
-                          (core-object "use" "sig" "kty" "EC" "crv" (if (= size 32) "P-256" "P-384")
+                        (let* ((point (second key)) (size (ecase (first key) (:ec256 32) (:ec384 48) (:ec521 66))))
+                          (core-object "use" "sig" "kty" "EC" "crv" (ecase size (32 "P-256") (48 "P-384") (66 "P-521"))
                                        "alg" (external-jwt-key-algorithm key) "kid" kid
                                        "x" (base64url-encode (subseq point 1 (1+ size)))
                                        "y" (base64url-encode (subseq point (1+ size) (1+ (* 2 size))))))))
