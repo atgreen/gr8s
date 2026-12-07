@@ -1154,3 +1154,21 @@
                                      :test #'equal :key (lambda (condition) (gethash "type" condition)))))
                 (is (equal "Error" (and condition (gethash "reason" condition))))
                 (is (search "cgroup busy" (gethash "message" condition "")))))))))))
+
+;; KEP-3960: a sleep action ends early when its hook is cancelled, as upstream's kubelet cancels
+;; it with the hook's context when the grace period is cut or runs out.
+(test a-sleep-hook-is-interruptible
+  (let ((handler (gr8s.resources::core-object "sleep" (gr8s.resources::core-object "seconds" 30)))
+        (stop nil))
+    (let ((started (get-internal-real-time))
+          (thread (bt:make-thread (lambda () (sleep 0.3) (setf stop t)))))
+      (multiple-value-bind (success message)
+          (gr8s.kubelet::run-container-hook nil nil "id" "" handler (lambda () stop))
+        (is-true success)
+        (is (equal "sleep interrupted" message))
+        (is (< (/ (- (get-internal-real-time) started) internal-time-units-per-second) 5) "well short of 30s"))
+      (bt:join-thread thread))
+    (multiple-value-bind (success message)
+        (gr8s.kubelet::run-container-hook nil nil "id" "" (gr8s.resources::core-object "sleep" (gr8s.resources::core-object "seconds" 0)))
+      (is-true success)
+      (is (equal "slept" message)))))

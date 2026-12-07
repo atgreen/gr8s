@@ -80,8 +80,18 @@
   (let ((lifecycle (gethash "lifecycle" object)))
     (and lifecycle (gethash kind lifecycle))))
 
-(defun run-container-hook (runtime container container-id pod-ip handler)
-  "Run HANDLER once against the exact attempt, returning success and a message."
+(defun interruptible-sleep (seconds stop-p)
+  "Sleep SECONDS, returning early, true, once STOP-P says to; NIL after the whole sleep."
+  (let ((end (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
+    (loop
+      (when (and stop-p (funcall stop-p)) (return t))
+      (let ((left (/ (- end (get-internal-real-time)) internal-time-units-per-second)))
+        (unless (plusp left) (return nil))
+        (sleep (min left 1/10))))))
+
+(defun run-container-hook (runtime container container-id pod-ip handler &optional stop-p)
+  "Run HANDLER once against the exact attempt, returning success and a message. A sleep action
+ends early once STOP-P says to, as upstream's kubelet cancels it with the hook's context (KEP-3960)."
   (handler-case
       (cond
         ((gethash "exec" handler)
@@ -98,8 +108,9 @@
            (sb-sys:with-deadline (:seconds 30)
              (run-http-container-probe action (if (equal "" host) pod-ip host) port 30))))
         ((gethash "sleep" handler)
-         (sleep (gethash "seconds" (gethash "sleep" handler)))
-         (values t "slept"))
+         (if (interruptible-sleep (gethash "seconds" (gethash "sleep" handler)) stop-p)
+             (values t "sleep interrupted")
+             (values t "slept")))
         (t (values nil "lifecycle handler has no action")))
     (sb-sys:deadline-timeout (condition) (values nil (princ-to-string condition)))
     (error (condition) (values nil (princ-to-string condition)))))
@@ -191,7 +202,9 @@
       (let ((thread (bt:make-thread
                      (lambda ()
                        (multiple-value-bind (success message)
-                           (run-container-hook runtime container (cri-container-info-id info) address handler)
+                           (run-container-hook runtime container (cri-container-info-id info) address handler
+                                               ;; A sleep ends when the grace is cut or runs out.
+                                               (lambda () (or cancelled (not (plusp (- deadline (funcall *pod-deletion-clock*)))))))
                          (unless success
                            (record-container-lifecycle-event
                             runtime (pod-uid pod) (cri-container-info-name info) (cri-container-info-id info)
