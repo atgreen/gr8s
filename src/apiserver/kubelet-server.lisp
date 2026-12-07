@@ -367,7 +367,12 @@ own subresource and fall back to proxy; /stats and /metrics have only theirs."
    (states-function :initarg :states-function :initform (lambda () (values 0 nil)) :reader kubelet-acceptor-states-function)
    (network-metrics-function :initarg :network-metrics-function :initform (constantly "")
                              :reader kubelet-acceptor-network-metrics-function)
-   (volumes-function :initarg :volumes-function :initform (constantly nil) :reader kubelet-acceptor-volumes-function))
+   (volumes-function :initarg :volumes-function :initform (constantly nil) :reader kubelet-acceptor-volumes-function)
+   ;; KEP-2862: /pods, /runningpods and /configz, which fine-grained authorization guards.
+   (pods-function :initarg :pods-function :initform (constantly nil) :reader kubelet-acceptor-pods-function)
+   (running-pods-function :initarg :running-pods-function :initform (constantly nil)
+                          :reader kubelet-acceptor-running-pods-function)
+   (config :initarg :config :initform nil :reader kubelet-acceptor-config))
   (:documentation "Serve a node's kubelet endpoints to authenticated, authorized callers over TLS.")
   (:default-initargs
    :taskmaster (make-instance 'hunchentoot:one-thread-per-connection-taskmaster :max-thread-count 64
@@ -772,11 +777,50 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
             "application/json")
          (error (condition)
            (kubelet-text-response 500 (format nil "Internal Error: failed to get node info: ~A~%" condition))))))
+    ;; As upstream's kubelet: the Pods bound to this node, as the API has them; the Pods its runtime
+    ;; is running, as names, UIDs and containers; and its configuration under "kubeletconfig".
+    ((and (equal path "/pods") (member method '(:get :head)))
+     (kubelet-text-response 200 (com.inuoe.jzon:stringify (kubelet-pod-list (funcall (kubelet-acceptor-pods-function acceptor))))
+                            "application/json"))
+    ((and (equal path "/runningpods") (member method '(:get :head)))
+     (kubelet-text-response 200 (com.inuoe.jzon:stringify
+                                 (kubelet-pod-list (funcall (kubelet-acceptor-running-pods-function acceptor))))
+                            "application/json"))
+    ((and (equal path "/configz") (member method '(:get :head)))
+     (kubelet-text-response 200 (com.inuoe.jzon:stringify
+                                 (core-object "kubeletconfig" (or (kubelet-acceptor-config acceptor) (core-object))))
+                            "application/json"))
     ;; The kubelet's log and sync-loop health checks report ok while it runs, as /healthz does.
     ((and (member path '("/healthz" "/healthz/ping" "/healthz/log" "/healthz/syncloop") :test #'equal)
           (member method '(:get :head)))
      (kubelet-text-response 200 "ok"))
     (t (kubelet-text-response 404 (format nil "404 page not found~%")))))
+
+(defun kubelet-pod-list (pods)
+  "A v1 PodList of the Pod objects PODS, as the kubelet's /pods and /runningpods answer."
+  (core-object "kind" "PodList" "apiVersion" "v1" "metadata" (core-object) "items" (coerce pods 'vector)))
+
+(defun kubelet-running-pod-objects (stats-pods spec-for)
+  "The Pods a runtime runs, from STATS-PODS (KUBELET-POD-STATS), as upstream's runningpods shows
+them: name, namespace and UID, and each running container's name and, where SPEC-FOR (a function
+of a UID) knows the Pod, image."
+  (loop for pod in stats-pods
+        for spec = (funcall spec-for (gr8s.kubelet::kubelet-pod-stats-uid pod))
+        collect (core-object
+                 "metadata" (core-object "name" (gr8s.kubelet::kubelet-pod-stats-name pod) "namespace" (gr8s.kubelet::kubelet-pod-stats-namespace pod)
+                                         "uid" (gr8s.kubelet::kubelet-pod-stats-uid pod))
+                 "spec" (core-object
+                         "containers"
+                         (coerce (loop for container in (gr8s.kubelet::kubelet-pod-stats-containers pod)
+                                       for name = (gr8s.kubelet::kubelet-container-stats-name container)
+                                       for declared = (and spec (find name (concatenate 'vector (gethash "initContainers" spec #())
+                                                                                        (gethash "containers" spec #()))
+                                                                      :test #'equal :key (lambda (c) (gethash "name" c))))
+                                       collect (if declared
+                                                   (core-object "name" name "image" (gethash "image" declared ""))
+                                                   (core-object "name" name)))
+                                 'vector))
+                 "status" (core-object))))
 
 (defmethod hunchentoot:acceptor-dispatch-request ((acceptor kubelet-acceptor) request)
   "Authenticate, authorize as the kubelet's filter does, then serve the endpoint."
@@ -801,7 +845,8 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
                                   node-name auth stats-function (cadvisor-function (constantly nil))
                                   (states-function (lambda () (values 0 nil))) (probes-function (constantly nil))
                                   (network-metrics-function (constantly ""))
-                                  (volumes-function (constantly nil)))
+                                  (volumes-function (constantly nil))
+                                  (pods-function (constantly nil)) (running-pods-function (constantly nil)) config)
   "Start serving NODE-NAME's kubelet endpoints. STATS-FUNCTION returns a fresh KUBELET-NODE-STATS."
   (hunchentoot:start
    (make-instance 'kubelet-acceptor :address address :port port
@@ -812,6 +857,8 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
                                     :cadvisor-function cadvisor-function :states-function states-function
                                     :network-metrics-function network-metrics-function
                                     :probes-function probes-function :volumes-function volumes-function
+                                    :pods-function pods-function :running-pods-function running-pods-function
+                                    :config config
                                     :access-log-destination nil :message-log-destination *error-output*)))
 
 (defun stop-kubelet-server (server)
@@ -856,6 +903,35 @@ sorted HTML listing, a file as itself, and a directory named without its trailin
 
 ;;; The agent side
 
+(defun agent-kubelet-runtime-store (runtime)
+  "The store RUNTIME keeps the node's Pods in, or NIL."
+  (and (typep runtime 'containerd-runtime) (gr8s.runtime.containerd:containerd-runtime-resource-store runtime)))
+
+(defun agent-kubelet-pod-objects (runtime node-name)
+  "The Pods bound to NODE-NAME as the node holds them, each with the status it last observed."
+  (let ((store (agent-kubelet-runtime-store runtime)))
+    (when store
+      (loop for pod in (list-pods store)
+            when (equal node-name (pod-node-name pod))
+              collect (let ((object (copy-core-object (pod-to-object pod)))
+                            (status (with-store-lock (store)
+                                      (gethash (pod-uid pod) (pod-store-pod-observed-statuses store)))))
+                        (when (hash-table-p status) (setf (gethash "status" object) (copy-core-object status)))
+                        object)))))
+
+(defun agent-kubelet-configuration (options port)
+  "The parts of a KubeletConfiguration the agent's OPTIONS settle, as /configz shows them."
+  (core-object "enableServer" t "port" port "readOnlyPort" 0
+               "authentication" (core-object "anonymous" (core-object "enabled" nil)
+                                             "webhook" (core-object "enabled" t)
+                                             "x509" (core-object "clientCAFile" "ca.crt"))
+               "authorization" (core-object "mode" "Webhook")
+               "serializeImagePulls" (if (eq nil (getf options :serialize-image-pulls t)) nil t)
+               "seccompDefault" (and (getf options :seccomp-default) t)
+               "cpuManagerPolicy" (or (getf options :cpu-manager-policy) "none")
+               "topologyManagerPolicy" (or (getf options :topology-manager-policy) "none")
+               "memorySwap" (core-object "swapBehavior" (or (getf options :memory-swap-behavior) "NoSwap"))))
+
 (defun start-agent-kubelet-server (options node-name runtime &key (network-metrics-function (constantly "")))
   "Start the agent's kubelet listener on OPTIONS' :listener-address (every address unless
 serve says otherwise) when OPTIONS give it a port and its credentials exist, returning it,
@@ -890,7 +966,17 @@ or NIL. A port another process holds leaves the node without one, as reported."
                  :network-metrics-function network-metrics-function
                  :volumes-function (lambda () (runtime-claim-volume-paths runtime))
                  :probes-function (lambda () (and (typep runtime 'containerd-runtime)
-                                                  (containerd-runtime-probes runtime))))))
+                                                  (containerd-runtime-probes runtime)))
+                 :pods-function (lambda () (agent-kubelet-pod-objects runtime node-name))
+                 :running-pods-function
+                 (lambda ()
+                   (let ((store (agent-kubelet-runtime-store runtime)))
+                     (kubelet-running-pod-objects
+                      (gr8s.kubelet::runtime-kubelet-pod-stats runtime)
+                      (lambda (uid)
+                        (let ((pod (and store (find uid (list-pods store) :key #'pod-uid :test #'equal))))
+                          (and pod (gethash "spec" (pod-to-object pod))))))))
+                 :config (agent-kubelet-configuration options port))))
           (error (condition)
             (format *error-output* "gr8s kubelet endpoints on port ~D are unavailable: ~A~%" port condition)
             nil))))))

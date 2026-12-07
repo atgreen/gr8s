@@ -458,3 +458,50 @@ case-insensitive scheme matching."
             (setf gr8s.apiserver::*kubelet-log-directory* (first saved)
                   gr8s.apiserver::*kubelet-journalctl* (second saved)
                   gr8s.apiserver::*kubelet-enable-system-log-query* (third saved))))))))
+
+;; KEP-2862: /pods, /runningpods and /configz, which fine-grained authorization guards, are served
+;; as upstream's kubelet serves them, not 404.
+(test kubelet-serves-pods-running-pods-and-configz
+  (with-kubelet-test-pki (pki directory)
+    (gr8s.apiserver::issue-kubelet-credentials pki directory "node-a" '("127.0.0.1"))
+    (multiple-value-bind (certificate key) (gr8s.apiserver::kubelet-credential-paths directory)
+      (let* ((pod (gr8s.resources::core-object
+                   "apiVersion" "v1" "kind" "Pod"
+                   "metadata" (gr8s.resources::core-object "name" "web" "namespace" "default" "uid" "pod-uid")
+                   "spec" (gr8s.resources::core-object "nodeName" "node-a"
+                                                       "containers" (vector (gr8s.resources::core-object "name" "app" "image" "nginx")))
+                   "status" (gr8s.resources::core-object "phase" "Running")))
+             (server (gr8s.apiserver::start-kubelet-server
+                      :address "127.0.0.1" :port 0 :certificate certificate :key key :node-name "node-a"
+                      :auth (gr8s.apiserver::make-kubelet-auth :client-ca (gr8s.security::cluster-pki-ca-certificate pki)
+                                                               :review (kubelet-test-review (list nil)))
+                      :stats-function #'kubelet-test-node-stats
+                      :pods-function (lambda () (list pod))
+                      :running-pods-function
+                      (lambda ()
+                        (gr8s.apiserver::kubelet-running-pod-objects
+                         (gr8s.kubelet::kubelet-node-stats-pods (kubelet-test-node-stats))
+                         (lambda (uid) (declare (ignore uid)) (gethash "spec" pod))))
+                      :config (gr8s.apiserver::agent-kubelet-configuration '(:seccomp-default t) 10250)))
+             (port (hunchentoot:acceptor-port server)))
+        (unwind-protect
+             (multiple-value-bind (client client-key) (gr8s.apiserver::ensure-apiserver-kubelet-client-credentials pki)
+               (flet ((get-json (path)
+                        (multiple-value-bind (code text type) (kubelet-test-get pki port path :client (list client client-key))
+                          (is (= 200 code) "~A: ~A" path text)
+                          (is (equal "application/json" type))
+                          (com.inuoe.jzon:parse text))))
+                 (let ((pods (get-json "/pods")))
+                   (is (equal "PodList" (gethash "kind" pods)))
+                   (is (equal "web" (gr8s.apiserver::table-get (aref (gethash "items" pods) 0) "metadata" "name")))
+                   (is (equal "Running" (gr8s.apiserver::table-get (aref (gethash "items" pods) 0) "status" "phase"))))
+                 (let* ((running (get-json "/runningpods"))
+                        (item (aref (gethash "items" running) 0)))
+                   (is (equal "PodList" (gethash "kind" running)))
+                   (is (equal "web" (gr8s.apiserver::table-get item "metadata" "name")))
+                   (is (equal "app" (gethash "name" (aref (gr8s.apiserver::table-get item "spec" "containers") 0)))))
+                 (let ((config (gethash "kubeletconfig" (get-json "/configz"))))
+                   (is (= 10250 (gethash "port" config)))
+                   (is (eq t (gethash "seccompDefault" config)))
+                   (is (equal "Webhook" (gr8s.apiserver::table-get config "authorization" "mode"))))))
+          (gr8s.apiserver::stop-kubelet-server server))))))

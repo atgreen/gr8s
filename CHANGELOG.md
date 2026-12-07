@@ -32,6 +32,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Added
 
+- The kubelet endpoint serves `/pods`, `/runningpods` and `/configz` to authorized callers, as upstream's kubelet does (KEP-2862). `/pods` lists the Pods bound to the node with their observed status, `/runningpods` lists the Pods and containers the runtime is running, and `/configz` shows the node's kubelet settings under `kubeletconfig`. Before, all three answered 404 after authorization.
 - ResourceQuota takes the `VolumeAttributesClass` scope (KEP-3751). In `scopes` or `scopeSelector`, with In, NotIn, Exists or DoesNotExist, it counts the claims that refer to a class in their spec, as their current class, or as the target of a modification, as upstream's evaluator does. It may be used only with claim resources.
 - Server-side apply works on a CertificateSigningRequest's `/status` and `/approval` and on a CustomResourceDefinition's `/status`, owning what it declares under that subresource (KEP-555). Other writes to those subresources now record their field manager. Applies to custom resources' `/status` and `/scale` now use the resource's schema to merge lists; before, it was silently ignored.
 - Server-side apply works on `resourcequotas/status` and `nodes/status` (KEP-555). A ResourceQuota status apply owns the fields it declares under subresource `status`, and other status writes record their field manager. A Node status apply merges what it declares. Before, both answered 415.
