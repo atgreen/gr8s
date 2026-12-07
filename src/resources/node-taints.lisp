@@ -270,6 +270,114 @@ driver, pool and device, each when set, all name it. RULES saves reading them ag
               (when (integerp limit)
                 (setf seconds (if seconds (min seconds (max 0 limit)) (max 0 limit)))))))))))
 
+(defvar *device-taint-rule-evictions* (make-hash-table :test #'equal)
+  "How many Pods each DeviceTaintRule, by UID, has had evicted since this controller started.")
+
+(defparameter +device-taint-rule-status-seconds+ 10
+  "The shortest time between DeviceTaintRule status updates of one generation, as upstream's.")
+
+(defun device-taint-rule-selects-p (rule driver pool device)
+  "Whether RULE's deviceSelector names DRIVER's DEVICE in POOL."
+  (let ((selector (gethash "deviceSelector" (gethash "spec" rule (core-object)) (core-object))))
+    (loop for (field value) in (list (list "driver" driver) (list "pool" pool) (list "device" device))
+          always (let ((wanted (gethash field selector)))
+                   (or (member wanted '(nil null "") :test #'equal) (equal wanted value))))))
+
+(defun device-taint-rule-pending (store rule)
+  "(values pods namespaces allocated) for RULE: the Pods still to go because a claim they use has
+a device RULE selects whose taint, as NoExecute, they don't tolerate; their namespaces; and the
+allocated devices RULE selects."
+  (let ((pods '()) (namespaces '()) (allocated 0)
+        (taint (let ((copy (copy-core-object (gethash "taint" (gethash "spec" rule (core-object)) (core-object)))))
+                 (setf (gethash "effect" copy) "NoExecute") copy)))
+    (dolist (claim (list-core-resources store "resourceclaims"))
+      (let* ((status (gethash "status" claim (core-object)))
+             (results (gethash "results" (gethash "devices" (gethash "allocation" status (core-object)) (core-object)) #()))
+             (namespace (gethash "namespace" (gethash "metadata" claim))))
+        (loop for result across results
+              when (device-taint-rule-selects-p rule (gethash "driver" result) (gethash "pool" result) (gethash "device" result))
+                do (incf allocated)
+                   (when (no-execute-toleration-seconds (claim-request-tolerations claim (gethash "request" result ""))
+                                                        (list taint))
+                     (loop for consumer across (gethash "reservedFor" status #())
+                           when (equal "pods" (gethash "resource" consumer))
+                             do (let ((pod (ignore-errors (get-pod store namespace (gethash "name" consumer)))))
+                                  (when (and pod (equal (pod-uid pod) (gethash "uid" consumer)) (not (deletion-requested-p pod)))
+                                    (pushnew (pod-uid pod) pods :test #'equal)
+                                    (pushnew namespace namespaces :test #'equal))))))))
+    (values (length pods) (length namespaces) allocated)))
+
+(defun device-taint-rule-published-devices (store rule)
+  "How many devices published in ResourceSlices RULE selects."
+  (loop for slice in (list-core-resources store "resourceslices")
+        for spec = (gethash "spec" slice (core-object))
+        sum (loop for entry across (gethash "devices" spec #())
+                  count (device-taint-rule-selects-p rule (gethash "driver" spec)
+                                                     (gethash "name" (gethash "pool" spec (core-object)))
+                                                     (gethash "name" entry)))))
+
+(defun device-taint-rule-condition (store rule)
+  "Upstream's EvictionInProgress condition for RULE, without its lastTransitionTime (KEP-5055)."
+  (let* ((effect (gethash "effect" (gethash "taint" (gethash "spec" rule (core-object)) (core-object))))
+         (evicted (gethash (gethash "uid" (gethash "metadata" rule)) *device-taint-rule-evictions* 0))
+         (status "False") (reason "") (message ""))
+    (flet ((plural (count one many) (if (= count 1) one (format nil many count))))
+      (cond ((equal effect "NoExecute")
+             (multiple-value-bind (pods namespaces) (device-taint-rule-pending store rule)
+               (cond ((plusp pods)
+                      (setf status "True" reason "PodsPendingEviction"
+                            message (format nil "~A~A" (plural pods "1 pod needs to be evicted in " "~D pods need to be evicted in ")
+                                            (plural namespaces "1 namespace." "~D different namespaces."))))
+                     ((plusp evicted) (setf reason "Completed"))
+                     (t (setf reason "NotStarted")))))
+            ((equal effect "None")
+             (multiple-value-bind (pods namespaces allocated) (device-taint-rule-pending store rule)
+               (let ((published (device-taint-rule-published-devices store rule)))
+                 (setf reason "NoEffect"
+                       message (format nil "~A~A~A~Aif the effect was NoExecute. This information will not be updated again. Recreate the DeviceTaintRule to trigger an update."
+                                       (plural published "1 published device selected. " "~D published devices selected. ")
+                                       (plural allocated "1 allocated device selected. " "~D allocated devices selected. ")
+                                       (plural pods "1 pod would be evicted in " "~D pods would be evicted in ")
+                                       (plural namespaces "1 namespace " "~D different namespaces "))))))
+            (t (setf reason "OtherEffect" message "Eviction only happens for the NoExecute effect.")))
+      (when (plusp evicted)
+        (setf message (format nil "~A~:[~; ~]~A evicted since starting the controller."
+                              message (plusp (length message)) (plural evicted "1 pod" "~D pods")))))
+    (core-object "type" "EvictionInProgress" "status" status "reason" reason "message" message
+                 "observedGeneration" (gethash "generation" (gethash "metadata" rule) 1))))
+
+(defun reconcile-device-taint-rule-statuses (store &optional (now (funcall *pod-deletion-clock*)))
+  "Keep each DeviceTaintRule's EvictionInProgress condition as upstream's device taint eviction
+controller does: recomputed when the rule's generation changes or ten seconds have passed, and
+written only when it differs. A None rule is described once and left."
+  (dolist (rule (list-core-resources store "devicetaintrules"))
+    (let* ((name (gethash "name" (gethash "metadata" rule)))
+           (generation (gethash "generation" (gethash "metadata" rule) 1))
+           (existing (find "EvictionInProgress" (gethash "conditions" (gethash "status" rule (core-object)) #())
+                           :test #'equal :key (lambda (condition) (gethash "type" condition))))
+           (since (and existing (ignore-errors (- now (pod-deletion-time (gethash "lastTransitionTime" existing)))))))
+      (unless (and existing (eql generation (gethash "observedGeneration" existing))
+                   (or (equal "NoEffect" (gethash "reason" existing))
+                       (and since (< since +device-taint-rule-status-seconds+))))
+        (let ((condition (device-taint-rule-condition store rule)))
+          (unless (and existing (loop for key in '("status" "reason" "message" "observedGeneration")
+                                      always (equal (gethash key condition) (gethash key existing))))
+            (setf (gethash "lastTransitionTime" condition) (current-timestamp))
+            (handler-case
+                (let ((*typed-api-status-write* t))
+                  (update-core-resource store "devicetaintrules" nil name
+                                        (lambda (current)
+                                          (let ((status (or (gethash "status" current) (core-object))))
+                                            (setf (gethash "conditions" status)
+                                                  (concatenate 'vector
+                                                               (remove "EvictionInProgress" (gethash "conditions" status #())
+                                                                       :test #'equal :key (lambda (c) (gethash "type" c)))
+                                                               (vector condition))
+                                                  (gethash "status" current) status))
+                                          current)))
+              (kubernetes-error (condition)
+                (unless (member (kubernetes-error-status-code condition) '(404 409)) (error condition))))))))))
+
 (defvar *device-taint-timers* (make-hash-table :test #'equal)
   "When a NoExecute device taint was first noticed against a claim's device, for taints that carry
 no timeAdded.")
@@ -309,6 +417,12 @@ have passed since the taint was added."
                                             (record-pod-disruption-target
                                              store pod "DeletionByDeviceTaintManager"
                                              "Device Taint manager: deleting due to NoExecute taint")
+                                            ;; Each NoExecute rule selecting the device counts the eviction.
+                                            (dolist (rule (list-core-resources store "devicetaintrules"))
+                                              (when (and (equal "NoExecute" (gethash "effect" (gethash "taint" (gethash "spec" rule (core-object)) (core-object))))
+                                                         (device-taint-rule-selects-p rule (gethash "driver" result) (gethash "pool" result)
+                                                                                      (gethash "device" result)))
+                                                (incf (gethash (gethash "uid" (gethash "metadata" rule)) *device-taint-rule-evictions* 0))))
                                             (delete-controller-pod reconciler namespace (pod-name pod)
                                                                    "device-taint-eviction-controller"
                                                                    :uid (pod-uid pod)))
@@ -316,7 +430,8 @@ have passed since the taint was added."
                                           (unless (member (kubernetes-error-status-code condition) '(404 409))
                                             (error condition))))))))))))
     (loop for key in (loop for key being the hash-keys of *device-taint-timers* collect key)
-          unless (member key live :test #'equal) do (remhash key *device-taint-timers*))))
+          unless (member key live :test #'equal) do (remhash key *device-taint-timers*))
+    (reconcile-device-taint-rule-statuses store now)))
 
 (defun record-pod-event (store pod type reason message &key (key reason) (component "gr8s") (repeat-seconds 60))
   "Publish an Event about POD, as a controller's recorder does; repeats of REASON and KEY count
