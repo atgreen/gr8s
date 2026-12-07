@@ -1061,3 +1061,45 @@
       (is (equal "{\"a/key\":\"1\",\"b/key\":\"2\"}" (com.inuoe.jzon:stringify (gethash "annotations" event))))))
   (is (null (nth-value 1 (gethash "annotations" (gr8s.apiserver::build-api-audit-event
                                                  nil "get" "" "pods" nil nil nil nil "/" 200 (make-hash-table)))))))
+
+;; KEP-3488: a policy's expressions are compiled when it is written, as upstream's validation
+;; compiles them, so one that can't run is refused at once rather than failing every request.
+(test validating-admission-policy-expressions-are-compiled-when-written
+  (with-typed-http (store)
+    (values store)
+    (flet ((policy (name &rest spec)
+             (gr8s.resources::core-object
+              "metadata" (gr8s.resources::core-object "name" name)
+              "spec" (let ((body (apply #'gr8s.resources::core-object spec)))
+                       (setf (gethash "matchConstraints" body)
+                             (gr8s.resources::core-object "resourceRules" (vector (typed-policy-rule "configmaps"))))
+                       body)))
+           (validation (expression &rest more) (apply #'gr8s.resources::core-object "expression" expression more)))
+      (flet ((refused (object field)
+               (let ((status (typed-check 422 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies"
+                                          :method :post :object object)))
+                 (is (search field (gethash "message" status)) "~A in ~A" field (gethash "message" status))
+                 (is (search "compilation failed" (gethash "message" status))))))
+        (refused (policy "syntax" "validations" (vector (validation "object.data.mode ==")))
+                 "spec.validations[0].expression")
+        (refused (policy "undeclared" "validations" (vector (validation "params.limit > 1")))
+                 "spec.validations[0].expression")
+        (refused (policy "not-bool" "validations" (vector (validation "'yes'")))
+                 "spec.validations[0].expression")
+        (refused (policy "message" "validations" (vector (validation "true" "messageExpression" "1 + 1")))
+                 "spec.validations[0].messageExpression")
+        (refused (policy "variable" "variables" (vector (gr8s.resources::core-object "name" "v" "expression" "object.("))
+                         "validations" (vector (validation "true")))
+                 "spec.variables[0].expression")
+        (refused (policy "annotation" "auditAnnotations" (vector (gr8s.resources::core-object "key" "k" "valueExpression" "1")))
+                 "spec.auditAnnotations[0].valueExpression")
+        (refused (policy "condition" "matchConditions" (vector (gr8s.resources::core-object "name" "c" "expression" "nope"))
+                         "validations" (vector (validation "true")))
+                 "spec.matchConditions[0].expression"))
+      ;; Well-formed expressions, params with a paramKind, and dyn results are accepted.
+      (typed-check 201 "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies" :method :post
+        :object (policy "fine" "paramKind" (gr8s.resources::core-object "apiVersion" "v1" "kind" "ConfigMap")
+                        "variables" (vector (gr8s.resources::core-object "name" "mode" "expression" "object.data.mode"))
+                        "validations" (vector (validation "variables.mode == params.data.mode"
+                                                          "messageExpression" "'mode is ' + variables.mode"))
+                        "auditAnnotations" (vector (gr8s.resources::core-object "key" "k" "valueExpression" "object.data.mode")))))))

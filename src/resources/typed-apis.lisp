@@ -418,6 +418,54 @@ the claim has allocated, once, and keeps within the limits on conditions, data a
     (let ((target (require-object (gethash "resource" (require-object spec "spec")) "spec.resource")))
       (typed-api-require target "resource" "spec.resource"))))
 
+(defun validate-admission-policy-expression (field expression variables types)
+  "Compile one policy EXPRESSION at FIELD with the CEL VARIABLES declared, as upstream's
+validation does when a policy is written, refusing one that doesn't compile or whose static
+type isn't among TYPES (cel type heads; :dyn always passes, as it is checked when evaluated)."
+  (unless (and (stringp expression) (plusp (length (string-trim '(#\Space #\Tab #\Newline #\Return) expression))))
+    (core-resource-error 422 "Invalid" "~A: Required value: expression is not specified" field))
+  (handler-case
+      (let ((*cel-declared-variables* variables))
+        (multiple-value-bind (program type) (compile-cel-expression expression)
+          (declare (ignore program))
+          (unless (or (null types) (member (cel-type-head type) (cons :dyn types)))
+            (cel-check-error "must evaluate to ~{~(~A~)~^ or ~}, found ~A" types (cel-type-name type)))))
+    (cel-compile-error (failure)
+      (core-resource-error 422 "Invalid" "~A: Invalid value: ~S: compilation failed: ~A" field expression failure))))
+
+(defun validate-admission-policy-expressions (spec)
+  "Compile a ValidatingAdmissionPolicy SPEC's expressions as upstream does on write: matchConditions,
+variables, validations and their messageExpressions, and auditAnnotations' valueExpressions;
+params are declared only with a paramKind."
+  (let* ((params (hash-table-p (gethash "paramKind" spec)))
+         (variables (append '("object" "oldObject" "request" "namespaceObject" "variables" "authorizer")
+                            (and params '("params"))))
+         (message-variables (remove "authorizer" variables :test #'string=)))
+    (loop for condition across (typed-api-array spec "matchConditions")
+          for index from 0
+          when (hash-table-p condition)
+            do (validate-admission-policy-expression (format nil "spec.matchConditions[~D].expression" index)
+                                                     (gethash "expression" condition) variables '(:bool)))
+    (loop for variable across (typed-api-array spec "variables")
+          for index from 0
+          when (hash-table-p variable)
+            do (validate-admission-policy-expression (format nil "spec.variables[~D].expression" index)
+                                                     (gethash "expression" variable) variables nil))
+    (loop for validation across (typed-api-array spec "validations")
+          for index from 0
+          when (hash-table-p validation)
+            do (validate-admission-policy-expression (format nil "spec.validations[~D].expression" index)
+                                                     (gethash "expression" validation) variables '(:bool))
+               (let ((message (gethash "messageExpression" validation)))
+                 (when (and (stringp message) (plusp (length message)))
+                   (validate-admission-policy-expression (format nil "spec.validations[~D].messageExpression" index)
+                                                         message message-variables '(:string)))))
+    (loop for annotation across (typed-api-array spec "auditAnnotations")
+          for index from 0
+          when (hash-table-p annotation)
+            do (validate-admission-policy-expression (format nil "spec.auditAnnotations[~D].valueExpression" index)
+                                                     (gethash "valueExpression" annotation) variables '(:string :null)))))
+
 (defun normalize-validating-admission-policy-spec (resource object)
   (declare (ignore resource))
   (let ((spec (gethash "spec" object)))
@@ -440,7 +488,8 @@ the claim has allocated, once, and keeps within the limits on conditions, data a
                    (push key seen))))
       (unless (or (plusp (length (typed-api-array spec "validations")))
                   (plusp (length (typed-api-array spec "auditAnnotations"))))
-        (core-resource-error 422 "Invalid" "spec needs validations or auditAnnotations")))))
+        (core-resource-error 422 "Invalid" "spec needs validations or auditAnnotations"))
+      (validate-admission-policy-expressions spec))))
 
 (defun normalize-validating-admission-policy-binding-spec (resource object)
   (declare (ignore resource))
