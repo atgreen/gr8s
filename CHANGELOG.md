@@ -9,6 +9,7 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ### Fixed
 
+ResourceClaim status writes are authorized as upstream's granular status authorization does (KEP-4817). A changed allocation or `reservedFor` needs `resourceclaims/binding`. Changed `status.devices` entries need `resourceclaims/driver` for each driver, with the `associated-node:` or `arbitrary-node:` verb. Before, any writer of `resourceclaims/status` could set any driver's entries.
 A higher-priority Pod preempts a lower-priority Pod holding a ReadWriteOncePod claim it needs, on that Pod's node, as upstream's scheduler does (KEP-2485). Before, the conflict made the node ineligible even for preemption.
 
 ### Changed

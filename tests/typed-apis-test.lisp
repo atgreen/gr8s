@@ -911,3 +911,79 @@
           (is (equal "True" (gethash "status" (svm-test-condition store "widgets" "Succeeded"))))
           (is (equal "example.com/v2" (gethash "apiVersion" (stored key))))
           (is (not (equal before (gethash "resourceVersion" (gethash "metadata" (stored key)))))))))))
+
+;; KEP-4817: only a driver's writers set its status.devices entries, and only a binder
+;; changes a claim's allocation, as upstream's granular status authorization requires.
+(test resource-claim-status-writes-need-driver-and-binding-permission
+  (with-temporary-store (store path)
+    (values path)
+    (flet ((grant (name resources verbs &optional names)
+             (gr8s.resources::create-core-resource
+              store "clusterroles"
+              (gr8s.resources::core-object
+               "metadata" (gr8s.resources::core-object "name" name)
+               "rules" (vector (let ((rule (gr8s.resources::core-object "apiGroups" #("resource.k8s.io")
+                                                                        "resources" (coerce resources 'vector)
+                                                                        "verbs" (coerce verbs 'vector))))
+                                 (when names (setf (gethash "resourceNames" rule) (coerce names 'vector)))
+                                 rule)))
+              nil)
+             (gr8s.resources::create-core-resource
+              store "clusterrolebindings"
+              (gr8s.resources::core-object
+               "metadata" (gr8s.resources::core-object "name" name)
+               "roleRef" (gr8s.resources::core-object "apiGroup" "rbac.authorization.k8s.io" "kind" "ClusterRole" "name" name)
+               "subjects" (vector (gr8s.resources::core-object "kind" "User" "name" "driver" "apiGroup" "rbac.authorization.k8s.io")))
+              nil))
+           (write-status (status)
+             (let ((gr8s.resources::*typed-api-status-write* t)
+                   (gr8s.resources::*authenticated-api-identity*
+                     (gr8s.resources::make-api-user-identity :username "driver" :groups #("system:authenticated"))))
+               (handler-case
+                   (progn (gr8s.resources::update-core-resource
+                           store "resourceclaims" "default" "claim"
+                           (lambda (object) (setf (gethash "status" object) status) object))
+                          nil)
+                 (kubernetes-error (condition) (gr8s.model::kubernetes-error-message condition)))))
+           (allocation ()
+             (gr8s.resources::core-object
+              "devices" (gr8s.resources::core-object
+                         "results" (vector (gr8s.resources::core-object "request" "gpu" "driver" "gpu.example.com"
+                                                                        "pool" "node-a" "device" "gpu-0")))
+              "nodeSelector" (gr8s.resources::core-object
+                              "nodeSelectorTerms"
+                              (vector (gr8s.resources::core-object
+                                       "matchFields" (vector (gr8s.resources::core-object "key" "metadata.name" "operator" "In"
+                                                                                          "values" #("node-a"))))))))
+           (device (driver)
+             (gr8s.resources::core-object "driver" driver "pool" "node-a" "device" "gpu-0"
+                                          "conditions" (vector (gr8s.resources::core-object
+                                                                "type" "Ready" "status" "True" "reason" "Ready" "message" "ready"
+                                                                "lastTransitionTime" "2026-12-07T00:00:00Z")))))
+      (gr8s.resources::create-core-resource
+       store "resourceclaims"
+       (gr8s.resources::core-object
+        "apiVersion" "resource.k8s.io/v1" "kind" "ResourceClaim"
+        "metadata" (gr8s.resources::core-object "name" "claim")
+        "spec" (gr8s.resources::core-object
+                "devices" (gr8s.resources::core-object
+                           "requests" (vector (gr8s.resources::core-object
+                                               "name" "gpu" "exactly" (gr8s.resources::core-object "deviceClassName" "gpu"))))))
+       "default")
+      (grant "claims" '("resourceclaims" "resourceclaims/status") '("get" "update" "patch"))
+      ;; Allocating needs resourceclaims/binding.
+      (is (search "requires resource=\"resourceclaims/binding\"" (write-status (gr8s.resources::core-object "allocation" (allocation)))))
+      (grant "binder" '("resourceclaims/binding") '("update"))
+      (is (null (write-status (gr8s.resources::core-object "allocation" (allocation)))))
+      ;; Reporting a driver's devices needs resourceclaims/driver for that driver.
+      (is (search "requires resource=\"resourceclaims/driver\""
+                  (write-status (gr8s.resources::core-object "allocation" (allocation) "devices" (vector (device "gpu.example.com"))))))
+      (grant "gpu-driver" '("resourceclaims/driver") '("arbitrary-node:update") '("gpu.example.com"))
+      (is (null (write-status (gr8s.resources::core-object "allocation" (allocation) "devices" (vector (device "gpu.example.com"))))))
+      ;; The drivers whose entries changed, as upstream keys them.
+      (is (equal '("a" "b")
+                 (gr8s.resources::resource-claim-modified-drivers
+                  (gr8s.resources::core-object "devices" (vector (gr8s.resources::core-object "driver" "a" "pool" "p" "device" "x")
+                                                                 (gr8s.resources::core-object "driver" "c" "pool" "p" "device" "z")))
+                  (gr8s.resources::core-object "devices" (vector (gr8s.resources::core-object "driver" "b" "pool" "p" "device" "y")
+                                                                 (gr8s.resources::core-object "driver" "c" "pool" "p" "device" "z")))))))))
