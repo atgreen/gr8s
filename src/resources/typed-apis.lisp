@@ -520,6 +520,74 @@ the claim has allocated, once, and keeps within the limits on conditions, data a
          422 "Invalid"
          "DRA admin access is not enabled in namespace ~A" namespace)))))
 
+(defun resource-claim-node-name (status)
+  "The node a claim's allocation names alone, as upstream's nodeNameFromAllocation reads it."
+  (let* ((allocation (and (hash-table-p status) (gethash "allocation" status)))
+         (selector (and (hash-table-p allocation) (gethash "nodeSelector" allocation)))
+         (terms (and (hash-table-p selector) (gethash "nodeSelectorTerms" selector #()))))
+    (when (and (vectorp terms) (= 1 (length terms)))
+      (let ((fields (gethash "matchFields" (aref terms 0) #()))
+            (expressions (gethash "matchExpressions" (aref terms 0) #())))
+        (when (and (vectorp fields) (= 1 (length fields)) (zerop (length expressions)))
+          (let ((field (aref fields 0)))
+            (when (and (equal "metadata.name" (gethash "key" field)) (equal "In" (gethash "operator" field))
+                       (= 1 (length (gethash "values" field #()))))
+              (aref (gethash "values" field) 0))))))))
+
+(defun resource-claim-modified-drivers (old new)
+  "The drivers whose status.devices entries differ between statuses OLD and NEW, as upstream's
+getModifiedDrivers keys them: driver, pool, device and share ID."
+  (flet ((entries (status)
+           (let ((table (make-hash-table :test #'equal)))
+             (loop for entry across (and (hash-table-p status) (gethash "devices" status #()))
+                   do (setf (gethash (list (gethash "driver" entry) (gethash "pool" entry)
+                                           (gethash "device" entry) (gethash "shareID" entry))
+                                     table)
+                            entry))
+             table)))
+    (let ((before (entries old)) (after (entries new)) (drivers '()))
+      (maphash (lambda (key entry)
+                 (let ((previous (gethash key before)))
+                   (unless (and previous (core-json-equal-p previous entry)) (pushnew (first key) drivers :test #'equal))
+                   (remhash key before)))
+               after)
+      (maphash (lambda (key entry) (declare (ignore entry)) (pushnew (first key) drivers :test #'equal)) before)
+      (sort drivers #'string<))))
+
+(defun authorize-resource-claim-status-write (store namespace existing object)
+  "Refuse a ResourceClaim status write its writer may not make, as upstream's strategy does with
+DRAResourceClaimGranularStatusAuthorization (on by default): a changed allocation or reservedFor
+needs resourceclaims/binding, and changed status.devices entries of an allocated claim need
+resourceclaims/driver named for each driver, with the verb associated-node: when a service
+account bound to the allocated node writes it, else arbitrary-node:."
+  (let* ((identity (request-api-identity))
+         (verb (if (and (boundp 'hunchentoot:*request*) hunchentoot:*request*
+                        (eq :patch (hunchentoot:request-method hunchentoot:*request*)))
+                   "patch" "update"))
+         (old (gethash "status" existing (core-object)))
+         (new (gethash "status" object (core-object))))
+    (unless (and (core-json-equal-p (gethash "allocation" old) (gethash "allocation" new))
+                 (core-json-equal-p (gethash "reservedFor" old) (gethash "reservedFor" new)))
+      (unless (service-account-authorized-p store identity verb "resource.k8s.io" "resourceclaims/binding" nil nil)
+        (core-resource-error 422 "Invalid" "status.allocation: Forbidden: changing status.allocation or status.reservedFor requires resource=\"resourceclaims/binding\", verb=\"~A\" permission" verb)))
+    (when (hash-table-p (gethash "allocation" new))
+      (let* ((node (resource-claim-node-name new))
+             (extra (typecase identity
+                      (api-service-account-identity (api-service-account-identity-extra identity))))
+             (associated (and node (hash-table-p extra)
+                              (let ((names (gethash "authentication.kubernetes.io/node-name" extra)))
+                                (and (vectorp names) (= 1 (length names)) (equal node (aref names 0))))))
+             (verbs (if associated
+                        (list (concatenate 'string "associated-node:" verb) (concatenate 'string "arbitrary-node:" verb))
+                        (list (concatenate 'string "arbitrary-node:" verb)))))
+        (dolist (driver (resource-claim-modified-drivers old new))
+          (unless (some (lambda (candidate)
+                          (service-account-authorized-p store identity candidate "resource.k8s.io" "resourceclaims/driver"
+                                                        driver namespace))
+                        verbs)
+            (core-resource-error 422 "Invalid" "status.devices: Forbidden: changing status.devices requires resource=\"resourceclaims/driver\", verb=\"[~{~A~^ ~}]\" permission for driver ~S"
+                                 verbs driver)))))))
+
 (defun typed-api-immutable-paths (resource)
   "Return the top-level fields of RESOURCE that an update may not change."
   (when (member resource '("resourceclaims" "resourceclaimtemplates" "storageversionmigrations") :test #'equal) '("spec")))
@@ -554,6 +622,8 @@ the claim has allocated, once, and keeps within the limits on conditions, data a
     (validate-template-shape object (template-schema (typed-api-schema-name resource)) kind)
     (normalize-typed-api-spec resource object)
     (validate-dra-admin-access store resource namespace object)
+    (when (and *typed-api-status-write* store existing (equal resource "resourceclaims"))
+      (authorize-resource-claim-status-write store namespace existing object))
     (when (and (equal resource "devicetaintrules") (not *typed-api-status-write*))
       (stamp-device-taint-time object existing))
     (when (and (equal resource "apiservices") (not existing))
