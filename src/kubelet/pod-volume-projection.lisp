@@ -494,12 +494,20 @@ Go's x509.CreateCertificateRequest picks for the key."
       (error 'runtime-error
              :message (format nil "combination of signerName ~A and labelSelector matched zero ClusterTrustBundles"
                               signer)))
-    (let ((pem (with-output-to-string (out)
-                 (dolist (bundle bundles)
-                   (let ((trust (gethash "trustBundle" (gethash "spec" bundle (core-object)))))
-                     (when (and (stringp trust) (plusp (length trust)))
-                       (write-string trust out)
-                       (unless (uiop:string-suffix-p trust (string #\Newline)) (terpri out))))))))
+    ;; As upstream's kubelet normalizes them: each certificate once, however many bundles hold it.
+    (let* ((seen '())
+           (pem (with-output-to-string (out)
+                  (dolist (bundle bundles)
+                    (let ((trust (gethash "trustBundle" (gethash "spec" bundle (core-object)))))
+                      (when (and (stringp trust) (plusp (length trust)))
+                        (loop for (label . der) in (handler-case (gr8s.security::csr-pem-blocks
+                                                                  (trivial-utf-8:string-to-utf-8-bytes trust))
+                                                     (error () nil))
+                              when (and (equal label "CERTIFICATE") (not (member der seen :test #'equalp)))
+                                do (push der seen)
+                                   (let ((block (pure-tls/acme::wrap-pem "CERTIFICATE" (coerce der '(simple-array (unsigned-byte 8) (*))))))
+                                     (write-string block out)
+                                     (unless (uiop:string-suffix-p block (string #\Newline)) (terpri out))))))))))
       (list (list path (trivial-utf-8:string-to-utf-8-bytes pem) default-mode)))))
 
 (defun pod-volume-desired-files (runtime pod volume)
