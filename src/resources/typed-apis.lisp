@@ -588,6 +588,14 @@ account bound to the allocated node writes it, else arbitrary-node:."
             (core-resource-error 422 "Invalid" "status.devices: Forbidden: changing status.devices requires resource=\"resourceclaims/driver\", verb=\"[~{~A~^ ~}]\" permission for driver ~S"
                                  verbs driver)))))))
 
+(defun node-restrict-resource-slice (operation slice)
+  "Refuse, as upstream's NodeRestriction admission does, a node's create or delete of a
+ResourceSlice that doesn't name it."
+  (let ((node (and *authenticated-api-identity* (node-identity-name *authenticated-api-identity*))))
+    (when (and node (not (equal node (table-get slice "spec" "nodeName"))))
+      (core-resource-error 403 "Forbidden" "resourceslices.resource.k8s.io ~S is forbidden: can only ~A ResourceSlice with the same NodeName as the requesting node"
+                           (table-get slice "metadata" "name") operation))))
+
 (defun typed-api-immutable-paths (resource)
   "Return the top-level fields of RESOURCE that an update may not change."
   (when (member resource '("resourceclaims" "resourceclaimtemplates" "storageversionmigrations") :test #'equal) '("spec")))
@@ -622,6 +630,8 @@ account bound to the allocated node writes it, else arbitrary-node:."
     (validate-template-shape object (template-schema (typed-api-schema-name resource)) kind)
     (normalize-typed-api-spec resource object)
     (validate-dra-admin-access store resource namespace object)
+    (when (and (equal resource "resourceslices") (not existing))
+      (node-restrict-resource-slice "create" object))
     (when (and *typed-api-status-write* store existing (equal resource "resourceclaims"))
       (authorize-resource-claim-status-write store namespace existing object))
     (when (and (equal resource "devicetaintrules") (not *typed-api-status-write*))
@@ -650,6 +660,7 @@ account bound to the allocated node writes it, else arbitrary-node:."
 
 (defun delete-typed-api-resource-unlocked (store resource existing dry-run)
   "Remove an object, or hold it as deleting while its finalizers remain. Caller holds the store lock."
+  (when (equal resource "resourceslices") (node-restrict-resource-slice "delete" existing))
   (let* ((metadata (gethash "metadata" existing))
          (namespace (gethash "namespace" metadata))
          (key (core-resource-key resource namespace (gethash "name" metadata)))
