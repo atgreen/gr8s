@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Changed
+
+- `gr8s doctor diagnose` reports a Pod's dropped link-local discovery traffic -- IPv6 neighbour discovery, and mDNS, WS-Discovery, LLMNR or SSDP from an `fe80::` address -- as one note, shown with `--notes`, instead of a problem for every neighbour and port that advised allowing a link-local address. Drops from other link-local ports and from Pods are still problems. The failed Pods of a deleted controller are one problem again, grouped by the controller their `ownerReferences` name, and a Pod that won't be restarted is reported under the container failure that caused it. On the lab cluster the report went from 62 problems to 18.
+
 ## [v1.37.2-gr8s.31] — 2026-12-09
 
 ### Fixed
