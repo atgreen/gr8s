@@ -77,6 +77,8 @@
   (next-orphaned-volume-cleanup 0)
   ;; Internal real time before which the worker's periodic network repair is not due again.
   (next-network-repair 0)
+  ;; The thread watching rtnetlink for events that make that repair due at once.
+  network-monitor
   (lock (bt:make-lock "gr8s node runtime"))
   (state-changed (bt:make-condition-variable :name "gr8s node runtime state"))
   (apply-lock (bt:make-lock "gr8s node snapshot application"))
@@ -1627,10 +1629,34 @@ the runtime lock."
               (node-runtime-state-changed node-runtime)
               (node-runtime-lock node-runtime)))))
 
-(defparameter +network-repair-seconds+ 10
+(defparameter +network-repair-seconds+ 60
   "How often the reconciliation worker re-applies the node network and every Pod's dataplane
-tables as a repair. A snapshot or a new Pod address converges them at once; this only mends
-kernel state that drifted on its own, and every second it cost an idle node ~4% of a vCPU.")
+tables as a repair when nothing asked for it. A snapshot or a new Pod address converges them at
+once, and a kernel event reporting a route, link or VXLAN forwarding entry gone makes the repair
+due at once (START-NETWORK-EVENT-MONITOR); this backstop only mends drift no event reported. Run
+every second it cost an idle node ~4% of a vCPU.")
+
+(defun start-network-event-monitor (node-runtime)
+  "Watch rtnetlink from a thread of its own and make the next network repair due whenever the
+kernel reports something the node network may rely on going away. Returns the thread, or NIL
+when the monitor can't be opened: the periodic repair still runs."
+  (let ((fd (handler-case (gr8s.network::open-rtnetlink-monitor)
+              (error (condition)
+                (format *error-output* "gr8s: watching kernel network events failed, repairing every ~Ds: ~A~%"
+                        +network-repair-seconds+ condition)
+                nil))))
+    (when fd
+      (bt:make-thread
+       (lambda ()
+         (unwind-protect
+              (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8))))
+                (loop until (node-runtime-stopping-p node-runtime)
+                      do (when (and (sb-sys:wait-until-fd-usable fd :input 1)
+                                    (ignore-errors (gr8s.network::drain-rtnetlink-monitor fd buffer)))
+                           ;; The worker's next tick, within a second, repairs.
+                           (setf (node-runtime-next-network-repair node-runtime) 0))))
+           (sb-posix:close fd)))
+       :name "gr8s network event monitor"))))
 
 (defun network-repair-due-p (node-runtime)
   "True, and the next repair scheduled, once +NETWORK-REPAIR-SECONDS+ have passed since the last."
@@ -1672,6 +1698,7 @@ health-check servers and runtime deletions."
            (setf (node-runtime-pod-resources-server node-runtime)
                  (gr8s.kubelet::start-podresources-server (node-runtime-resource-manager node-runtime)
                                                         (node-runtime-dynamic-resource-manager node-runtime))))
+         (setf (node-runtime-network-monitor node-runtime) (start-network-event-monitor node-runtime))
          (setf (node-runtime-worker node-runtime)
                (start-reconciliation-worker
                 (node-runtime-reconciler node-runtime)
@@ -1714,6 +1741,10 @@ health-check servers and runtime deletions."
     (when (node-runtime-worker node-runtime)
       (stop-reconciliation-worker (node-runtime-worker node-runtime))
       (setf (node-runtime-worker node-runtime) nil))
+    (when (node-runtime-network-monitor node-runtime)
+      ;; It sees the stop request within a second of waiting.
+      (ignore-errors (bt:join-thread (node-runtime-network-monitor node-runtime)))
+      (setf (node-runtime-network-monitor node-runtime) nil))
     (stop-host-port-forwarders (node-runtime-host-port-forwarders node-runtime))
     (stop-host-port-forwarders (node-runtime-node-port-forwarders node-runtime))
     (stop-health-check-servers (node-runtime-health-check-servers node-runtime))

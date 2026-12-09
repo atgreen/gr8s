@@ -470,3 +470,34 @@
           (is (= (if retained-p 1 0) checked))
           (is (= (if retained-p 1 0) (hash-table-count (gr8s.network::node-ipam-service-snat-allocations ipam))))
           (is (= 1 (length (gr8s.network::cni-configuration-endpoint-addresses config)))))))))
+
+(defun rtnetlink-event-message (type &key (family 0) (flags 0))
+  "An rtnetlink message of TYPE whose family octet is FAMILY and ifinfomsg flags are FLAGS."
+  (let ((buffer (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))
+    (replace buffer (cl-rtnetlink::netlink-integer 32 4) :start1 0)
+    (replace buffer (cl-rtnetlink::netlink-integer type 2) :start1 4)
+    (setf (aref buffer 16) family)
+    (replace buffer (cl-rtnetlink::netlink-integer flags 4) :start1 24)
+    buffer))
+
+(test kernel-events-that-take-network-state-away-make-a-repair-due
+  (flet ((breaks-p (&rest message)
+           (gr8s.network::rtnetlink-event-breaks-network-p (apply #'rtnetlink-event-message message) 0)))
+    (is-true (breaks-p 25) "a route deleted")
+    (is-true (breaks-p 17) "a link deleted")
+    (is-true (breaks-p 16 :flags 0) "a link down")
+    (is-true (breaks-p 29 :family 7) "a bridge (VXLAN) forwarding entry deleted")
+    (is-false (breaks-p 24) "a route added")
+    (is-false (breaks-p 16 :flags 1) "a link up")
+    (is-false (breaks-p 29 :family 2) "an ARP entry aging out")
+    (is-false (breaks-p 28 :family 7) "a forwarding entry added")))
+
+(test a-quiet-rtnetlink-monitor-drains-without-blocking
+  (let ((fd (gr8s.network::open-rtnetlink-monitor))
+        (buffer (make-array 65536 :element-type '(unsigned-byte 8))))
+    (unwind-protect
+         (let ((started (get-internal-real-time)))
+           ;; Whatever this host's network is doing, the read must return at once.
+           (gr8s.network::drain-rtnetlink-monitor fd buffer)
+           (is (< (- (get-internal-real-time) started) internal-time-units-per-second)))
+      (sb-posix:close fd))))
