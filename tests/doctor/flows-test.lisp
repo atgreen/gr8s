@@ -64,4 +64,32 @@
     (assert (equal "no-findings" (gethash "status" report)))
     (assert (= 1 (length (gethash "evidence" report))))))
 
+;; A neighbour's link-local discovery chatter is one advisory note per Pod, not a finding
+;; per neighbour and port, and never advice to allow a link-local address.
+(let* ((pod (object "metadata" (object "name" "cave-0" "namespace" "cave" "uid" "u2")))
+       (drop (lambda (&rest pairs)
+               (apply #'object "namespace" "cave" "pod" "cave-0" "verdict" "DROPPED" "reason" "policy"
+                      "direction" "ingress" "policies" #("cave") pairs)))
+       (flows (vector (funcall drop "peerAddress" "fe80::e5:18ff:feb8:f025" "protocol" "UDP" "podPort" 5353)
+                      (funcall drop "peerAddress" "fe80::e5:18ff:feb8:f025" "protocol" "UDP" "podPort" 3702)
+                      (funcall drop "peerAddress" "fe80::ea:48ff:fe9f:253" "protocol" "UDP" "podPort" 5353)
+                      (funcall drop "peerAddress" "fe80::29:bff:fed9:cd67" "protocol" "ICMPv6")
+                      ;; A link-local peer on any other port, and a Pod peer, are still findings.
+                      (funcall drop "peerAddress" "fe80::1" "protocol" "TCP" "podPort" 22)
+                      (funcall drop "peerNamespace" "cave" "peerPod" "web-0" "protocol" "TCP" "podPort" 5432)))
+       (report (object "evidence" (vector (object "id" "e1" "result" "present")) "findings" #()
+                       "status" "no-findings")))
+  (augment-pod-flows report pod "Pod" "cave" (lambda (&rest arguments) (declare (ignore arguments))
+                                               (values (object "items" flows) :present)))
+  (let* ((findings (coerce (gethash "findings" report) 'list))
+         (notes (remove "advisory" findings :test-not #'equal :key (lambda (f) (gethash "severity" f))))
+         (warnings (remove "advisory" findings :test #'equal :key (lambda (f) (gethash "severity" f)))))
+    (assert (= 1 (length notes)))
+    (assert (equal "Pod cave-0: NetworkPolicy dropped 4 link-local discovery packets (mDNS, WS-Discovery, ICMPv6) from 3 neighbours, as an isolated Pod does."
+                   (gethash "summary" (first notes))))
+    (assert (not (search "allowing fe80" (gethash "nextStep" (first notes)))))
+    (assert (= 2 (length warnings)))
+    (assert (some (lambda (f) (search "from cave/web-0 over TCP on port 5432" (gethash "summary" f))) warnings))
+    (assert (some (lambda (f) (search "from fe80::1 over TCP on port 22" (gethash "summary" f))) warnings))))
+
 (format t "Doctor flow evidence checks passed.~%")

@@ -708,6 +708,24 @@
                  (search "A drain would stop at:" text))))))
 (format t "Impact of losing a node, a Secret and a workload passed.~%")
 (assert (> *verdict-checks* 20))
+;; The failed Pods of a Job that has since been deleted are still one Job's Pods, and
+;; that a Pod will not be restarted is told under why its container failed.
+(flet ((failed (name)
+         (thing "Pod" name :owner '("Job" "build")
+                :spec (object "nodeName" "n1" "restartPolicy" "Never")
+                :status (object "phase" "Failed"
+                                "containerStatuses" (vector (object "name" "build" "state"
+                                                              (object "terminated" (object "reason" "Error" "exitCode" 2))))))))
+  (let* ((report (survey (failed "build-a") (failed "build-b") (failed "build-c")))
+         (problem (find "terminated-Error" (problems report) :test #'equal :key (lambda (p) (gethash "rule" p)))))
+    (assert problem)
+    (assert (= 1 (count "terminated-Error" (problem-rules report) :test #'equal)))
+    (assert (not (member "pod-no-restart-after-error" (problem-rules report) :test #'equal)))
+    (assert (equal "Job/test/build" (gethash "owner" problem)))
+    (assert (= 3 (length (gethash "resources" problem))))
+    (assert (member "pod-no-restart-after-error" (impact-rules problem) :test #'equal))
+    (assert (search "The same on 3 of the Pods of Job build" (text report)))))
+
 (format t "Survey causes, replica collapse, reach order, unexplained symptoms, target scope, list reuse and notes checks passed.~%")
 
 ;; Steps are told to whoever watches; with nobody watching nothing is written.

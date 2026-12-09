@@ -28,6 +28,8 @@ refines("restarts-liveness-kill", "restarts-crash").
 %% What a pull error names says more than that the pull failed.
 refines(Why, What) :- pull_explanation(Why, _, _), pull_symptom(What).
 refines("pod-unschedulable", "pod-PodScheduled-False").
+% A Pod that will not be restarted because its container failed says why below that failure.
+refines("terminated-Error", "pod-no-restart-after-error").
 %% A Pod whose Node is gone is not ready, and nothing will make it so (podster-k988).
 refines(Why, What) :-
     memberchk(Why, ["pod-node-gone", "pod-browser-node-gone"]),
