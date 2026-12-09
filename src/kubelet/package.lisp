@@ -35,6 +35,7 @@
    #:runtime-error
    #:runtime-forget-pod-finalization
    #:runtime-observe
+   #:runtime-pod-fingerprints
    #:runtime-terminate-pod)
   (:local-nicknames (#:dp #:gr8s.deviceplugin.v1beta1)
                     (#:pr #:gr8s.podresources.v1))

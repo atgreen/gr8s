@@ -67,6 +67,7 @@
    #:runtime-error
    #:runtime-error-message
    #:runtime-events
+   #:runtime-pod-fingerprints
    #:runtime-exec-result
    #:runtime-exec-result-exit-code
    #:runtime-exec-result-stderr

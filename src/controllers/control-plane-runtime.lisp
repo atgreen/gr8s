@@ -10,7 +10,9 @@
 ;;;; status. A Pod read before its agent has reported it (RUNTIME-ENSURE) is the
 ;;;; hot path, so a snapshot is published only when the node does not already
 ;;;; carry the Pod's exact revision -- otherwise listing N Pending Pods would cost
-;;;; O(N^2) in Pod JSON to discover nothing changed. Snapshots are authoritative:
+;;;; O(N^2) in Pod JSON to discover nothing changed. Every snapshot still carries
+;;;; every Pod on its node, so each Pod's and referenced object's encoding is kept
+;;;; while what it encodes is unchanged. Snapshots are authoritative:
 ;;;; omitting a Pod is how a node is told to stop it, and a graceful deletion
 ;;;; keeps its assignment until the node acknowledges the exact revision Deleted.
 ;;;; Logs, exec, attach and port-forward are proxied to the owning node as node
@@ -55,28 +57,77 @@ for it apart from the object, so the node, and what is shipped to it, can resolv
           copy)
         pod)))
 
+(defvar *assignment-encodings* (make-hash-table :test #'equal :synchronized t)
+  "What POD-ASSIGNMENT has encoded, by the key of what it encoded. Every snapshot carries every
+Pod on its node and is rebuilt on each Pod write and controller pass, so without this a burst
+of N Pods re-encodes O(N^2) Pods and referenced objects that have not changed (podster-d8d2).")
+
+(defparameter +assignment-encodings-limit+ 8192
+  "Entries kept before *ASSIGNMENT-ENCODINGS* starts again, so retired revisions don't pile up.")
+
+(defun call-with-assignment-encoding (key encode)
+  "The octets ENCODE returns, reused while KEY is unchanged. A NIL KEY is never cached."
+  (if (null key)
+      (funcall encode)
+      (or (gethash key *assignment-encodings*)
+          (progn
+            (when (>= (hash-table-count *assignment-encodings*) +assignment-encodings-limit+)
+              (clrhash *assignment-encodings*))
+            (setf (gethash key *assignment-encodings*) (funcall encode))))))
+
+(defun assignment-object-encoding-key (object)
+  "A key naming exactly what OBJECT would encode to, or NIL when there is none. A stored
+object is immutable at one resourceVersion of one uid. The transient Secret carrying a
+Pod's tokens has neither, but is only its name and its token strings."
+  (let* ((metadata (gethash "metadata" object))
+         (version (and (hash-table-p metadata) (gethash "resourceVersion" metadata))))
+    (cond ((and version (gethash "uid" metadata))
+           (list :stored (gethash "kind" object) (gethash "namespace" metadata)
+                 (gethash "name" metadata) (gethash "uid" metadata) version))
+          ((and (hash-table-p metadata) (equal "Secret" (gethash "kind" object))
+                (= 5 (hash-table-count object)) (= 2 (hash-table-count metadata))
+                (hash-table-p (gethash "data" object)))
+           (let ((data (loop for name being the hash-keys of (gethash "data" object) using (hash-value value)
+                             unless (stringp value) do (return nil)
+                             collect (cons name value))))
+             (and data
+                  (list* :token-secret (gethash "namespace" metadata) (gethash "name" metadata)
+                         (gethash "type" object) (sort data #'string< :key #'car))))))))
+
+(defun pod-assignment-encoding-key (pod controller-status-p)
+  "A key naming exactly what POD's JSON encodes to, or NIL when there is none. A Pod's object
+is fixed by its uid, resourceVersion and status revision, unless controller-owned claim status
+was copied into it (CONTROLLER-STATUS-P)."
+  (unless (or controller-status-p (null (pod-uid pod)) (null (pod-resource-version pod)))
+    (list :pod (pod-uid pod) (pod-resource-version pod) (gr8s.model::pod-status-revision pod))))
+
 (defun pod-assignment (pod &optional store)
   "Build the node-protocol POD-ASSIGNMENT for POD: its namespace, name, uid and
    resource version, the Pod serialized as JSON, its deleting flag, and -- only
    when STORE is given and the Pod is not being deleted -- the JSON of the
-   resources it references."
-  (setf pod (pod-with-controller-status pod store))
-  (make-instance
-   'gr8s.node.v1::pod-assignment
-   :namespace (pod-namespace pod)
-   :name (pod-name pod)
-   :uid (pod-uid pod)
-   :resource-version (pod-resource-version pod)
-   :pod-json
-   (trivial-utf-8:string-to-utf-8-bytes
-    (with-output-to-string (stream)
-      (com.inuoe.jzon:stringify (pod-to-object pod) :stream stream)))
-   :deleting (deletion-requested-p pod)
-   :resource-objects-json
-   (when (and store (not (deletion-requested-p pod)))
-     (mapcar (lambda (object)
-               (gr8s.resources:stringify-to-utf-8-bytes object))
-             (pod-referenced-resource-objects store pod)))))
+   resources it references. Encodings of unchanged Pods and objects are reused."
+  (let ((assigned (pod-with-controller-status pod store)))
+    (make-instance
+     'gr8s.node.v1::pod-assignment
+     :namespace (pod-namespace assigned)
+     :name (pod-name assigned)
+     :uid (pod-uid assigned)
+     :resource-version (pod-resource-version assigned)
+     :pod-json
+     (call-with-assignment-encoding
+      (pod-assignment-encoding-key assigned (not (eq assigned pod)))
+      (lambda ()
+        (trivial-utf-8:string-to-utf-8-bytes
+         (with-output-to-string (stream)
+           (com.inuoe.jzon:stringify (pod-to-object assigned) :stream stream)))))
+     :deleting (deletion-requested-p assigned)
+     :resource-objects-json
+     (when (and store (not (deletion-requested-p assigned)))
+       (mapcar (lambda (referenced)
+                 (call-with-assignment-encoding
+                  (assignment-object-encoding-key referenced)
+                  (lambda () (gr8s.resources:stringify-to-utf-8-bytes referenced))))
+               (pod-referenced-resource-objects store assigned))))))
 
 (defparameter +to-be-deleted-taint-key+ "ToBeDeletedByClusterAutoscaler"
   "The taint the cluster autoscaler gives a node it is about to remove.")

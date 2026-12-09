@@ -26,8 +26,20 @@
 (defstruct (reconciler (:constructor make-reconciler (store runtime)))
   store
   runtime
+  ;; Held to start or finish a Pod's reconciliation, and for as long as a runtime call must
+  ;; exclude all of them (CALL-WITH-RUNTIME-SERIALIZED).
   (lock (bt:make-lock "gr8s reconciler"))
-  active-convergence
+  ;; How many Pod reconciliations are running, and the signal that the count fell to zero.
+  (active-reconciliations 0)
+  (reconciliations-finished (bt:make-condition-variable :name "gr8s reconciliations finished"))
+  ;; "namespace/name" to the lock serializing that Pod's reconciliation, so distinct
+  ;; Pods converge in parallel the way the kubelet's pod workers do.
+  (pod-locks (make-hash-table :test #'equal))
+  (pod-locks-lock (bt:make-lock "gr8s reconciler Pod locks"))
+  ;; Pod UID to the POD-SYNC record of its last full reconciliation that found it running.
+  (pod-syncs (make-hash-table :test #'equal :synchronized t))
+  ;; Every running-Pod convergence in progress; an urgent deletion cancels them all.
+  active-convergences
   (urgent-deletions (make-hash-table :test #'equal))
   ;; Internal real time since when URGENT-DELETIONS has been non-empty, and of the
   ;; last report that creation is waiting on them.
@@ -35,9 +47,9 @@
   urgent-reported
   (convergence-lock (bt:make-lock "gr8s running convergence ownership"))
   ;; Pod UID to the universal time its local storage was last measured.
-  (storage-measurements (make-hash-table :test #'equal))
+  (storage-measurements (make-hash-table :test #'equal :synchronized t))
   ;; Pod UID to when a NoExecute taint with a finite toleration was first noticed.
-  (taint-timers (make-hash-table :test #'equal))
+  (taint-timers (make-hash-table :test #'equal :synchronized t))
   ;; Internal real time since available memory first fell below the soft eviction
   ;; threshold, or NIL while it is above it. A soft threshold only evicts once it
   ;; has stayed crossed for the grace period, so a brief dip does not kill a Pod.
@@ -58,11 +70,31 @@
 It is also the catch tag that cancellation throws to."
   thread uid)
 
+(defun reconciler-pod-lock (reconciler namespace name)
+  "The lock serializing reconciliation of the Pod NAMESPACE/NAME."
+  (let ((key (format nil "~A/~A" namespace name)))
+    (bt:with-lock-held ((reconciler-pod-locks-lock reconciler))
+      (or (gethash key (reconciler-pod-locks reconciler))
+          (setf (gethash key (reconciler-pod-locks reconciler)) (bt:make-lock key))))))
+
+(defun call-with-pod-reconciliation (reconciler namespace name function)
+  "Call FUNCTION as the one reconciliation of the Pod NAMESPACE/NAME. Other Pods reconcile
+alongside it; a runtime call serialized under the reconciler lock waits for it to finish."
+  (bt:with-lock-held ((reconciler-pod-lock reconciler namespace name))
+    (bt:with-lock-held ((reconciler-lock reconciler))
+      (incf (reconciler-active-reconciliations reconciler)))
+    (unwind-protect (funcall function)
+      (bt:with-lock-held ((reconciler-lock reconciler))
+        (when (zerop (decf (reconciler-active-reconciliations reconciler)))
+          (sb-thread:condition-broadcast (reconciler-reconciliations-finished reconciler)))))))
+
+(defmacro with-pod-reconciliation ((reconciler namespace name) &body body)
+  `(call-with-pod-reconciliation ,reconciler ,namespace ,name (lambda () ,@body)))
+
 (defun cancel-running-pod-convergence (reconciler)
   "Yield blocked creation to durable urgent deletion without interrupting deletion itself."
-  (let ((operation (bt:with-lock-held ((reconciler-convergence-lock reconciler))
-                     (reconciler-active-convergence reconciler))))
-    (when operation
+  (dolist (operation (bt:with-lock-held ((reconciler-convergence-lock reconciler))
+                       (copy-list (reconciler-active-convergences reconciler))))
       (ignore-errors
         (bt:interrupt-thread
          (running-pod-convergence-thread operation)
@@ -77,7 +109,7 @@ It is also the catch tag that cancellation throws to."
            (when (eq *running-pod-convergence* operation)
              (if *running-pod-cancellation-deferred*
                  (setf *running-pod-cancellation-pending* t)
-                 (throw operation :superseded))))))))
+                 (throw operation :superseded)))))))
   nil)
 
 (defvar *held-creation-report-seconds* 60
@@ -153,7 +185,7 @@ finishes stops the node starting Pods, and nothing else reports it (podster-uqb.
            (let ((*running-pod-convergence* operation))
              (prune-reconciler-urgent-deletions reconciler)
              (bt:with-lock-held ((reconciler-convergence-lock reconciler))
-               (setf (reconciler-active-convergence reconciler) operation)
+               (push operation (reconciler-active-convergences reconciler))
                ;; New or retried creation must not grab the global lock while a
                ;; finite urgent cleanup job still needs its completion observed.
                (when (plusp (hash-table-count (reconciler-urgent-deletions reconciler)))
@@ -173,8 +205,8 @@ finishes stops the node starting Pods, and nothing else reports it (podster-uqb.
                    cancelled nil)))
       (flet ((release-ownership ()
                (bt:with-lock-held ((reconciler-convergence-lock reconciler))
-                 (when (eq operation (reconciler-active-convergence reconciler))
-                   (setf (reconciler-active-convergence reconciler) nil)))))
+                 (setf (reconciler-active-convergences reconciler)
+                       (delete operation (reconciler-active-convergences reconciler))))))
         ;; Cancellation must not interrupt its own ownership release halfway.
         #+sbcl (sb-sys:without-interrupts (release-ownership))
         #-sbcl (release-ownership)))
@@ -852,14 +884,14 @@ itself."
         (funcall thunk))))
 
 (defun reconcile-pod (reconciler namespace name)
-  "Reconcile the Pod named NAMESPACE/NAME one pass under the reconciler lock and
+  "Reconcile the Pod named NAMESPACE/NAME one pass as its one reconciliation and
    return the status produced, with its status conditions added. Converges a
    deletion or a running Pod as appropriate. If the runtime is unavailable,
    synchronization is skipped and the Pod's last observed status is reported (or
    Pending/ContainerRuntimeUnavailable when there is none), as a kubelet does with a
    dead runtime; a runtime error that is not an outage yields a Pending/RuntimeError
    status, or the retained finalization status for a deleting Pod."
-  (bt:with-lock-held ((reconciler-lock reconciler))
+  (with-pod-reconciliation (reconciler namespace name)
     (let ((pod (get-pod (reconciler-store reconciler) namespace name)))
       (handler-case
           (handler-bind
@@ -933,10 +965,10 @@ spurious 404 from the same request that created the Pod."
                                                       (grace-period nil grace-supplied-p)
                                                       dry-run)
   "Mark the Pod NAMESPACE/NAME for deletion and converge that deletion one pass,
-   under the reconciler lock. Returns (values STATUS POD): the published deletion
+   under the Pod's reconciler lock. Returns (values STATUS POD): the published deletion
    status (NIL on DRY-RUN) and the marked Pod. UID, RESOURCE-VERSION, and
    GRACE-PERIOD are passed through to MARK-POD-DELETING as deletion preconditions."
-  (bt:with-lock-held ((reconciler-lock reconciler))
+  (with-pod-reconciliation (reconciler namespace name)
     (let ((pod (apply #'mark-pod-deleting (reconciler-store reconciler) namespace name
                       :uid uid :resource-version resource-version :dry-run dry-run
                       (when grace-supplied-p (list :grace-period grace-period)))))
@@ -944,12 +976,66 @@ spurious 404 from the same request that created the Pod."
                 (add-pod-status-conditions (reconciler-store reconciler) pod
                                           (converge-deleting-pod reconciler pod))) pod))))
 
+(defvar *pod-resync-seconds* 10
+  "How long a running Pod whose containers have not changed goes without a full reconciliation.
+Projected tokens, ConfigMap and Secret volumes and ephemeral-storage use are caught up at
+least this often; the kubelet's own resync is a minute.")
+
+(defstruct pod-sync
+  "What a full reconciliation of a running Pod saw: its sandboxes' and containers' fingerprint,
+the Pod's resourceVersion, the status it produced, and when the next full one is due."
+  fingerprint resource-version status due)
+
+(defun pod-probes-p (pod)
+  "True when any of POD's containers has a liveness, readiness or startup probe."
+  (let ((spec (gethash "spec" (pod-to-object pod))))
+    (some (lambda (container)
+            (some (lambda (probe) (gethash probe container))
+                  '("livenessProbe" "readinessProbe" "startupProbe")))
+          (concatenate 'list (gethash "initContainers" spec #()) (gethash "containers" spec #())))))
+
+(defun status-all-containers-running-p (status)
+  "True when STATUS is Running with every container running: nothing left for a pass to do."
+  (let ((containers (gethash "containerStatuses" status)))
+    (and (equal "Running" (gethash "phase" status))
+         (plusp (length containers))
+         (every (lambda (container) (gethash "running" (gethash "state" container (core-object))))
+                containers))))
+
+(defun unchanged-pod-status (reconciler pod fingerprints now)
+  "POD's last status when a full reconciliation would find nothing to do -- its sandboxes and
+containers unchanged in FINGERPRINTS since it last ran, the Pod the same revision and not
+deleting, no probe to run, and no resync due by NOW -- otherwise NIL."
+  (let ((sync (and fingerprints (gethash (pod-uid pod) (reconciler-pod-syncs reconciler)))))
+    (and sync
+         (< now (pod-sync-due sync))
+         (equal (pod-resource-version pod) (pod-sync-resource-version sync))
+         (not (deletion-requested-p pod))
+         (equal (gethash (pod-uid pod) fingerprints) (pod-sync-fingerprint sync))
+         (pod-sync-status sync))))
+
+(defun record-pod-sync (reconciler pod fingerprints status now)
+  "Record a full reconciliation of POD that produced STATUS, so later passes can skip it while
+nothing changes; only a probe-less Pod with every container running is ever skipped."
+  (if (and fingerprints (gethash (pod-uid pod) fingerprints)
+           (not (deletion-requested-p pod))
+           (not (pod-probes-p pod))
+           (status-all-containers-running-p status))
+      (setf (gethash (pod-uid pod) (reconciler-pod-syncs reconciler))
+            (make-pod-sync :fingerprint (gethash (pod-uid pod) fingerprints)
+                           :resource-version (pod-resource-version pod)
+                           :status status
+                           :due (+ now (* *pod-resync-seconds* internal-time-units-per-second))))
+      (remhash (pod-uid pod) (reconciler-pod-syncs reconciler))))
+
 (defun reconcile-all (reconciler &key observer)
   "Reconcile every Pod in the store one pass -- deletions first, then by descending
    spec priority -- and return the list of statuses produced. A no-op returning NIL
    while the runtime is unavailable. A superseded creation is dropped silently; any
    other per-Pod error is logged and skipped so one Pod cannot starve the rest.
-   OBSERVER, when given, is called with each Pod and its status."
+   OBSERVER, when given, is called with each Pod and its status. A running Pod with nothing
+   changed since its last full reconciliation keeps that status until *POD-RESYNC-SECONDS*
+   pass, without runtime calls, as the kubelet syncs only Pods its relist saw change."
   ;; kubelet skips Pod synchronization while its runtime is down; the runtime
   ;; supervisor reports the outage once instead of every Pod failing each pass.
   (when (runtime-unavailable-message (reconciler-runtime reconciler))
@@ -957,7 +1043,14 @@ spurious 404 from the same request that created the Pod."
   ;; Relieve node memory pressure by gracefully evicting a low-QoS Pod before the
   ;; pass, rather than leaving the node to the kernel OOM killer.
   (ignore-errors (node-pressure-evict reconciler))
-  (loop for pod in (stable-sort (copy-list (list-pods (reconciler-store reconciler)))
+  (let ((fingerprints (runtime-pod-fingerprints (reconciler-runtime reconciler)))
+        (now (get-internal-real-time))
+        (unlisted (let ((uids (make-hash-table :test #'equal)))
+                    (maphash (lambda (uid sync) (declare (ignore sync)) (setf (gethash uid uids) t))
+                             (reconciler-pod-syncs reconciler))
+                    uids)))
+   (prog1
+    (loop for pod in (stable-sort (copy-list (list-pods (reconciler-store reconciler)))
                                 ;; Finish deletions first, then place the most important Pods.
                                 (lambda (left right)
                                   (let ((left-deleting (deletion-requested-p left))
@@ -965,24 +1058,38 @@ spurious 404 from the same request that created the Pod."
                                     (if (eq (not left-deleting) (not right-deleting))
                                         (> (pod-spec-priority left) (pod-spec-priority right))
                                         left-deleting))))
+        for unchanged = (unchanged-pod-status reconciler pod fingerprints now)
+        do (remhash (pod-uid pod) unlisted)
         append (handler-case
-                   (let ((status (reconcile-pod reconciler (pod-namespace pod) (pod-name pod))))
-                     (when observer (funcall observer pod status))
-                     (list status))
+                   (if unchanged
+                       (list unchanged)
+                       (let ((status (reconcile-pod reconciler (pod-namespace pod) (pod-name pod))))
+                         (record-pod-sync reconciler pod fingerprints status now)
+                         (when observer (funcall observer pod status))
+                         (list status)))
                  (pod-reconciliation-superseded () nil)
                  ;; One Pod's failure must not starve the Pods sorted after it on every pass.
                  (error (condition)
-                   (format *error-output* "gr8s Pod ~A/~A reconciliation failed: ~A~%"
-                           (pod-namespace pod) (pod-name pod) condition)
-                   nil))))
+                   ;; A Pod deleted since the pass listed it has simply gone.
+                   (unless (and (typep condition 'kubernetes-error)
+                                (= 404 (kubernetes-error-status-code condition)))
+                     (format *error-output* "gr8s Pod ~A/~A reconciliation failed: ~A~%"
+                             (pod-namespace pod) (pod-name pod) condition))
+                   nil)))
+    ;; A Pod that has gone keeps no record.
+    (maphash (lambda (uid present) (declare (ignore present)) (remhash uid (reconciler-pod-syncs reconciler)))
+             unlisted))))
 
 (defun call-with-runtime-serialized (reconciler function)
-  "Call FUNCTION under the reconciler lock when the runtime runs containers itself and so shares
-its state with reconciliation. A runtime that delegates to nodes only exchanges messages with
+  "Call FUNCTION under the reconciler lock, once no Pod is reconciling, when the runtime runs
+containers itself and so shares its state with reconciliation. A runtime that delegates to nodes only exchanges messages with
 them, and a node operation's wait, as long as a log read or an exec, must not stall every Pod
 read and write behind it."
   (if (runtime-runs-containers-p (reconciler-runtime reconciler))
-      (bt:with-lock-held ((reconciler-lock reconciler)) (funcall function))
+      (bt:with-lock-held ((reconciler-lock reconciler))
+        (loop until (zerop (reconciler-active-reconciliations reconciler))
+              do (bt:condition-wait (reconciler-reconciliations-finished reconciler) (reconciler-lock reconciler)))
+        (funcall function))
       (funcall function)))
 
 (defun reconciler-logs (reconciler uid container &key tail previous)

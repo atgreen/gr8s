@@ -1429,6 +1429,52 @@ process count against the kernel ceiling; and the heartbeat carries all three."
 ;;; superseded before it reaches the rest leaves them unreconciled. The agent now
 ;;; says so when that has lasted a minute.
 
+(test a-superseded-pass-stops-waiting-for-pods-still-converging
+  (let* ((release (bt:make-semaphore))
+         (finished nil)
+         (started (get-internal-real-time)))
+    (flet ((converge (pod)
+             (when (eq pod :slow)
+               (bt:wait-on-semaphore release)
+               (setf finished t))
+             pod))
+      (signals gr8s.kubelet::pod-reconciliation-superseded
+        (gr8s.agent::map-assigned-pods-in-parallel #'converge '(:a :slow :b) :abandon (constantly t)))
+      (is (< (- (get-internal-real-time) started) (* 5 internal-time-units-per-second))
+          "the pass did not wait for the slow Pod")
+      (is-false finished)
+      (bt:signal-semaphore release)
+      (is-true (wait-until (lambda () finished) :timeout 5) "the slow Pod still finishes")
+      (is (equal '(:a :b :c)
+                 (gr8s.agent::map-assigned-pods-in-parallel #'converge '(:a :b :c)))
+          "a pass nothing supersedes returns every result in order"))))
+
+(test a-newer-snapshot-fences-only-pods-it-changes
+  (let* ((node (gr8s.agent::%make-node-runtime :runtime t))
+         (pod (node-log-test-pod "kept"))
+         (older (make-instance 'gr8s.node.v1::desired-state-snapshot :revision 4)))
+    (flet ((receive (revision assignments)
+             (let ((received (make-hash-table :test #'equal)))
+               (loop for (uid version deleting) in assignments
+                     do (setf (gethash uid received) (cons version deleting)))
+               (setf (gr8s.agent::node-runtime-received-revision node) revision
+                     (gr8s.agent::node-runtime-received-assignments node) received)))
+           (fenced-p ()
+             (handler-case (progn (gr8s.agent::ensure-node-snapshot-assigns-pod node older pod) nil)
+               (gr8s.kubelet::pod-reconciliation-superseded () t))))
+      (receive 4 nil)
+      (is-false (fenced-p) "the current snapshot is never fenced")
+      (receive 5 (list (list (pod-uid pod) (pod-resource-version pod) nil) (list "added-uid" "9" nil)))
+      (is-false (fenced-p) "a newer snapshot that only adds Pods keeps this one")
+      (receive 6 (list (list (pod-uid pod) "changed" nil)))
+      (is-true (fenced-p) "a changed revision is fenced")
+      (receive 7 (list (list (pod-uid pod) (pod-resource-version pod) t)))
+      (is-true (fenced-p) "a deletion is fenced")
+      (receive 8 nil)
+      (is-true (fenced-p) "a withdrawal is fenced")
+      (signals gr8s.kubelet::pod-reconciliation-superseded
+        (gr8s.agent::ensure-node-snapshot-current node older)))))
+
 (test an-agent-reports-snapshot-applications-that-never-reach-every-pod
   (let* ((node (gr8s.agent::%make-node-runtime :runtime t))
          (pod (node-log-test-pod "late"))

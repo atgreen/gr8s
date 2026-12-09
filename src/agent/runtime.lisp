@@ -73,10 +73,14 @@
   (reclaim-queue (make-volume-reclaim-queue))
   ;; The internal real time at which to look next for container logs to rotate.
   (next-log-rotation 0)
+  ;; Internal real time before which orphaned Pod volumes are not looked for again.
+  (next-orphaned-volume-cleanup 0)
   (lock (bt:make-lock "gr8s node runtime"))
   (state-changed (bt:make-condition-variable :name "gr8s node runtime state"))
   (apply-lock (bt:make-lock "gr8s node snapshot application"))
   (received-revision -1)
+  ;; Pod UID to (resourceVersion . deleting) as the snapshot at RECEIVED-REVISION assigns it.
+  (received-assignments (make-hash-table :test #'equal))
   applied-snapshot
   full-snapshot-applied-at
   ;; Since when (internal real time) every snapshot application has been
@@ -1621,6 +1625,9 @@ the runtime lock."
               (node-runtime-state-changed node-runtime)
               (node-runtime-lock node-runtime)))))
 
+(defparameter +orphaned-volume-cleanup-seconds+ 2
+  "How often snapshot application looks for orphaned Pod volumes, as the kubelet's housekeeping period.")
+
 (defparameter +container-log-rotation-seconds+ 10
   "How often the agent looks for container logs to rotate, as kubelet does.")
 
@@ -2558,12 +2565,26 @@ while the server still assigns that UID at that version."
       (node-runtime-wireguard-path-state node-runtime)
       (or (node-runtime-node-name node-runtime) "")))))
 
+(defparameter +deletion-timestamp-octets+ (trivial-utf-8:string-to-utf-8-bytes "\"deletionTimestamp\"")
+  "The JSON key a deleting Pod's metadata carries, as octets.")
+
+(defun assignment-may-be-deleting-p (assignment)
+  "True unless ASSIGNMENT's Pod certainly has no deletionTimestamp: it is flagged deleting, or
+its JSON mentions the key anywhere. Finding that out costs a byte search, not a parse."
+  (or (slot-value assignment 'gr8s.node.v1::deleting)
+      (search +deletion-timestamp-octets+ (slot-value assignment 'gr8s.node.v1::pod-json))))
+
 (defun receive-node-snapshot-intent (node-runtime snapshot)
   "Persist exact urgent deletion intent before cancelling creation or waiting for runtime I/O."
-  ;; Parse every assignment before changing any local intent. One that can't
-  ;; be read stays assigned, so its running Pod isn't mistaken for a withdrawn one.
+  ;; Parse every assignment that may be deleting before changing any local intent; only those carry
+  ;; intent to persist here, and parsing all of every snapshot made a burst quadratic. One
+  ;; that can't be read stays assigned, so its running Pod isn't mistaken for a withdrawn one.
   (let* ((assignments (slot-value snapshot 'gr8s.node.v1::pods))
-         (pods (remove nil (mapcar #'parse-node-assignment assignments)))
+         (pods (remove nil (mapcar #'parse-node-assignment
+                                   (remove-if-not #'assignment-may-be-deleting-p assignments))))
+         (listed (let ((uids (make-hash-table :test #'equal)))
+                   (dolist (assignment assignments uids)
+                     (setf (gethash (slot-value assignment 'gr8s.node.v1::uid) uids) t))))
          (revision (slot-value snapshot 'gr8s.node.v1::revision))
          (urgent nil))
     (bt:with-lock-held ((node-runtime-arrival-lock node-runtime))
@@ -2573,9 +2594,7 @@ while the server still assigns that UID at that version."
         (let ((assigned (find (pod-uid existing) pods :key #'pod-uid :test #'equal)))
           (when (if assigned
                     (deletion-requested-p assigned)
-                    (not (find (pod-uid existing) assignments
-                               :key (lambda (assignment) (slot-value assignment 'gr8s.node.v1::uid))
-                               :test #'equal)))
+                    (not (gethash (pod-uid existing) listed)))
             (handler-case
                 (let ((projected
                         (if assigned
@@ -2594,16 +2613,39 @@ while the server still assigns that UID at that version."
                   (error condition)))))))
       ;; A failed persist never publishes the revision or cancels CRI. A retry
       ;; may repeat already durable deletion intent, but cannot undo it.
-      (setf (node-runtime-received-revision node-runtime) revision))
+      (setf (node-runtime-received-revision node-runtime) revision)
+      (let ((received (make-hash-table :test #'equal)))
+        (dolist (assignment assignments)
+          (setf (gethash (slot-value assignment 'gr8s.node.v1::uid) received)
+                (cons (slot-value assignment 'gr8s.node.v1::resource-version)
+                      (slot-value assignment 'gr8s.node.v1::deleting))))
+        (setf (node-runtime-received-assignments node-runtime) received)))
     (when urgent
       (prioritize-reconciler-deletions (node-runtime-reconciler node-runtime) urgent))
     (not (null urgent))))
+
+(defun node-snapshot-superseded-p (node-runtime snapshot)
+  "True once a snapshot newer than SNAPSHOT has been received."
+  (bt:with-lock-held ((node-runtime-arrival-lock node-runtime))
+    (< (slot-value snapshot 'gr8s.node.v1::revision) (node-runtime-received-revision node-runtime))))
 
 (defun ensure-node-snapshot-current (node-runtime snapshot)
   "Fence obsolete application before it can create another Pod or acknowledge a revision."
   (when (bt:with-lock-held ((node-runtime-arrival-lock node-runtime))
           (< (slot-value snapshot 'gr8s.node.v1::revision)
              (node-runtime-received-revision node-runtime)))
+    (error 'pod-reconciliation-superseded)))
+
+(defun ensure-node-snapshot-assigns-pod (node-runtime snapshot pod)
+  "Fence obsolete application before it creates POD, unless the newest snapshot received
+assigns POD exactly as SNAPSHOT does. A burst of Pod writes sends a snapshot per write, each
+only adding Pods; abandoning the pass at each would restart it from its first Pod while the
+burst lasts (podster-1n03). Acknowledgement is still fenced by ENSURE-NODE-SNAPSHOT-CURRENT."
+  (when (bt:with-lock-held ((node-runtime-arrival-lock node-runtime))
+          (and (< (slot-value snapshot 'gr8s.node.v1::revision)
+                  (node-runtime-received-revision node-runtime))
+               (not (equal (gethash (pod-uid pod) (node-runtime-received-assignments node-runtime))
+                           (cons (pod-resource-version pod) (deletion-requested-p pod))))))
     (error 'pod-reconciliation-superseded)))
 
 (defvar *node-network-policy-lock* (bt:make-lock "gr8s node network policy")
@@ -2808,6 +2850,58 @@ before it reached every Pod; the last stopped at Pod ~A/~A, ~D of ~D. Pods after
   (setf (node-runtime-pod-pass-superseded-since node-runtime) nil
         (node-runtime-pod-pass-stall-reported-at node-runtime) nil))
 
+(defun unchanged-pod-observation (node-runtime pod fingerprints now)
+  "The observation last reported for POD when its reconciler would skip it by NOW -- running,
+unchanged in FINGERPRINTS and at the same revision -- so a snapshot that only adds other Pods
+does not re-converge every Pod already running; otherwise NIL."
+  (and (gr8s.kubelet::unchanged-pod-status (node-runtime-reconciler node-runtime) pod fingerprints now)
+       (bt:with-lock-held ((node-runtime-observed-lock node-runtime))
+         (gethash (pod-uid pod) (node-runtime-observed-statuses node-runtime)))))
+
+(defvar *node-pod-workers* 8
+  "How many assigned Pods a node converges at once. One Pod's sandbox creation waits on
+containerd and CNI, so converging them one at a time leaves the node idle between them. On a
+2-vCPU node a 49-Pod burst's p95 start latency was 11 s with 2, 8 s with 4 and 6-7 s with 8;
+12 and 16 were no better.")
+
+(defun map-assigned-pods-in-parallel (function pods &key (abandon (constantly nil)) (first-p (constantly nil)))
+  "Call FUNCTION on each of PODS from up to *NODE-POD-WORKERS* threads and return its non-NIL
+results in PODS' order. A condition that unwinds one call -- a superseded snapshot -- stops the
+workers taking more Pods and is resignalled here, once they have all finished, so the caller's
+handlers see it as they did a serial pass. Once every Pod has been taken, a true ABANDON stops
+the wait for the ones still converging: they finish on their own threads, under their own Pod
+locks, while this signals POD-RECONCILIATION-SUPERSEDED so a newer snapshot's Pods need not queue
+behind the slowest of this one's (podster-1n03). Every Pod satisfying FIRST-P has finished
+before any other starts: a deletion fences creation until its cleanup completes, so a serial
+pass placed deletions first and a parallel one must too."
+  (let ((first (remove-if-not first-p pods)))
+    (when (and first (notevery first-p pods))
+      (return-from map-assigned-pods-in-parallel
+        (append (map-assigned-pods-in-parallel function first :abandon abandon)
+                (map-assigned-pods-in-parallel function (remove-if first-p pods) :abandon abandon)))))
+  (let* ((items (coerce pods 'vector))
+         (results (make-array (length items) :initial-element nil))
+         (next 0)
+         (stop nil)
+         (lock (bt:make-lock "gr8s node Pod workers")))
+    (flet ((work ()
+             (loop for index = (bt:with-lock-held (lock)
+                                 (when (and (null stop) (< next (length items)))
+                                   (prog1 next (incf next))))
+                   while index
+                   do (handler-case (setf (aref results index) (funcall function (aref items index)))
+                        (serious-condition (condition)
+                          (bt:with-lock-held (lock) (unless stop (setf stop condition)))))))
+           (all-taken-p () (bt:with-lock-held (lock) (>= next (length items)))))
+      (let ((threads (loop repeat (min *node-pod-workers* (length items))
+                           collect (bt:make-thread #'work :name "gr8s node Pod worker"))))
+        (loop while (some #'bt:thread-alive-p threads)
+              do (when (and (all-taken-p) (funcall abandon))
+                   (error 'pod-reconciliation-superseded))
+                 (sleep 0.01))))
+    (when stop (error stop))
+    (remove nil (coerce results 'list))))
+
 (defun reconcile-node-snapshot (node-runtime snapshot)
   "Apply one control-plane SNAPSHOT to this node and return the assigned Pods' observed
 statuses. Errors unless the runtime is running, and waits briefly for a restarting
@@ -2865,9 +2959,15 @@ or Gateway listeners did not converge, so the revision is retried."
                                (node-runtime-assigned-versions node-runtime))
                       (slot-value assignment 'gr8s.node.v1::resource-version))))
             ;; KEP-3756: volumes of Pods this node no longer knows, as after a lost store or a
-            ;; reboot that took their sandboxes, are found on disk and cleaned up.
+            ;; reboot that took their sandboxes, are found on disk and cleaned up. Like the
+            ;; kubelet's housekeeping, at most every +ORPHANED-VOLUME-CLEANUP-SECONDS+: a burst
+            ;; of Pod writes sends snapshots far faster, and each look walks every Pod's directory.
             (let ((runtime (node-runtime-runtime node-runtime)))
-              (when (containerd-runtime-p runtime)
+              (when (and (containerd-runtime-p runtime)
+                         (>= (get-internal-real-time) (node-runtime-next-orphaned-volume-cleanup node-runtime)))
+                (setf (node-runtime-next-orphaned-volume-cleanup node-runtime)
+                      (+ (get-internal-real-time)
+                         (* +orphaned-volume-cleanup-seconds+ internal-time-units-per-second)))
                 (ignore-errors
                  (gr8s.kubelet::cleanup-orphaned-pod-volumes
                   runtime
@@ -2983,6 +3083,11 @@ or Gateway listeners did not converge, so the revision is retried."
                                       (and (deletion-requested-p left)
                                            (not (deletion-requested-p right))))))
                  (reached 0)
+                 (failed-lock (bt:make-lock "gr8s failed Pod assignments"))
+                 (reconciler (node-runtime-reconciler node-runtime))
+                 ;; One listing tells which Pods have nothing to converge, as for the worker's passes.
+                 (fingerprints (gr8s.runtime:runtime-pod-fingerprints (node-runtime-runtime node-runtime)))
+                 (listed-at (get-internal-real-time))
                  (statuses
                   (handler-bind
                       ((pod-reconciliation-superseded
@@ -2991,30 +3096,35 @@ or Gateway listeners did not converge, so the revision is retried."
                            (ignore-errors
                              (note-pod-pass-superseded node-runtime (nth (max 0 (1- reached)) pods)
                                                        reached (length pods))))))
-                    (loop for pod in pods
-                          for status = (handler-case
+                    (map-assigned-pods-in-parallel
+                     (lambda (pod)
+                       (handler-case
                                            (progn
                                              (incf reached)
-                                             (ensure-node-snapshot-current node-runtime snapshot)
-                                             (put-assigned-pod (node-runtime-store node-runtime) pod)
-                                             (ensure-node-snapshot-current node-runtime snapshot)
-                                             (let* ((started (get-internal-real-time))
-                                                    (status (reconcile-pod (node-runtime-reconciler node-runtime)
-                                                                           (pod-namespace pod) (pod-name pod))))
-                                               ;; As the kubelet's pod workers and start latency measure them.
-                                               (ignore-errors
-                                                 (note-pod-sync (pod-uid pod) (pod-resource-version pod) (deletion-requested-p pod)
-                                                                (/ (- (get-internal-real-time) started) internal-time-units-per-second))
-                                                 (note-pod-phase (pod-uid pod) (gethash "phase" status)))
-                                               (cache-node-observation node-runtime pod status)))
+                                             (ensure-node-snapshot-assigns-pod node-runtime snapshot pod)
+                                             (or (unchanged-pod-observation node-runtime pod fingerprints listed-at)
+                                                 (progn
+                                                   (put-assigned-pod (node-runtime-store node-runtime) pod)
+                                                   (ensure-node-snapshot-assigns-pod node-runtime snapshot pod)
+                                                   (let* ((started (get-internal-real-time))
+                                                          (status (reconcile-pod reconciler (pod-namespace pod) (pod-name pod))))
+                                                     ;; As the kubelet's pod workers and start latency measure them.
+                                                     (ignore-errors
+                                                       (note-pod-sync (pod-uid pod) (pod-resource-version pod) (deletion-requested-p pod)
+                                                                      (/ (- (get-internal-real-time) started) internal-time-units-per-second))
+                                                       (note-pod-phase (pod-uid pod) (gethash "phase" status)))
+                                                     (gr8s.kubelet::record-pod-sync reconciler pod fingerprints status listed-at)
+                                                     (cache-node-observation node-runtime pod status)))))
                                          ;; The next Pod still has to run. Cancellation and
                                          ;; supersession aren't errors, so they still unwind this.
                                          (error (condition)
                                            (format *error-output* "gr8s Pod ~A/~A assignment failed: ~A~%"
                                                    (pod-namespace pod) (pod-name pod) condition)
-                                           (push pod failed)
-                                           nil))
-                          when status collect status))))
+                                           (bt:with-lock-held (failed-lock) (push pod failed))
+                                           nil)))
+                     pods
+                     :abandon (lambda () (node-snapshot-superseded-p node-runtime snapshot))
+                     :first-p #'deletion-requested-p))))
             (note-pod-pass-completed node-runtime)
             (ensure-node-snapshot-current node-runtime snapshot)
             (bt:with-lock-held ((node-runtime-observed-lock node-runtime))

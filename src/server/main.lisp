@@ -5506,14 +5506,11 @@ the outer node's 169.254.1.1, so it takes 169.254.2.1 (podster-5oix)."
 
 (defun main-with-environment (arguments environment cni-entry)
   "The gr8s entry point, with its environment reader and CNI handler injected so
-   tests can drive it. Writes the CNI plugin image when the first argument is the
-   CNI-image command; runs CNI-ENTRY when ENVIRONMENT reports CNI_COMMAND
+   tests can drive it. Runs CNI-ENTRY when ENVIRONMENT reports CNI_COMMAND
    (containerd invokes this binary as its CNI plugin); otherwise parses ARGUMENTS
    and runs the chosen subcommand, printing a banner and installing the
    timeout/memory guards for the long-running ones. Returns the process exit code,
    and 2 for any error it catches."
-  (when (equal (first arguments) +cni-image-command+)
-    (write-cni-plugin-image (second arguments)))
   (if (funcall environment "CNI_COMMAND")
       (funcall cni-entry)
       (handler-case

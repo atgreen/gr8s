@@ -636,6 +636,29 @@ rotated file. Container names can't hold a dot, so NAME. is exactly this contain
   (let ((path (runtime-log-file runtime uid container-name :previous previous)))
     (if (probe-file path) (uiop:read-file-string path) "")))
 
+(defmethod runtime-pod-fingerprints ((runtime containerd-runtime))
+  "Each gr8s Pod's sandboxes and containers by id and state, from one ListPodSandbox and one
+ListContainers: a restart, exit or new sandbox changes it, as the kubelet's PLEG relist sees."
+  (handler-case
+      (let ((socket (containerd-runtime-socket-path runtime))
+            (managed (list (cons +gr8s-managed-label+ "true")))
+            (fingerprints (make-hash-table :test #'equal)))
+        (flet ((note (labels entry)
+                 (let ((uid (cdr (assoc +gr8s-uid-label+ labels :test #'string=))))
+                   (when uid (push entry (gethash uid fingerprints))))))
+          (dolist (sandbox (cri-list-pod-sandboxes socket :labels managed))
+            (note (cri-pod-sandbox-info-labels sandbox)
+                  (list (cri-pod-sandbox-info-id sandbox) (cri-pod-sandbox-info-state sandbox))))
+          (dolist (container (cri-list-containers socket :labels managed))
+            (note (cri-container-summary-labels container)
+                  (list (cri-container-summary-id container) (cri-container-summary-state container)))))
+        (maphash (lambda (uid entries)
+                   (setf (gethash uid fingerprints) (sort entries #'string< :key #'first)))
+                 fingerprints)
+        fingerprints)
+    ;; Without a listing nothing is known unchanged, so every Pod is reconciled in full.
+    (error () nil)))
+
 (defmethod runtime-rotate-logs ((runtime containerd-runtime))
   (let ((socket (containerd-runtime-socket-path runtime)))
     (dolist (summary (cri-list-containers socket :labels (list (cons +gr8s-managed-label+ "true"))))
