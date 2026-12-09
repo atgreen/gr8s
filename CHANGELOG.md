@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.31] — 2026-12-09
+
 ### Fixed
 
 - An agent finds and cleans up the volumes of Pods it no longer knows, for example after a lost store or a reboot that took their sandboxes, as upstream's kubelet cleans up orphaned Pod volumes (KEP-3756). CSI volumes are unpublished from their on-disk records, and the rest are unmounted and removed. Before, they stayed mounted forever.
@@ -2907,7 +2909,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.30...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.31...HEAD
+[v1.37.2-gr8s.31]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.30...v1.37.2-gr8s.31
 [v1.37.2-gr8s.30]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.29...v1.37.2-gr8s.30
 [v1.37.2-gr8s.29]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.28...v1.37.2-gr8s.29
 [v1.37.2-gr8s.28]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.27...v1.37.2-gr8s.28
