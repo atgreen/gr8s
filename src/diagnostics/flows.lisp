@@ -40,6 +40,38 @@ policies) . count) in order of first appearance."
                  (if entry (incf (cdr entry)) (push (cons key 1) groups))))
     (nreverse groups)))
 
+(defparameter +link-local-discovery-ports+ '((5353 . "mDNS") (3702 . "WS-Discovery") (5355 . "LLMNR") (1900 . "SSDP"))
+  "UDP ports hosts announce and look for each other on, across a link.")
+
+(defun link-local-discovery-p (group)
+  "Whether GROUP's drops are a neighbour's link-local discovery chatter -- IPv6 neighbour
+discovery, or mDNS, WS-Discovery, LLMNR or SSDP from an fe80:: address -- which a Pod isolated
+for ingress drops by design, not a connection anything is waiting on."
+  (destructuring-bind ((direction peer port protocol policies) . count) group
+    (declare (ignore direction policies count))
+    (and (stringp peer) (uiop:string-prefix-p "fe80:" (string-downcase peer))
+         (or (equalp protocol "ICMPv6")
+             (and (equalp protocol "UDP") (assoc port +link-local-discovery-ports+))))))
+
+(defun link-local-discovery-note (pod ns groups evidence)
+  "One advisory note for all of a Pod's dropped link-local discovery GROUPS."
+  (let ((kinds (remove-duplicates
+                (mapcar (lambda (group)
+                          (destructuring-bind ((direction peer port protocol policies) . count) group
+                            (declare (ignore direction peer policies count))
+                            (or (cdr (assoc port +link-local-discovery-ports+)) protocol)))
+                        groups)
+                :test #'equal :from-end t)))
+    (object "code" "network-policy-drops" "rule" "network-policy-drops" "severity" "advisory"
+            "summary" (format nil "Pod ~A: NetworkPolicy dropped ~D link-local discovery packet~:P (~{~A~^, ~}) from ~D ~
+neighbour~:P, as an isolated Pod does."
+                              (field pod "metadata" "name") (reduce #'+ groups :key #'cdr) kinds
+                              (length (remove-duplicates groups :test #'equal :key #'cadar)))
+            "nextStep" (format nil "Nothing, unless the Pod relies on link-local discovery. gr8s doctor observe ~
+--namespace ~A --pod ~A --verdict dropped shows the drops as they happen."
+                               ns (field pod "metadata" "name"))
+            "evidence" (vector evidence))))
+
 (defun policy-drop-finding (pod ns group evidence)
   (destructuring-bind ((direction peer port protocol policies) . count) group
     (let ((ingress (equal direction "ingress")))
@@ -62,7 +94,8 @@ gr8s doctor observe --namespace ~A --pod ~A --verdict dropped shows the drops as
               "evidence" (vector evidence)))))
 
 (defun augment-pod-flows (report pod kind ns getter)
-  "Add to a Pod's REPORT a finding for each kind of recent NetworkPolicy drop of it."
+  "Add to a Pod's REPORT a finding for each kind of recent NetworkPolicy drop of it, and one
+advisory note for all its dropped link-local discovery chatter."
   (when (and (equal kind "Pod") (hash-table-p pod)
              (plusp (length (gethash "evidence" report)))
              (equal "present" (field (aref (gethash "evidence" report) 0) "result")))
@@ -77,5 +110,8 @@ gr8s doctor observe --namespace ~A --pod ~A --verdict dropped shows the drops as
                                                  "result" "present" "observedAt" (or observed-at (timestamp)))))
                     (gethash "findings" report)
                     (concatenate 'vector (gethash "findings" report)
-                                 (map 'vector (lambda (group) (policy-drop-finding pod ns group id)) groups))
+                                 (map 'vector (lambda (group) (policy-drop-finding pod ns group id))
+                                      (remove-if #'link-local-discovery-p groups))
+                                 (let ((discovery (remove-if-not #'link-local-discovery-p groups)))
+                                   (when discovery (vector (link-local-discovery-note pod ns discovery id)))))
                     (gethash "status" report) "findings"))))))))

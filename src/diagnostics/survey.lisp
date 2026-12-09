@@ -231,6 +231,18 @@ rules/explanation.pl."
   "How symptoms are matched to causes. The tests wrap it to check the rules
 against the same search written in Lisp.")
 
+(defun claimed-owner-target (key resources)
+  "The target of the controller KEY's resource names in its ownerReferences, whether or not
+that controller still exists: the Pods of a deleted Job are still one Job's Pods."
+  (let* ((resource (gethash key resources))
+         (reference (and resource
+                         (find t (or (field resource "metadata" "ownerReferences") #())
+                               :key (lambda (owner) (field owner "controller"))))))
+    (when (and reference (stringp (field reference "kind")) (stringp (field reference "name")))
+      (key-target (list (field reference "kind")
+                        (and (namespaced-kind-p (field reference "kind")) (second key))
+                        (field reference "name"))))))
+
 (defun explain-findings (reports resources)
   "Return problems in the order to fix them, the number of advisory notes, and
 what has recovered. A symptom is explained by a cause on its own resource or on
@@ -282,7 +294,9 @@ that needs a looser link is recorded as possible, not certain."
                  ;; Replicas of one workload with the same finding are one problem,
                  ;; as are several users of one missing object.
                  (let* ((target (car entry)) (finding (cdr entry)) (key (gethash target keys))
-                        (owner (and key (gethash key owners) (key-target (top-owner key))))
+                        (owner (and key (if (gethash key owners)
+                                            (key-target (top-owner key))
+                                            (claimed-owner-target key resources))))
                         (name (and key (third key)))
                         (shape (cond ((gethash "subject" finding)
                                       (list (gethash "subject" finding) (gethash "detailKey" finding)))
