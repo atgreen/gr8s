@@ -2864,14 +2864,21 @@ containerd and CNI, so converging them one at a time leaves the node idle betwee
 2-vCPU node a 49-Pod burst's p95 start latency was 11 s with 2, 8 s with 4 and 6-7 s with 8;
 12 and 16 were no better.")
 
-(defun map-assigned-pods-in-parallel (function pods &key (abandon (constantly nil)))
+(defun map-assigned-pods-in-parallel (function pods &key (abandon (constantly nil)) (first-p (constantly nil)))
   "Call FUNCTION on each of PODS from up to *NODE-POD-WORKERS* threads and return its non-NIL
 results in PODS' order. A condition that unwinds one call -- a superseded snapshot -- stops the
 workers taking more Pods and is resignalled here, once they have all finished, so the caller's
 handlers see it as they did a serial pass. Once every Pod has been taken, a true ABANDON stops
 the wait for the ones still converging: they finish on their own threads, under their own Pod
 locks, while this signals POD-RECONCILIATION-SUPERSEDED so a newer snapshot's Pods need not queue
-behind the slowest of this one's (podster-1n03)."
+behind the slowest of this one's (podster-1n03). Every Pod satisfying FIRST-P has finished
+before any other starts: a deletion fences creation until its cleanup completes, so a serial
+pass placed deletions first and a parallel one must too."
+  (let ((first (remove-if-not first-p pods)))
+    (when (and first (notevery first-p pods))
+      (return-from map-assigned-pods-in-parallel
+        (append (map-assigned-pods-in-parallel function first :abandon abandon)
+                (map-assigned-pods-in-parallel function (remove-if first-p pods) :abandon abandon)))))
   (let* ((items (coerce pods 'vector))
          (results (make-array (length items) :initial-element nil))
          (next 0)
@@ -3116,7 +3123,8 @@ or Gateway listeners did not converge, so the revision is retried."
                                            (bt:with-lock-held (failed-lock) (push pod failed))
                                            nil)))
                      pods
-                     :abandon (lambda () (node-snapshot-superseded-p node-runtime snapshot))))))
+                     :abandon (lambda () (node-snapshot-superseded-p node-runtime snapshot))
+                     :first-p #'deletion-requested-p))))
             (note-pod-pass-completed node-runtime)
             (ensure-node-snapshot-current node-runtime snapshot)
             (bt:with-lock-held ((node-runtime-observed-lock node-runtime))
