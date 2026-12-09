@@ -75,6 +75,8 @@
   (next-log-rotation 0)
   ;; Internal real time before which orphaned Pod volumes are not looked for again.
   (next-orphaned-volume-cleanup 0)
+  ;; Internal real time before which the worker's periodic network repair is not due again.
+  (next-network-repair 0)
   (lock (bt:make-lock "gr8s node runtime"))
   (state-changed (bt:make-condition-variable :name "gr8s node runtime state"))
   (apply-lock (bt:make-lock "gr8s node snapshot application"))
@@ -1625,6 +1627,19 @@ the runtime lock."
               (node-runtime-state-changed node-runtime)
               (node-runtime-lock node-runtime)))))
 
+(defparameter +network-repair-seconds+ 10
+  "How often the reconciliation worker re-applies the node network and every Pod's dataplane
+tables as a repair. A snapshot or a new Pod address converges them at once; this only mends
+kernel state that drifted on its own, and every second it cost an idle node ~4% of a vCPU.")
+
+(defun network-repair-due-p (node-runtime)
+  "True, and the next repair scheduled, once +NETWORK-REPAIR-SECONDS+ have passed since the last."
+  (let ((now (get-internal-real-time)))
+    (when (>= now (node-runtime-next-network-repair node-runtime))
+      (setf (node-runtime-next-network-repair node-runtime)
+            (+ now (* +network-repair-seconds+ internal-time-units-per-second)))
+      t)))
+
 (defparameter +orphaned-volume-cleanup-seconds+ 2
   "How often snapshot application looks for orphaned Pod volumes, as the kubelet's housekeeping period.")
 
@@ -1662,24 +1677,26 @@ health-check servers and runtime deletions."
                 (node-runtime-reconciler node-runtime)
                 :before-reconcile (lambda ()
                                     (gr8s.kubelet::reconcile-node-resource-manager (node-runtime-resource-manager node-runtime))
-                                    (reconcile-cached-node-network node-runtime)
-                                    (reconcile-node-runtime-wireguard-paths node-runtime)
-                                    (when (node-runtime-service-lb node-runtime)
-                                      (handler-case
-                                          (when (gr8s.network:service-packet-gc-compatible-p
-                                                 (node-runtime-service-lb node-runtime))
-                                            (gr8s.network:sweep-service-packet-state
-                                             (node-runtime-service-lb node-runtime)))
-                                        (error (condition)
-                                          (format *error-output* "gr8s: Service flow GC failed: ~A~%" condition))))
-                                    ;; Re-run dataplane convergence every tick, not only on a new
-                                    ;; control-plane snapshot: the out-of-process CNI plugin adds Pod
-                                    ;; allocations the agent must pick up to populate local/host/remote
-                                    ;; redirect tables for live Pods (podster-6yd). Fail-soft.
-                                    (handler-case
-                                        (converge-node-network-policies node-runtime)
-                                      (error (condition)
-                                        (format *error-output* "gr8s: NetworkPolicy convergence failed: ~A~%" condition)))
+                                    (let ((repair (network-repair-due-p node-runtime)))
+                                      (when repair (reconcile-cached-node-network node-runtime))
+                                      (reconcile-node-runtime-wireguard-paths node-runtime)
+                                      (when (node-runtime-service-lb node-runtime)
+                                        (handler-case
+                                            (when (gr8s.network:service-packet-gc-compatible-p
+                                                   (node-runtime-service-lb node-runtime))
+                                              (gr8s.network:sweep-service-packet-state
+                                               (node-runtime-service-lb node-runtime)))
+                                          (error (condition)
+                                            (format *error-output* "gr8s: Service flow GC failed: ~A~%" condition))))
+                                      ;; Re-run dataplane convergence as a periodic repair, not only on a
+                                      ;; new control-plane snapshot or Pod address, so allocations the CNI
+                                      ;; plugin added reach the local/host/remote redirect tables for live
+                                      ;; Pods even if no event did (podster-6yd). Fail-soft.
+                                      (when repair
+                                        (handler-case
+                                            (converge-node-network-policies node-runtime)
+                                          (error (condition)
+                                            (format *error-output* "gr8s: NetworkPolicy convergence failed: ~A~%" condition)))))
                                     (handler-case
                                         (converge-host-port-forwarders (node-runtime-host-port-forwarders node-runtime)
                                                                        (node-runtime-store node-runtime))
