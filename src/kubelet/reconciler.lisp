@@ -976,10 +976,11 @@ spurious 404 from the same request that created the Pod."
                 (add-pod-status-conditions (reconciler-store reconciler) pod
                                           (converge-deleting-pod reconciler pod))) pod))))
 
-(defvar *pod-resync-seconds* 10
+(defvar *pod-resync-seconds* 30
   "How long a running Pod whose containers have not changed goes without a full reconciliation.
 Projected tokens, ConfigMap and Secret volumes and ephemeral-storage use are caught up at
-least this often; the kubelet's own resync is a minute.")
+least this often; the kubelet's own resync is a minute. A full pass over an idle Pod costs
+~15 ms, so 49 Pods resynced every 10 s kept ~7% of a vCPU busy.")
 
 (defstruct pod-sync
   "What a full reconciliation of a running Pod saw: its sandboxes' and containers' fingerprint,

@@ -75,6 +75,10 @@
   (next-log-rotation 0)
   ;; Internal real time before which orphaned Pod volumes are not looked for again.
   (next-orphaned-volume-cleanup 0)
+  ;; Internal real time before which the worker's periodic network repair is not due again.
+  (next-network-repair 0)
+  ;; The thread watching rtnetlink for events that make that repair due at once.
+  network-monitor
   (lock (bt:make-lock "gr8s node runtime"))
   (state-changed (bt:make-condition-variable :name "gr8s node runtime state"))
   (apply-lock (bt:make-lock "gr8s node snapshot application"))
@@ -1625,6 +1629,43 @@ the runtime lock."
               (node-runtime-state-changed node-runtime)
               (node-runtime-lock node-runtime)))))
 
+(defparameter +network-repair-seconds+ 60
+  "How often the reconciliation worker re-applies the node network and every Pod's dataplane
+tables as a repair when nothing asked for it. A snapshot or a new Pod address converges them at
+once, and a kernel event reporting a route, link or VXLAN forwarding entry gone makes the repair
+due at once (START-NETWORK-EVENT-MONITOR); this backstop only mends drift no event reported. Run
+every second it cost an idle node ~4% of a vCPU.")
+
+(defun start-network-event-monitor (node-runtime)
+  "Watch rtnetlink from a thread of its own and make the next network repair due whenever the
+kernel reports something the node network may rely on going away. Returns the thread, or NIL
+when the monitor can't be opened: the periodic repair still runs."
+  (let ((fd (handler-case (gr8s.network::open-rtnetlink-monitor)
+              (error (condition)
+                (format *error-output* "gr8s: watching kernel network events failed, repairing every ~Ds: ~A~%"
+                        +network-repair-seconds+ condition)
+                nil))))
+    (when fd
+      (bt:make-thread
+       (lambda ()
+         (unwind-protect
+              (let ((buffer (make-array 65536 :element-type '(unsigned-byte 8))))
+                (loop until (node-runtime-stopping-p node-runtime)
+                      do (when (and (sb-sys:wait-until-fd-usable fd :input 1)
+                                    (ignore-errors (gr8s.network::drain-rtnetlink-monitor fd buffer)))
+                           ;; The worker's next tick, within a second, repairs.
+                           (setf (node-runtime-next-network-repair node-runtime) 0))))
+           (sb-posix:close fd)))
+       :name "gr8s network event monitor"))))
+
+(defun network-repair-due-p (node-runtime)
+  "True, and the next repair scheduled, once +NETWORK-REPAIR-SECONDS+ have passed since the last."
+  (let ((now (get-internal-real-time)))
+    (when (>= now (node-runtime-next-network-repair node-runtime))
+      (setf (node-runtime-next-network-repair node-runtime)
+            (+ now (* +network-repair-seconds+ internal-time-units-per-second)))
+      t)))
+
 (defparameter +orphaned-volume-cleanup-seconds+ 2
   "How often snapshot application looks for orphaned Pod volumes, as the kubelet's housekeeping period.")
 
@@ -1657,29 +1698,32 @@ health-check servers and runtime deletions."
            (setf (node-runtime-pod-resources-server node-runtime)
                  (gr8s.kubelet::start-podresources-server (node-runtime-resource-manager node-runtime)
                                                         (node-runtime-dynamic-resource-manager node-runtime))))
+         (setf (node-runtime-network-monitor node-runtime) (start-network-event-monitor node-runtime))
          (setf (node-runtime-worker node-runtime)
                (start-reconciliation-worker
                 (node-runtime-reconciler node-runtime)
                 :before-reconcile (lambda ()
                                     (gr8s.kubelet::reconcile-node-resource-manager (node-runtime-resource-manager node-runtime))
-                                    (reconcile-cached-node-network node-runtime)
-                                    (reconcile-node-runtime-wireguard-paths node-runtime)
-                                    (when (node-runtime-service-lb node-runtime)
-                                      (handler-case
-                                          (when (gr8s.network:service-packet-gc-compatible-p
-                                                 (node-runtime-service-lb node-runtime))
-                                            (gr8s.network:sweep-service-packet-state
-                                             (node-runtime-service-lb node-runtime)))
-                                        (error (condition)
-                                          (format *error-output* "gr8s: Service flow GC failed: ~A~%" condition))))
-                                    ;; Re-run dataplane convergence every tick, not only on a new
-                                    ;; control-plane snapshot: the out-of-process CNI plugin adds Pod
-                                    ;; allocations the agent must pick up to populate local/host/remote
-                                    ;; redirect tables for live Pods (podster-6yd). Fail-soft.
-                                    (handler-case
-                                        (converge-node-network-policies node-runtime)
-                                      (error (condition)
-                                        (format *error-output* "gr8s: NetworkPolicy convergence failed: ~A~%" condition)))
+                                    (let ((repair (network-repair-due-p node-runtime)))
+                                      (when repair (reconcile-cached-node-network node-runtime))
+                                      (reconcile-node-runtime-wireguard-paths node-runtime)
+                                      (when (node-runtime-service-lb node-runtime)
+                                        (handler-case
+                                            (when (gr8s.network:service-packet-gc-compatible-p
+                                                   (node-runtime-service-lb node-runtime))
+                                              (gr8s.network:sweep-service-packet-state
+                                               (node-runtime-service-lb node-runtime)))
+                                          (error (condition)
+                                            (format *error-output* "gr8s: Service flow GC failed: ~A~%" condition))))
+                                      ;; Re-run dataplane convergence as a periodic repair, not only on a
+                                      ;; new control-plane snapshot or Pod address, so allocations the CNI
+                                      ;; plugin added reach the local/host/remote redirect tables for live
+                                      ;; Pods even if no event did (podster-6yd). Fail-soft.
+                                      (when repair
+                                        (handler-case
+                                            (converge-node-network-policies node-runtime)
+                                          (error (condition)
+                                            (format *error-output* "gr8s: NetworkPolicy convergence failed: ~A~%" condition)))))
                                     (handler-case
                                         (converge-host-port-forwarders (node-runtime-host-port-forwarders node-runtime)
                                                                        (node-runtime-store node-runtime))
@@ -1697,6 +1741,10 @@ health-check servers and runtime deletions."
     (when (node-runtime-worker node-runtime)
       (stop-reconciliation-worker (node-runtime-worker node-runtime))
       (setf (node-runtime-worker node-runtime) nil))
+    (when (node-runtime-network-monitor node-runtime)
+      ;; It sees the stop request within a second of waiting.
+      (ignore-errors (bt:join-thread (node-runtime-network-monitor node-runtime)))
+      (setf (node-runtime-network-monitor node-runtime) nil))
     (stop-host-port-forwarders (node-runtime-host-port-forwarders node-runtime))
     (stop-host-port-forwarders (node-runtime-node-port-forwarders node-runtime))
     (stop-health-check-servers (node-runtime-health-check-servers node-runtime))

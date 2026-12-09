@@ -341,3 +341,57 @@ IPv6 has nothing to turn off."
                   (replace-network-route (if (find #\: item) "::" "0.0.0.0")
                                          0 peer :gateway item))))
     host)))
+
+;;; Kernel network events. The agent repairs the node network when the kernel reports
+;;; that something it relies on went away, instead of re-applying it on a short timer.
+
+(sb-alien:define-alien-routine ("bind" %rtnl-bind) sb-alien:int
+  (fd sb-alien:int) (address sb-alien:system-area-pointer)
+  (length sb-alien:unsigned-int))
+
+(defparameter +rtnetlink-repair-groups+ (logior #x1 #x4 #x40 #x400)
+  "RTMGRP_LINK, RTMGRP_NEIGH, RTMGRP_IPV4_ROUTE and RTMGRP_IPV6_ROUTE.")
+
+(defun open-rtnetlink-monitor (&optional (groups +rtnetlink-repair-groups+))
+  "Return a nonblocking NETLINK_ROUTE socket subscribed to GROUPS."
+  (let ((fd (%rtnl-socket 16 (logior 3 #o2000000 #o4000) 0)) ; SOCK_RAW|CLOEXEC|NONBLOCK
+        ;; sockaddr_nl: family, pad, pid 0 (the kernel assigns one), groups.
+        (address (netlink-octets (netlink-integer 16 2) (netlink-integer 0 2)
+                                 (netlink-integer 0 4) (netlink-integer groups 4))))
+    (when (minusp fd) (fail-rtnetlink "monitor socket" (sb-alien:get-errno)))
+    (sb-sys:with-pinned-objects (address)
+      (unless (zerop (%rtnl-bind fd (sb-sys:vector-sap address) 12))
+        (let ((errno (sb-alien:get-errno)))
+          (sb-posix:close fd)
+          (fail-rtnetlink "monitor bind" errno))))
+    fd))
+
+(defun rtnetlink-event-breaks-network-p (buffer offset)
+  "True when the rtnetlink message at OFFSET in BUFFER reports something the node network
+may rely on going away: a route or link deleted, a link down, or a bridge forwarding entry
+(VXLAN FDB) deleted. Additions and ordinary neighbour (ARP) churn are not."
+  (case (netlink-read-integer buffer (+ offset 4) 2)
+    ((17 25) t)                                                ; RTM_DELLINK, RTM_DELROUTE
+    (16 (zerop (logand 1 (netlink-read-integer buffer (+ offset 24) 4)))) ; RTM_NEWLINK, not IFF_UP
+    (29 (= 7 (aref buffer (+ offset 16))))                     ; RTM_DELNEIGH, AF_BRIDGE
+    (t nil)))
+
+(defun drain-rtnetlink-monitor (fd buffer)
+  "Read every datagram pending on the monitor FD into BUFFER and return true when any of its
+events may have broken the node network, or the kernel dropped events for want of room."
+  (let ((found nil))
+    (loop
+      (let ((count (sb-sys:with-pinned-objects (buffer)
+                     (%rtnl-recv fd (sb-sys:vector-sap buffer) (length buffer) 0))))
+        (when (minusp count)
+          (case (sb-alien:get-errno)
+            (105 (setf found t))                               ; ENOBUFS: events were lost
+            (4)                                                ; EINTR: read again
+            (t (return found))))                               ; EAGAIN: drained
+        (when (plusp count)
+          (loop with offset = 0
+                while (<= (+ offset 16) count)
+                do (let ((length (netlink-read-integer buffer offset 4)))
+                     (when (< length 16) (return))
+                     (when (rtnetlink-event-breaks-network-p buffer offset) (setf found t))
+                     (incf offset (* 4 (ceiling length 4))))))))))
