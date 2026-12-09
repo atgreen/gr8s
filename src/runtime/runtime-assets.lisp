@@ -7,17 +7,19 @@
 ;;;; gr8s is distributed as a single executable, so the containerd/runc/CNI
 ;;;; binaries it needs are embedded in the image (*embedded-runtime-assets*) and
 ;;;; written out at startup onto a private tmpfs -- nosuid and nodev, but mounted
-;;;; so its files may be executed. The CNI plugin is the awkward case: containerd
-;;;; execs it on every sandbox add and delete, and a compressed save-lisp image
-;;;; re-inflates all of its embedded assets each time (~0.67s and 185MB on a test
-;;;; VM), so an uncompressed, asset-free plugin image is prepared once and the CNI
-;;;; link points at it instead. Everything here is Linux-only.
+;;;; so its files may be executed. Containerd execs the CNI plugin on every sandbox
+;;;; add and delete, and the plugin only relays the request to this process's agent
+;;;; socket, so it is gr8s-cni, a small static relay shipped among the assets, not
+;;;; this image (podster-49v7). Everything here is Linux-only.
 
 (in-package #:gr8s.runtime)
 
 (defparameter +runtime-asset-names+
   '("containerd" "containerd-shim-runc-v2" "runc"
-    "bridge" "host-local" "loopback" "firewall"))
+    "bridge" "host-local" "loopback" "firewall" "gr8s-cni"))
+
+(defparameter +cni-relay-asset-name+ "gr8s-cni"
+  "The runtime asset that containerd runs as the gr8s CNI plugin.")
 
 (defstruct runtime-asset
   name
@@ -155,43 +157,6 @@ it (podster-dp04). Unlike the runtime assets, they are imported, never executed.
   #+linux (truename #P"/proc/self/exe")
   #-linux (error "the gr8s CNI executable requires Linux"))
 
-(defparameter +cni-image-command+ "internal-write-cni-image"
-  "Hidden command: write the CNI plugin image to the path that follows it.")
-
-(defun write-cni-plugin-image (path)
-  "Dump this image to PATH uncompressed and without its runtime assets, then exit.
-It must run in a process of its own, because dumping ends the process."
-  (setf *embedded-runtime-assets* nil
-        *embedded-image-archives* nil)
-  (sb-ext:save-lisp-and-die path :executable t :toplevel (lambda () (uiop:quit (main)))))
-
-(defun prepare-cni-plugin-image (directory executable)
-  "Return the path of a CNI plugin image written under DIRECTORY, or NIL if it can't be
-written or run, when the caller keeps using EXECUTABLE. Containerd execs the plugin for
-every sandbox add and delete, and a compressed image inflates all of its embedded
-runtime assets each time, which takes about 0.67s and 185MB on a test VM."
-  (handler-case
-      (let* ((directory (uiop:ensure-directory-pathname directory))
-             (path (namestring (merge-pathnames "gr8s" directory)))
-             (pending (concatenate 'string path ".pending")))
-        (ensure-directories-exist directory)
-        (when (and (zerop (sb-ext:process-exit-code
-                           (sb-ext:run-program (namestring executable)
-                                               (list +cni-image-command+ pending)
-                                               :input nil :output nil :error nil)))
-                   ;; Also proves this location allows exec.
-                   (zerop (sb-ext:process-exit-code
-                           (sb-ext:run-program pending nil
-                                               :environment (cons "CNI_COMMAND=VERSION"
-                                                                  (sb-ext:posix-environ))
-                                               :input nil :output nil :error nil))))
-          ;; Not RENAME-FILE: it would merge the new name with the old file's type.
-          (sb-posix:rename pending path)
-          path))
-    (error (condition)
-      (format *error-output* "gr8s: using the compressed image as the CNI plugin: ~A~%" condition)
-      nil)))
-
 (defun install-cni-executable-link (directory executable)
   "Create a symlink named \"gr8s\" under DIRECTORY pointing at EXECUTABLE's real
    path, replacing any existing one, and return the link's path."
@@ -207,30 +172,23 @@ runtime assets each time, which takes about 0.67s and 185MB on a test VM."
     (assets directory function
      &key (mounter #'mount-runtime-tmpfs)
           (unmounter #'unmount-runtime-tmpfs)
-          (cni-executable (current-native-executable))
-          (cni-image-preparer (when (embedded-runtime-assets-p) #'prepare-cni-plugin-image)))
+          (cni-executable (current-native-executable)))
   "Mount a runtime tmpfs at DIRECTORY, write ASSETS into it, install the CNI
    plugin link, then call FUNCTION with the asset name->path alist, unmounting and
-   cleaning up on exit. When the assets are embedded, the CNI link points at an
-   uncompressed plugin image prepared beside the tmpfs rather than at this
-   executable, falling back to this executable if preparation fails. MOUNTER,
-   UNMOUNTER, CNI-EXECUTABLE, and CNI-IMAGE-PREPARER are injectable for testing."
-  (let* ((root (uiop:ensure-directory-pathname directory))
-         ;; The runtime tmpfs is sized for the assets, so this goes beside it.
-         (image-directory (merge-pathnames "cni-plugin/" (uiop:pathname-parent-directory-pathname root))))
+   cleaning up on exit. The CNI link points at the gr8s-cni relay when ASSETS carry
+   it, and otherwise at CNI-EXECUTABLE, which answers as a plugin itself. MOUNTER,
+   UNMOUNTER, and CNI-EXECUTABLE are injectable for testing."
+  (let ((root (uiop:ensure-directory-pathname directory)))
     (ensure-directories-exist (merge-pathnames ".mount-point" root))
     (funcall mounter root)
     (unwind-protect
-         (progn
+         (let ((paths (runtime-asset-paths assets root)))
            (materialize-runtime-assets assets root)
            (install-cni-executable-link
-            root (or (when cni-image-preparer
-                       (funcall cni-image-preparer image-directory cni-executable))
+            root (or (cdr (assoc +cni-relay-asset-name+ paths :test #'string=))
                      cni-executable))
-           (funcall function (runtime-asset-paths assets root)))
-      (funcall unmounter root)
-      (when cni-image-preparer
-        (uiop:delete-directory-tree image-directory :validate t :if-does-not-exist :ignore)))))
+           (funcall function paths))
+      (funcall unmounter root))))
 
 (defun embed-runtime-assets (directory)
   "Load the runtime assets from DIRECTORY into *embedded-runtime-assets*, so this

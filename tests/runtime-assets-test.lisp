@@ -24,7 +24,8 @@
          (bridge #(127 69 76 70 10))
          (host-local #(127 69 76 70 11))
          (loopback #(127 69 76 70 12))
-         (firewall #(127 69 76 70 13)))
+         (firewall #(127 69 76 70 13))
+         (relay #(127 69 76 70 14)))
     (unwind-protect
          (progn
            (write-test-octets (merge-pathnames "bin/containerd" source)
@@ -37,14 +38,15 @@
                               host-local)
            (write-test-octets (merge-pathnames "bin/loopback" source) loopback)
            (write-test-octets (merge-pathnames "bin/firewall" source) firewall)
+           (write-test-octets (merge-pathnames "bin/gr8s-cni" source) relay)
            (let ((assets (gr8s.runtime::load-runtime-assets source)))
              (is (equal '("containerd" "containerd-shim-runc-v2" "runc"
-                          "bridge" "host-local" "loopback" "firewall")
+                          "bridge" "host-local" "loopback" "firewall" "gr8s-cni")
                         (mapcar #'gr8s.runtime::runtime-asset-name assets)))
              (gr8s.runtime::materialize-runtime-assets assets destination)
              (loop for asset in assets
                    for expected in (list containerd shim runc bridge host-local
-                                         loopback firewall)
+                                         loopback firewall relay)
                    for path = (merge-pathnames
                                (gr8s.runtime::runtime-asset-name asset) destination)
                    do (is (equalp expected (gr8s.runtime::read-file-octets path)))
@@ -63,11 +65,11 @@
     (unwind-protect
          (progn
            (dolist (name '("containerd" "containerd-shim-runc-v2" "runc"
-                           "bridge" "host-local" "loopback" "firewall"))
+                           "bridge" "host-local" "loopback" "firewall" "gr8s-cni"))
              (write-test-octets (merge-pathnames (format nil "bin/~A" name) root)
                                 #(1 2 3)))
            (gr8s.runtime::embed-runtime-assets root)
-           (is (= 7 (length gr8s.runtime::*embedded-runtime-assets*)))
+           (is (= 8 (length gr8s.runtime::*embedded-runtime-assets*)))
            (is (gr8s.runtime::embedded-runtime-assets-p)))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
@@ -130,9 +132,9 @@
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
-(defun cni-link-target-with-preparer (preparer)
-  "Return the file name the runtime's CNI link resolves to when PREPARER makes the image."
-  (let* ((root (merge-pathnames (format nil "gr8s-runtime-cni-image-~36R/" (random (expt 36 8)))
+(defun cni-link-target (assets)
+  "Return the file name the runtime's CNI link resolves to when the runtime carries ASSETS."
+  (let* ((root (merge-pathnames (format nil "gr8s-runtime-cni-relay-~36R/" (random (expt 36 8)))
                                 (uiop:temporary-directory)))
          (runtime (merge-pathnames "runtime/" root))
          (executable (merge-pathnames "gr8s.bin" root))
@@ -141,60 +143,26 @@
          (progn
            (write-test-octets executable #(127 69 76 70))
            (gr8s.runtime::call-with-runtime-assets
-            (list (gr8s.runtime::make-runtime-asset :name "containerd" :octets #(1)))
-            runtime
+            assets runtime
             (lambda (paths)
               (declare (ignore paths))
               (setf target (file-namestring (truename (merge-pathnames "gr8s" runtime)))))
             :mounter (lambda (directory) (declare (ignore directory)))
             :unmounter (lambda (directory) (declare (ignore directory)))
-            :cni-executable executable
-            :cni-image-preparer preparer)
-           (is-false (probe-file (merge-pathnames "cni-plugin/" root))))
+            :cni-executable executable))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
     target))
 
-(test cni-link-prefers-the-prepared-plugin-image
-  (is (equal "gr8s"
-             (cni-link-target-with-preparer
-              (lambda (directory executable)
-                (declare (ignore executable))
-                (let ((image (merge-pathnames "gr8s" directory)))
-                  (ensure-directories-exist image)
-                  (write-test-octets image #(127 69 76 70))
-                  image))))))
+(test cni-link-prefers-the-shipped-relay
+  (is (equal "gr8s-cni"
+             (cni-link-target
+              (list (gr8s.runtime::make-runtime-asset :name "containerd" :octets #(1))
+                    (gr8s.runtime::make-runtime-asset :name "gr8s-cni" :octets #(127 69 76 70)))))))
 
-(test cni-link-falls-back-to-the-executable-without-a-plugin-image
-  (is (equal "gr8s.bin" (cni-link-target-with-preparer (constantly nil))))
-  (is (equal "gr8s.bin" (cni-link-target-with-preparer nil))))
-
-(test prepared-plugin-image-is-at-its-final-path
-  (let* ((directory (merge-pathnames (format nil "gr8s-cni-image-~36R/" (random (expt 36 8)))
-                                     (uiop:temporary-directory)))
-         (writer (merge-pathnames "writer" directory)))
-    (unwind-protect
-         (progn
-           (ensure-directories-exist writer)
-           ;; Stands in for the native image: it writes a runnable file to the path it's given.
-           (with-open-file (stream writer :direction :output)
-             (format stream "#!/bin/sh~%printf '#!/bin/sh\\nexit 0\\n' > \"$2\"~%chmod 755 \"$2\"~%"))
-           (sb-posix:chmod (namestring writer) #o755)
-           (let ((image (gr8s.runtime::prepare-cni-plugin-image directory writer)))
-             (is (equal "gr8s" (file-namestring image)))
-             (is-true (probe-file image))
-             (is-false (probe-file (concatenate 'string image ".pending")))))
-      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
-
-(test failed-plugin-image-falls-back
-  (let ((directory (merge-pathnames (format nil "gr8s-cni-image-~36R/" (random (expt 36 8)))
-                                    (uiop:temporary-directory)))
-        (*error-output* (make-broadcast-stream)))
-    (unwind-protect
-         (progn
-           (is-false (gr8s.runtime::prepare-cni-plugin-image directory "/bin/false"))
-           (is-false (gr8s.runtime::prepare-cni-plugin-image directory "/nonexistent/gr8s"))
-           (is-false (probe-file (merge-pathnames "gr8s" directory))))
-      (uiop:delete-directory-tree directory :validate t :if-does-not-exist :ignore))))
+(test cni-link-falls-back-to-the-executable-without-the-relay
+  (is (equal "gr8s.bin"
+             (cni-link-target
+              (list (gr8s.runtime::make-runtime-asset :name "containerd" :octets #(1)))))))
 
 (test surviving-filesystem-mount-detection-handles-escaped-paths-and-optional-fields
   (with-temporary-store (store path)

@@ -332,6 +332,108 @@
   (declare (ignore pod))
   (funcall (blocking-create-runtime-create runtime)))
 
+(defstruct (held-hello-runtime (:include gr8s.runtime::fake-runtime)
+                               (:constructor make-held-hello-runtime ()))
+  "A fake runtime whose creation of the Pod named hello waits for RELEASED."
+  (held (bt:make-semaphore))
+  (released (bt:make-semaphore)))
+
+(defmethod gr8s.runtime::runtime-ensure ((runtime held-hello-runtime) pod)
+  (when (equal "hello" (pod-name pod))
+    (bt:signal-semaphore (held-hello-runtime-held runtime))
+    (bt:wait-on-semaphore (held-hello-runtime-released runtime)))
+  (call-next-method))
+
+(defun create-pod-named (store name)
+  "Create a copy of the test Pod called NAME in STORE."
+  (let ((object (com.inuoe.jzon:parse *valid-pod-json*)))
+    (setf (gethash "name" (gethash "metadata" object)) name)
+    (create-pod store (parse-pod (com.inuoe.jzon:stringify object)))))
+
+(test an-unchanged-running-pod-skips-full-reconciliation-until-its-resync
+  (with-temporary-store (store path)
+    (let* ((pod (create-pod-named store "steady"))
+           (reconciler (make-reconciler store (make-fake-runtime)))
+           (running (gr8s.resources::core-object
+                     "phase" "Running"
+                     "containerStatuses" (vector (gr8s.resources::core-object
+                                                  "state" (gr8s.resources::core-object
+                                                           "running" (gr8s.resources::core-object))))))
+           (fingerprints (let ((table (make-hash-table :test #'equal)))
+                           (setf (gethash (pod-uid pod) table) '(("container-a" 1)))
+                           table))
+           (second internal-time-units-per-second))
+      (flet ((unchanged (fingerprints now)
+               (gr8s.kubelet::unchanged-pod-status reconciler pod fingerprints now)))
+        (is (null (unchanged fingerprints 0)) "a Pod never reconciled is reconciled")
+        (gr8s.kubelet::record-pod-sync reconciler pod fingerprints running 0)
+        (is (eq running (unchanged fingerprints second)))
+        (is (null (unchanged nil second)) "without a listing every Pod is reconciled")
+        (let ((restarted (make-hash-table :test #'equal)))
+          (setf (gethash (pod-uid pod) restarted) '(("container-b" 1)))
+          (is (null (unchanged restarted second)) "a changed container is reconciled"))
+        (is (null (unchanged fingerprints (* gr8s.kubelet::*pod-resync-seconds* second)))
+            "a resync falls due")
+        (gr8s.kubelet::record-pod-sync reconciler pod fingerprints
+                                     (gr8s.resources::core-object "phase" "Pending") 0)
+        (is (null (unchanged fingerprints second)) "only a Pod with every container running is skipped")))))
+
+(test a-pod-with-probes-is-always-reconciled
+  (with-temporary-store (store path)
+    (let* ((object (com.inuoe.jzon:parse *valid-pod-json*)))
+      (setf (gethash "name" (gethash "metadata" object)) "probed")
+      (setf (gethash "readinessProbe" (aref (gethash "containers" (gethash "spec" object)) 0))
+            (gr8s.resources::core-object "exec" (gr8s.resources::core-object "command" #("true"))))
+      (let* ((pod (create-pod store (parse-pod (com.inuoe.jzon:stringify object))))
+             (reconciler (make-reconciler store (make-fake-runtime)))
+             (fingerprints (let ((table (make-hash-table :test #'equal)))
+                             (setf (gethash (pod-uid pod) table) '(("container-a" 1)))
+                             table)))
+        (gr8s.kubelet::record-pod-sync
+         reconciler pod fingerprints
+         (gr8s.resources::core-object
+          "phase" "Running"
+          "containerStatuses" (vector (gr8s.resources::core-object
+                                       "state" (gr8s.resources::core-object "running" (gr8s.resources::core-object)))))
+         0)
+        (is (null (gr8s.kubelet::unchanged-pod-status reconciler pod fingerprints 1)))))))
+
+(test a-pod-reconciles-while-another-pods-creation-waits
+  (with-temporary-store (store path)
+    (create-pod-named store "hello")
+    (create-pod-named store "other")
+    (let* ((runtime (make-held-hello-runtime))
+           (reconciler (make-reconciler store runtime))
+           (held (bt:make-thread (lambda () (reconcile-pod reconciler "default" "hello")))))
+      (unwind-protect
+           (progn
+             (is-true (bt:wait-on-semaphore (held-hello-runtime-held runtime) :timeout 10))
+             (let* ((other nil)
+                    (thread (bt:make-thread (lambda () (setf other (reconcile-pod reconciler "default" "other"))))))
+               (is-true (wait-until (lambda () other) :timeout 10))
+               (bt:join-thread thread)))
+        (bt:signal-semaphore (held-hello-runtime-released runtime))
+        (bt:join-thread held)))))
+
+(test runtime-calls-wait-for-every-running-reconciliation
+  (with-temporary-store (store path)
+    (create-pod-named store "hello")
+    (let* ((runtime (make-held-hello-runtime))
+           (reconciler (make-reconciler store runtime))
+           (finished nil)
+           (held (bt:make-thread (lambda () (reconcile-pod reconciler "default" "hello"))))
+           (logs nil))
+      (unwind-protect
+           (progn
+             (is-true (bt:wait-on-semaphore (held-hello-runtime-held runtime) :timeout 10))
+             (setf logs (bt:make-thread (lambda () (reconciler-logs reconciler "uid" "main") (setf finished t))))
+             (sleep 0.1)
+             (is (not finished)))
+        (bt:signal-semaphore (held-hello-runtime-released runtime))
+        (bt:join-thread held)
+        (when logs (bt:join-thread logs)))
+      (is (eq t finished)))))
+
 (defun superseded-reconcile-pod (reconciler)
   "Reconcile the test Pod, answering :SUPERSEDED when cancellation reaches the caller."
   (handler-case (gr8s.kubelet::reconcile-pod reconciler "default" "hello")
@@ -360,7 +462,7 @@
       (gr8s.kubelet::prioritize-reconciler-deletions reconciler '("other-uid"))
       (is (eq :superseded (bt:join-thread thread)))
       (is-true cleaned-up)
-      (is (null (gr8s.kubelet::reconciler-active-convergence reconciler))))))
+      (is (null (gr8s.kubelet::reconciler-active-convergences reconciler))))))
 
 (test cancelling-creation-passes-handlers-that-recover-from-errors
   (with-temporary-store (store path)
@@ -388,8 +490,8 @@
                     (bt:signal-semaphore left)
                     (bt:wait-on-semaphore received)
                     :finished)))
-    (setf (gr8s.kubelet::reconciler-active-convergence reconciler)
-          (gr8s.kubelet::make-running-pod-convergence :thread thread :uid "finished-uid"))
+    (setf (gr8s.kubelet::reconciler-active-convergences reconciler)
+          (list (gr8s.kubelet::make-running-pod-convergence :thread thread :uid "finished-uid")))
     (bt:wait-on-semaphore left)
     (gr8s.kubelet::cancel-running-pod-convergence reconciler)
     (bt:signal-semaphore received)

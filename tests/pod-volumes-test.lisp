@@ -78,6 +78,61 @@
       (is (= 1 (length (slot-value (gr8s.controllers::pod-assignment missing store) 'gr8s.node.v1::resource-objects-json))))
       (is (= 2 (length (slot-value (gr8s.controllers::node-desired-state-snapshot store "node-a") 'gr8s.node.v1::pods)))))))
 
+(defun assignment-texts (assignment)
+  "The Pod JSON and referenced-object JSON of ASSIGNMENT, as strings."
+  (cons (trivial-utf-8:utf-8-bytes-to-string (slot-value assignment 'gr8s.node.v1::pod-json))
+        (mapcar #'trivial-utf-8:utf-8-bytes-to-string
+                (slot-value assignment 'gr8s.node.v1::resource-objects-json))))
+
+(test unchanged-pod-assignments-reuse-their-encodings
+  (with-temporary-store (store directory)
+    (create-volume-test-data store "sonobuoy")
+    (let* ((pod (create-pod store (volume-test-pod)))
+           (first (gr8s.controllers::pod-assignment pod store))
+           (again (gr8s.controllers::pod-assignment pod store)))
+      (is (eq (slot-value first 'gr8s.node.v1::pod-json) (slot-value again 'gr8s.node.v1::pod-json)))
+      (is (every #'eq (slot-value first 'gr8s.node.v1::resource-objects-json)
+                 (slot-value again 'gr8s.node.v1::resource-objects-json)))
+      (is (equal (assignment-texts first) (assignment-texts again))))))
+
+(test a-changed-referenced-object-is-encoded-again
+  (with-temporary-store (store directory)
+    (create-volume-test-data store "sonobuoy")
+    (let ((pod (create-pod store (volume-test-pod))))
+      (gr8s.controllers::pod-assignment pod store)
+      (gr8s.resources::update-core-resource store "configmaps" "sonobuoy" "settings"
+        (lambda (object)
+          (setf (gethash "message" (gethash "data" object)) "changed projection")
+          object))
+      (let ((texts (assignment-texts (gr8s.controllers::pod-assignment pod store))))
+        (is (some (lambda (text) (search "changed projection" text)) (rest texts)))
+        (is (notany (lambda (text) (search "hello projection" text)) (rest texts)))))))
+
+(test a-pod-marked-deleting-is-encoded-again
+  (with-temporary-store (store directory)
+    (let* ((pod (create-pod store (volume-test-pod)))
+           (before (first (assignment-texts (gr8s.controllers::pod-assignment pod store))))
+           (deleting (mark-pod-deleting store "sonobuoy" "projection"))
+           (after (first (assignment-texts (gr8s.controllers::pod-assignment deleting store)))))
+      (is (not (search "deletionTimestamp" before)))
+      (is (search "deletionTimestamp" after)))))
+
+(test token-secrets-are-keyed-by-their-tokens
+  (flet ((token-secret (token)
+           (gr8s.resources::core-object
+            "apiVersion" "v1" "kind" "Secret" "type" "Opaque"
+            "metadata" (gr8s.resources::core-object "name" "token-p1" "namespace" "default")
+            "data" (gr8s.resources::core-object "token" token))))
+    (let ((one (gr8s.controllers::assignment-object-encoding-key (token-secret "b25l")))
+          (same (gr8s.controllers::assignment-object-encoding-key (token-secret "b25l")))
+          (rotated (gr8s.controllers::assignment-object-encoding-key (token-secret "dHdv"))))
+      (is (and one (equal one same)))
+      (is (not (equal one rotated)))))
+  ;; Anything else without a stored revision is never cached.
+  (is (null (gr8s.controllers::assignment-object-encoding-key
+             (gr8s.resources::core-object "kind" "ConfigMap"
+                                          "metadata" (gr8s.resources::core-object "name" "x"))))))
+
 (defmacro with-fake-pod-mounts ((mounted mount-options directory) &body body)
   "Run BODY with tmpfs operations recorded against a fake mountinfo file in DIRECTORY."
   (let ((table (gensym "TABLE")))

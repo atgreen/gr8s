@@ -152,6 +152,11 @@
   (:documentation "Return actual runtime event occurrences for the assigned Pod transport."))
 (defmethod runtime-events ((runtime t) uid) (declare (ignore runtime uid)) nil)
 
+(defgeneric runtime-pod-fingerprints (runtime)
+  (:documentation "From one listing of the node, a table of Pod UID to a value that changes whenever
+that Pod's sandboxes or containers do; NIL when RUNTIME can't tell, so every Pod is reconciled in full."))
+(defmethod runtime-pod-fingerprints ((runtime t)) (declare (ignore runtime)) nil)
+
 (defgeneric runtime-network-metrics (runtime))
 (defmethod runtime-network-metrics ((runtime t)) (declare (ignore runtime)) "")
 
