@@ -243,6 +243,23 @@ that controller still exists: the Pods of a deleted Job are still one Job's Pods
                         (and (namespaced-kind-p (field reference "kind")) (second key))
                         (field reference "name"))))))
 
+(defun ownerless-pod-family (key resources)
+  "For a Pod that names no owner, a stand-in for the controller that made it: the target
+Pod/NAMESPACE/PREFIX-* for its name up to the last hyphen, and, as a second value, that target
+with its labels apart from any holding its own name. Pods some tool makes alike share both;
+NIL for any other resource."
+  (destructuring-bind (kind ns name) key
+    (let ((resource (gethash key resources)))
+      (when (and (equal kind "Pod") resource (stringp name) (position #\- name)
+                 (zerop (length (or (field resource "metadata" "ownerReferences") #()))))
+        (let* ((target (format nil "Pod/~A/~A-*" ns (subseq name 0 (position #\- name :from-end t))))
+               (labels (field resource "metadata" "labels"))
+               (kept (when (hash-table-p labels)
+                       (sort (loop for label being the hash-keys of labels using (hash-value value)
+                                   unless (equal value name) collect (format nil "~A=~A" label value))
+                             #'string<))))
+          (values target (format nil "~A ~{~A~^,~}" target kept)))))))
+
 (defun explain-findings (reports resources)
   "Return problems in the order to fix them, the number of advisory notes, and
 what has recovered. A symptom is explained by a cause on its own resource or on
@@ -294,14 +311,17 @@ that needs a looser link is recorded as possible, not certain."
                  ;; Replicas of one workload with the same finding are one problem,
                  ;; as are several users of one missing object.
                  (let* ((target (car entry)) (finding (cdr entry)) (key (gethash target keys))
-                        (owner (and key (if (gethash key owners)
+                        (known (and key (if (gethash key owners)
                                             (key-target (top-owner key))
                                             (claimed-owner-target key resources))))
+                        (family (multiple-value-list (and key (null known) (ownerless-pod-family key resources))))
+                        (owner (or known (first family)))
                         (name (and key (third key)))
                         (shape (cond ((gethash "subject" finding)
                                       (list (gethash "subject" finding) (gethash "detailKey" finding)))
-                                     (owner (list owner (uiop:frob-substrings (gethash "summary" finding)
-                                                                              (list name) "{}")))
+                                     (owner (list (or known (second family))
+                                                  (uiop:frob-substrings (gethash "summary" finding)
+                                                                        (list name) "{}")))
                                      (t (list target (gethash "summary" finding)))))
                         (id (list found (gethash "code" finding) shape)))
                    (or (gethash id problems)
@@ -576,7 +596,12 @@ it was written, which tell a reader nothing about why the program stopped."
                                 (format nil "Rule: ~A" (report-text (gethash "rule" problem))))))
       (let ((detail (problem-detail summary title)))
         (when (plusp (length detail)) (format out "~A~%~%" (report-text detail))))
-      (cond ((and owner (rest members))
+      (cond ((and owner (rest members) (uiop:string-suffix-p owner "-*"))
+             (format out "The same on ~D Pods named ~A, which name no owner: ~{~A~^, ~}~%~%" (length members)
+                     (report-text (car (last (uiop:split-string owner :separator "/"))))
+                     (mapcar (lambda (target) (report-text (car (last (uiop:split-string target :separator "/")))))
+                             members)))
+            ((and owner (rest members))
              (format out "The same on ~D of the Pods of ~A: ~{~A~^, ~}~%~%" (length members)
                      (report-text (plain-target owner))
                      (mapcar (lambda (target) (report-text (car (last (uiop:split-string target :separator "/")))))

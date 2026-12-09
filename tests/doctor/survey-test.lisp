@@ -726,6 +726,21 @@
     (assert (member "pod-no-restart-after-error" (impact-rules problem) :test #'equal))
     (assert (search "The same on 3 of the Pods of Job build" (text report)))))
 
+;; Pods some tool makes alike, naming no owner, are one problem: same name up to the last
+;; hyphen and the same labels but for ones holding their own names. A Pod labelled otherwise
+;; is its own problem.
+(flet ((orphan (name app)
+         (thing "Pod" name :labels (object "app" app "run" name)
+                :spec (object "nodeName" "n1" "restartPolicy" "Never")
+                :status (object "phase" "Failed"
+                                "containerStatuses" (vector (object "name" "build" "state"
+                                                              (object "terminated" (object "reason" "Error" "exitCode" 2))))))))
+  (let* ((report (survey (orphan "build-a1" "maker") (orphan "build-b2" "maker") (orphan "build-c3" "other")))
+         (errors (remove "terminated-Error" (problems report) :test-not #'equal :key (lambda (p) (gethash "rule" p)))))
+    (assert (= 2 (length errors)))
+    (assert (find 2 errors :key (lambda (p) (length (gethash "resources" p)))))
+    (assert (search "The same on 2 Pods named build-*, which name no owner: build-a1, build-b2" (text report)))))
+
 (format t "Survey causes, replica collapse, reach order, unexplained symptoms, target scope, list reuse and notes checks passed.~%")
 
 ;; Steps are told to whoever watches; with nobody watching nothing is written.
