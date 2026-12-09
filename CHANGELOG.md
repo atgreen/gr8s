@@ -10,6 +10,8 @@ the Kubernetes API version with a gr8s release suffix (see
 ### Changed
 
 - `gr8s doctor diagnose` reports a Pod's dropped link-local discovery traffic -- IPv6 neighbour discovery, and mDNS, WS-Discovery, LLMNR or SSDP from an `fe80::` address -- as one note, shown with `--notes`, instead of a problem for every neighbour and port that advised allowing a link-local address. Drops from other link-local ports and from Pods are still problems. The failed Pods of a deleted controller are one problem again, grouped by the controller their `ownerReferences` name, and a Pod that won't be restarted is reported under the container failure that caused it. On the lab cluster the report went from 62 problems to 18.
+- `gr8s doctor diagnose` groups Pods that name no owner but were made alike -- the same finding, namespace and name up to the last hyphen, and the same labels apart from ones holding their own names -- as one problem: "The same on 12 Pods named NAME-*, which name no owner". On the lab cluster the report went from 18 problems to 7.
+- `deploy/grafana/README.md` says to turn off kube-prometheus-stack's own API server scrape (`kubeApiServer.enabled=false`), which otherwise shows every control-plane member twice in the dashboard.
 
 ## [v1.37.2-gr8s.31] — 2026-12-09
 

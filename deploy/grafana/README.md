@@ -27,6 +27,16 @@ nodes that run a control-plane member; an agent-only node has nothing on 6443:
       target_label: __address__
 ```
 
+Scrape each member once. kube-prometheus-stack already scrapes the API server through
+the `kubernetes` Service's endpoints, as `job="apiserver"` with `instance` set to the
+member's address. With the job above as well, every member appears twice, once by
+node name and once by address. Turn the chart's own scrape off:
+
+    helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+      -n monitoring --reuse-values --set kubeApiServer.enabled=false
+
+The chart's API server alerts match `job="apiserver"` and keep working from this job.
+
 Install it, for a Grafana that loads dashboards from labelled ConfigMaps:
 
     kubectl apply -k deploy/grafana
