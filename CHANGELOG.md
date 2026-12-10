@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.34] — 2026-12-10
+
 ### Fixed
 
 - The Gateway and the API server's Pod and Service proxies forward a response body that has no length, chunked or ended by the close, as it arrives. Before, they waited for 16 KiB of it, so a server-sent event stream reached the browser in 16 KiB lumps: multigr8's page opens with a 26 KiB burst of events, got the first 16 KiB, and showed its sessions as deleted until more piled up. Such a body may also stay quiet for five minutes, as Envoy's stream idle timeout, where a backend silent for 10 s was cut, the connect timeout SBCL also applies to reads. Bodies with a Content-Length are copied as before.
@@ -2936,7 +2938,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.33...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.34...HEAD
+[v1.37.2-gr8s.34]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.33...v1.37.2-gr8s.34
 [v1.37.2-gr8s.33]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.32...v1.37.2-gr8s.33
 [v1.37.2-gr8s.32]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.31...v1.37.2-gr8s.32
 [v1.37.2-gr8s.31]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.30...v1.37.2-gr8s.31
