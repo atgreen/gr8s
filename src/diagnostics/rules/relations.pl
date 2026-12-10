@@ -6,6 +6,7 @@
 
 :- dynamic service_selector/2, selection_count/3, selected_any/2, selected_pod/3.
 :- dynamic awaits_label/4.               % awaits_label(Service, Pods, Labels, Proof)
+:- dynamic no_standby/5.                 % no_standby(Service, Key, Value, Holders, Proof)
 :- dynamic never_labelled/7.             % never_labelled(Service, Label, Application, Pod, ConfigMap, Proof, Configuration)
 :- dynamic service_port/4, missing_named_port/4.
 :- dynamic routing_requires_ready/2, no_ready_endpoints/2.
@@ -25,6 +26,9 @@ related("service-selector-empty", [Service], [Root, Pods]) :-
 related("service-waits-for-label", [Service, Near, Labels], [Root, Proof]) :-
     service_selector(Service, Root),
     awaits_label(Service, Near, Labels, Proof).
+related("service-no-standby", [Service, Key, Value, Holders], [Root, Proof]) :-
+    service_selector(Service, Root),
+    no_standby(Service, Key, Value, Holders, Proof).
 related("service-label-never-set", [Service, Label, Application, Pod, ConfigMap], [Root, Proof, Configuration]) :-
     service_selector(Service, Root),
     never_labelled(Service, Label, Application, Pod, ConfigMap, Proof, Configuration).
@@ -92,6 +96,9 @@ relation("members-disagree", "warning",
 relation("service-selector-empty", "warning",
          "Service ~A selects no Pods in the observed namespace.",
          "Compare the Service selector with the intended workload labels.").
+relation("service-no-standby", "advisory",
+         "Service ~A selects standby Pods, whose label ~A is ~S, and there are none now: ~A.",
+         "Nothing while the Pods it would select all lead, as the one Pod of a single replica does. A Service for standbys has endpoints once there are more replicas.").
 relation("service-waits-for-label", "warning",
          "Service ~A selects no Pods: ~A would match its selector but for the label ~A, which is not set.",
          "Find what sets that label. Some applications label a Pod only once it reaches a certain state, so fix the Pod's own problems first.").

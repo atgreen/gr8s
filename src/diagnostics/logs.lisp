@@ -4,10 +4,11 @@
 ;;; The facts behind rules/logs.pl and rules/access.pl: what a run that
 ;;; crashed wrote, and what those rules then ask the cluster.
 
-(defun previous-log (getter pod ns container)
-  "The last lines the container's previous run wrote, each bounded, or NIL."
+(defun run-log (getter pod ns container kind)
+  "The last lines a container's run wrote, each bounded, or NIL: of its previous run
+for KIND PreviousLog, and of its current one, which may have ended, for Log."
   (multiple-value-bind (log state)
-      (funcall getter "PreviousLog" ns (format nil "~A/~A" (field pod "metadata" "name") container))
+      (funcall getter kind ns (format nil "~A/~A" (field pod "metadata" "name") container))
     (let ((text (and (eq state :present) (field log "text"))))
       (when (and (stringp text) (plusp (length (string-trim '(#\Space #\Newline) text))))
         (mapcar (lambda (line) (if (> (length line) 400) (concatenate 'string (subseq line 0 400) " ...") line))

@@ -22,6 +22,7 @@
    #:cri-create-container
    #:cri-delete-container
    #:cri-delete-pod-sandbox
+   #:cri-stop-pod-sandbox
    #:cri-exec-sync
    #:cri-exec-url
    #:cri-image-id
@@ -109,6 +110,7 @@
    #:cri-create-container
    #:cri-delete-container
    #:cri-delete-pod-sandbox
+   #:cri-stop-pod-sandbox
    #:cri-exec-sync
    #:cri-exec-url
    #:cri-image-id

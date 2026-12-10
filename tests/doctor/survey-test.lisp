@@ -741,6 +741,121 @@
     (assert (find 2 errors :key (lambda (p) (length (gethash "resources" p)))))
     (assert (search "The same on 2 Pods named build-*, which name no owner: build-a1, build-b2" (text report)))))
 
+;; A run that failed is told by its exit code, when it ended and the last lines it
+;; wrote; runs that exited with other codes failed otherwise. A line a log rule
+;; recognises says why.
+(flet ((ended (name code)
+         (thing "Pod" name :owner '("Job" "build")
+                :spec (object "nodeName" "n1" "restartPolicy" "Never" "containers" (vector (object "name" "build")))
+                :status (object "phase" "Failed"
+                                "containerStatuses" (vector (object "name" "build" "state"
+                                                              (object "terminated" (object "reason" "Error" "exitCode" code
+                                                                                           "finishedAt" "2026-01-02T03:04:05Z")))))))
+       (wrote (name &rest lines)
+         (object "kind" "Log" "metadata" (object "name" (format nil "~A/build" name) "namespace" "test")
+                 "text" (format nil "~{~A~%~}" lines))))
+  (let* ((report (survey (ended "build-a" 125) (ended "build-b" 125) (ended "build-c" 1)
+                         (wrote "build-a" "STEP 1/3: FROM rocky:8" "Error: pushing image: blob unknown")))
+         (errors (remove "terminated-Error" (problems report) :test-not #'equal :key (lambda (p) (gethash "rule" p))))
+         (problem (find 2 errors :key (lambda (p) (length (gethash "resources" p))))))
+    (assert (= 2 (length errors)))
+    (assert (equal "Container \"build\" in Pod build-a: The container exited with code 125." (gethash "summary" problem)))
+    (assert (equal "2026-01-02T03:04:05Z" (gethash "since" problem)))
+    (assert (search "Error: pushing image: blob unknown" (gethash "detail" problem)))
+    (assert (equalp #("kubectl -n test logs build-a -c build --tail=50") (gethash "commands" problem)))
+    (assert (search "The rest of its log" (gethash "nextStep" problem))))
+  (let* ((report (survey (ended "build-a" 125)
+                         (wrote "build-a" "Error: initializing source docker://rocky:8: dial tcp: lookup registry-1.docker.io: no such host")))
+         (problem (first (problems report))))
+    (assert (equal '("name-not-resolved") (problem-rules report)))
+    (assert (search "cannot resolve the name registry-1.docker.io" (gethash "summary" problem)))
+    (assert (subsetp '("terminated-Error" "pod-no-restart-after-error") (impact-rules problem) :test #'equal))))
+
+;; A Service for an application's standbys is empty while its one Pod leads: a note,
+;; and so is its empty EndpointSlice. The same selector over a standby is still empty
+;; for a reason, as is a Service that wants the leader when only a standby runs.
+(flet ((survey (selected held)
+         (let ((slice (thing "EndpointSlice" "openbao-standby-x"
+                             :labels (object "kubernetes.io/service-name" "openbao-standby"))))
+           (setf (gethash "endpoints" slice) #())
+           (checkup "test" (world (thing "Node" "n1" :ns nil) slice
+                                  (thing "Pod" "openbao-0" :spec (object "nodeName" "n1")
+                                         :labels (object "app" "openbao" "openbao-active" held)
+                                         :status (object "phase" "Running"))
+                                  (thing "Service" "openbao-standby"
+                                         :spec (object "selector" (object "app" "openbao" "openbao-active" selected))))))))
+  (let ((report (survey "false" "true")))
+    (assert (null (problems report)))
+    (assert (= 1 (gethash "notes" report)))
+    (assert (search "Service openbao-standby selects standby Pods, whose label openbao-active is \"false\", and there are none now: Pod openbao-0 has \"true\"."
+                    (with-output-to-string (*standard-output*) (print-survey report :notes t)))))
+  (assert (equal '("service-selector-empty") (problem-rules (survey "true" "false")))))
+
+;; A program fails without its database, so a drop on a database port comes before
+;; other drops of equal reach.
+(flet ((pod (name) (thing "Pod" name :spec (object "nodeName" "n1") :status (object "phase" "Running")))
+       (drop (pod port &rest pairs)
+         (apply #'object "kind" "Flows" "metadata" (object "namespace" "test") "namespace" "test" "pod" pod
+                "verdict" "DROPPED" "reason" "policy" "direction" "ingress" "protocol" "TCP" "podPort" port
+                "policies" #("default-deny") pairs)))
+  (let* ((report (survey (pod "api-0") (pod "pg-0")
+                         (drop "api-0" 8080 "peerAddress" "192.0.2.9")
+                         (drop "pg-0" 5432 "peerNamespace" "test" "peerPod" "api-0")))
+         (drops (remove "network-policy-drops" (problems report) :test-not #'equal :key (lambda (p) (gethash "rule" p)))))
+    (assert (= 2 (length drops)))
+    (assert (search "from test/api-0 over TCP on port 5432 (PostgreSQL)" (gethash "summary" (first drops))))
+    (assert (not (gethash "weight" (first drops))))))
+
+;; A long name loses its middle before a title loses what is wrong.
+(let ((title (problem-title "Container \"build\" in Pod s-add-pqc-hybrid-algo-support-to-z68hx-build-28849: The container exited with code 125.")))
+  (assert (<= (length title) 110))
+  (assert (uiop:string-suffix-p title ": The container exited with code 125"))
+  (assert (search "Pod s-add-pqc-hybrid" title))
+  (assert (search "z68hx-build-28849:" title))
+  ;; The summary says no more than its clause, so a shortened title adds no detail.
+  (let ((problem (object "rule" "terminated-Error" "causeFound" t "title" title "resources" #("Pod/test/x")
+                         "summary" "Container \"build\" in Pod s-add-pqc-hybrid-algo-support-to-z68hx-build-28849: The container exited with code 125."
+                         "nextStep" "Look." "impact" #())))
+    (assert (not (search "Pod s-add-pqc-hybrid-algo-support-to-z68hx-build-28849: The"
+                         (problem-markdown problem 1 nil))))))
+
+;; Pods whose owner can't be verified each say so; the report says it once.
+(let ((set (short "ReplicaSet" "web-1")))
+  (setf (gethash "uid" (gethash "metadata" set)) "a-newer-web-1")
+  (let ((warnings (gethash "warnings" (survey set (crashing "web-1-a" '("ReplicaSet" "web-1"))
+                                             (crashing "web-1-b" '("ReplicaSet" "web-1"))))))
+    (assert (= 1 (count "Owner identity changed or could not be verified: ReplicaSet/test/web-1." warnings
+                        :test #'equal)))))
+
+;; With OnDelete the controller never advances currentRevision, so its count of
+;; current Pods says nothing; with RollingUpdate it is a rollout still moving.
+(flet ((rules (strategy)
+         (problem-rules (survey (thing "StatefulSet" "db"
+                                       :spec (object "replicas" 1 "updateStrategy" (object "type" strategy))
+                                       :status (object "replicas" 1 "readyReplicas" 1 "updatedReplicas" 1
+                                                       "currentReplicas" 0))))))
+  (assert (null (rules "OnDelete")))
+  (assert (equal '("statefulset-current-deficit") (rules "RollingUpdate"))))
+
+;; A finished Pod will not mount its claim again, so a claim since deleted is no
+;; gap in what the doctor saw; a Pod still to run says it needs it (podster-saal).
+(flet ((status (phase)
+         (gethash "status" (survey (thing "Pod" "build" :spec (object "nodeName" "n1"
+                                                                      "volumes" (vector (object "name" "work" "persistentVolumeClaim"
+                                                                                                (object "claimName" "gone"))))
+                                          :status (object "phase" phase))))))
+  (assert (equal "no-findings" (status "Failed")))
+  (assert (equal "no-findings" (status "Succeeded")))
+  (assert (equal "incomplete" (status "Pending"))))
+
+;; An API server may send an empty list as null; it is still an empty list.
+(let ((deployment (thing "Deployment" "api" :spec (object "replicas" 1)
+                         :status (object "replicas" 1 "readyReplicas" 1 "updatedReplicas" 1 "availableReplicas" 1
+                                         "observedGeneration" 1))))
+  (setf (gethash "ownerReferences" (gethash "metadata" deployment)) 'null
+        (gethash "generation" (gethash "metadata" deployment)) 1)
+  (assert (equal "no-findings" (gethash "status" (survey deployment)))))
+
 (format t "Survey causes, replica collapse, reach order, unexplained symptoms, target scope, list reuse and notes checks passed.~%")
 
 ;; Steps are told to whoever watches; with nobody watching nothing is written.

@@ -92,4 +92,54 @@
     (assert (some (lambda (f) (search "from cave/web-0 over TCP on port 5432" (gethash "summary" f))) warnings))
     (assert (some (lambda (f) (search "from fe80::1 over TCP on port 22" (gethash "summary" f))) warnings))))
 
+;; A drop recorded before its node knew the Pod's policies names none; the report names
+;; the policies that isolate the Pod in that direction now, or says that none does.
+(let* ((pod (object "metadata" (object "name" "db-0" "namespace" "data" "uid" "u3" "labels" (object "app" "db"))))
+       (flows (vector (object "namespace" "data" "pod" "db-0" "verdict" "DROPPED" "reason" "policy"
+                              "direction" "ingress" "protocol" "TCP" "podPort" 5432
+                              "peerNamespace" "web" "peerPod" "web-0")))
+       (policy (lambda (name selector &rest spec)
+                 (object "metadata" (object "name" name "namespace" "data")
+                         "spec" (apply #'object "podSelector" selector spec))))
+       (policies (vector (funcall policy "db-ingress" (object "matchLabels" (object "app" "db")))
+                         (funcall policy "deny-all" (object))
+                         (funcall policy "cache-only" (object "matchLabels" (object "app" "cache")))
+                         (funcall policy "egress-only" (object) "policyTypes" #("Egress"))))
+       (finding (lambda (items)
+                  (let ((report (object "evidence" (vector (object "id" "e1" "result" "present")) "findings" #()
+                                        "status" "no-findings")))
+                    (augment-pod-flows report pod "Pod" "data"
+                                       (lambda (kind ns name)
+                                         (declare (ignore ns name))
+                                         (if (equal kind "Flows")
+                                             (values (object "items" flows) :present)
+                                             (values (object "items" items) :present))))
+                    (aref (gethash "findings" report) 0)))))
+  (let ((found (funcall finding policies)))
+    (assert (search "The drops don't say which policies isolated it; db-ingress, deny-all isolate it now."
+                    (gethash "summary" found)))
+    (assert (equal "Isolating NetworkPolicies now" (gethash "detailHeading" found)))
+    (assert (equal "data/db-ingress, data/deny-all" (gethash "detail" found))))
+  (let ((found (funcall finding #())))
+    (assert (not (search "isolate it now" (gethash "summary" found))))
+    (assert (search "none isolates it now" (gethash "detail" found)))))
+
+;; Nothing waits on a Pod that has finished: what is dropped at its address is one note,
+;; whatever the port, and says that its network is still in place.
+(let* ((pod (object "metadata" (object "name" "build-x" "namespace" "ci" "uid" "u4") "status" (object "phase" "Failed")))
+       (drop (lambda (&rest pairs)
+               (apply #'object "namespace" "ci" "pod" "build-x" "verdict" "DROPPED" "reason" "policy"
+                      "direction" "ingress" "policies" #("ci") pairs)))
+       (findings (pod-drop-findings pod "ci"
+                                    (pod-policy-drops pod "ci"
+                                                      (vector (funcall drop "peerAddress" "fe80::1" "protocol" "UDP" "podPort" 5353)
+                                                              (funcall drop "peerNamespace" "ci" "peerPod" "web-0"
+                                                                       "protocol" "TCP" "podPort" 5432)))
+                                    "f2" (lambda (&rest arguments) (error "No read is needed: ~S" arguments)))))
+  (assert (= 1 (length findings)))
+  (assert (equal "advisory" (gethash "severity" (aref findings 0))))
+  (assert (equal "Pod build-x has finished (Failed), yet NetworkPolicy dropped 2 packets at its address from 2 peers: its network is still in place."
+                 (gethash "summary" (aref findings 0))))
+  (assert (search "kubectl -n ci delete pod build-x" (gethash "nextStep" (aref findings 0)))))
+
 (format t "Doctor flow evidence checks passed.~%")

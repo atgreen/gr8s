@@ -79,8 +79,8 @@ kubectl does: the core API first, then each group's preferred version."
     kinds))
 
 (defun doctor-api-getter (config)
-  "A doctor getter reading through CONFIG's API server: kinds, a container's previous log
-(PreviousLog, named POD/CONTAINER), one member's view (MemberView, named HOST:PORT) and the
+  "A doctor getter reading through CONFIG's API server: kinds, a container's previous or
+current log (PreviousLog or Log, named POD/CONTAINER), one member's view (MemberView, named HOST:PORT) and the
 cluster's flow events (Flows)."
   (let ((kinds nil))
     (labels ((failed (control &rest arguments)
@@ -108,11 +108,11 @@ cluster's flow events (Flows)."
                                   do (setf (gethash "kind" item) kind
                                            (gethash "apiVersion" item) api-version)))
                           (values object :present))))))))
-             (previous-log (namespace name)
+             (container-log (namespace name previous)
                (let* ((slash (position #\/ name))
-                      (target (format nil "/api/v1/namespaces/~A/pods/~A/log?container=~A&previous=true&tailLines=40"
+                      (target (format nil "/api/v1/namespaces/~A/pods/~A/log?container=~A~:[~;&previous=true~]&tailLines=40"
                                       namespace (hunchentoot:url-encode (subseq name 0 slash))
-                                      (hunchentoot:url-encode (subseq name (1+ slash))))))
+                                      (hunchentoot:url-encode (subseq name (1+ slash))) previous)))
                  (multiple-value-bind (body status) (doctor-api-get config target)
                    (if (= status 200)
                        (values (gr8s-diagnose::object "text" (trivial-utf-8:utf-8-bytes-to-string body)) :present)
@@ -128,21 +128,22 @@ cluster's flow events (Flows)."
                      (values (gr8s-diagnose::flows-list-from-text (trivial-utf-8:utf-8-bytes-to-string body)) :present)
                      (values nil :unknown)))))
       (lambda (kind namespace name)
-        (cond ((equal kind "PreviousLog")
+        (cond ((member kind '("PreviousLog" "Log") :test #'equal)
                (gr8s-diagnose::progress "Reading the last log of Pod ~A" (subseq name 0 (position #\/ name))))
               ((equal kind "MemberView") (gr8s-diagnose::progress "Asking control-plane member ~A" name))
               ((null name) (gr8s-diagnose::progress "Listing ~A resources" kind)))
         (handler-case
-            (cond ((equal kind "PreviousLog") (previous-log namespace name))
+            (cond ((member kind '("PreviousLog" "Log") :test #'equal)
+                   (container-log namespace name (equal kind "PreviousLog")))
                   ((equal kind "MemberView") (member-view name))
                   ((equal kind "Flows") (flows namespace))
                   (t (resource kind namespace name)))
           (sb-ext:timeout ()
-            (if (member kind '("PreviousLog" "MemberView" "Flows") :test #'equal)
+            (if (member kind '("PreviousLog" "Log" "MemberView" "Flows") :test #'equal)
                 (values nil :unknown)
                 (failed "no answer from ~A within ~D seconds" (getf config :server) +doctor-api-request-seconds+)))
           (error (condition)
-            (if (member kind '("PreviousLog" "MemberView" "Flows") :test #'equal)
+            (if (member kind '("PreviousLog" "Log" "MemberView" "Flows") :test #'equal)
                 (values nil :unknown)
                 (failed "~A: ~A" (getf config :server) (remove #\Newline (princ-to-string condition))))))))))
 

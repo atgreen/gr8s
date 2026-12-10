@@ -1362,6 +1362,17 @@ changes, only notes, and are applied here."
   "Return whether RESOURCE is an RBAC collection, whose names may contain colons."
   (member resource '("roles" "rolebindings" "clusterroles" "clusterrolebindings") :test #'equal))
 
+(defun omit-null-metadata-fields (metadata)
+  "Remove METADATA's null fields in place, returning it. Every ObjectMeta field is optional,
+so an upstream API server decodes a null as an omitted field and never serves one; an
+operator that drops its owner by replacing ownerReferences with null must not leave a null
+list that clients expect to be an array (podster-q2f3)."
+  (when (hash-table-p metadata)
+    (dolist (key (loop for key being the hash-keys of metadata using (hash-value value)
+                       when (eq value 'null) collect key))
+      (remhash key metadata)))
+  metadata)
+
 (defun validate-core-metadata (metadata namespace name &key allow-finalizers name-test)
   "Validate an object's METADATA in place, returning it, and signal a 4xx core-
    resource-error on any violation: NAMESPACE must be a DNS label and must match
@@ -1371,7 +1382,7 @@ changes, only notes, and are applied here."
    and annotations must stay within 256 KiB; owner references are validated.
    Finalizers are accepted and checked only when ALLOW-FINALIZERS; otherwise only
    the propagation-policy finalizers foregroundDeletion and orphan are tolerated."
-  (require-object metadata "metadata")
+  (omit-null-metadata-fields (require-object metadata "metadata"))
   (when (and namespace (not (dns-label-p namespace)))
     (core-resource-error 422 "Invalid" "metadata.namespace must be a DNS label"))
   (multiple-value-bind (specified present) (gethash "namespace" metadata)
@@ -1590,7 +1601,7 @@ changes, only notes, and are applied here."
    resourceVersion to REVISION; when EXISTING, carry its uid and creationTimestamp;
    otherwise assign a uid (the admission-assigned *core-resource-assigned-uid* when
    bound, else a fresh one) and the current timestamp."
-  (let ((metadata (gethash "metadata" object)))
+  (let ((metadata (omit-null-metadata-fields (gethash "metadata" object))))
     (setf (gethash "uid" metadata) (if existing
                                        (gethash "uid" (gethash "metadata" existing))
                                        (or *core-resource-assigned-uid* (generate-uid)))

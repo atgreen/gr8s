@@ -98,7 +98,14 @@ explanation("restarts-liveness-kill",
             "Pod ~A: container ~S keeps being restarted because its liveness check ~A, and that check fails.",
             "Find why the check fails or times out. If the program is healthy but slow, give the check a longer timeout.").
 
+%% reads_log(?Code, ?Log): the log of the run a finding is about. A container
+%% that restarted ran again since; one that ended without a restart did not.
+reads_log("restarts-crash", "PreviousLog").
+reads_log("restarted-earlier", "PreviousLog").
+reads_log("terminated-Error", "Log").
+
 %% quoted_step(?Code, ?Step): the step when the report already quotes the end
 %% of the log, so that it does not send the reader to what is in front of them.
 quoted_step("restarts-crash", "Those lines usually say why. The rest of that run's log:").
+quoted_step("terminated-Error", "Those lines usually say why. The rest of its log:").
 quoted_step("restarted-earlier", "Nothing to do unless it starts again. Those lines may say why that run ended; the rest of its log:").
