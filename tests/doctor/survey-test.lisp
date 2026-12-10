@@ -848,6 +848,17 @@
   (assert (equal "no-findings" (status "Succeeded")))
   (assert (equal "incomplete" (status "Pending"))))
 
+;; A finished Pod is never Ready, so an unset readiness gate is nothing it waits for.
+(flet ((rules (phase)
+         (problem-rules (survey (thing "Pod" "gated" :spec (object "nodeName" "n1" "readinessGates"
+                                                                   (vector (object "conditionType" "example.io/Ready")))
+                                       :status (object "phase" phase
+                                                       "conditions" (vector (object "type" "Ready" "status" "False")
+                                                                            (object "type" "example.io/Ready" "status" "False"))))))))
+  (assert (equal '("readiness-gate-unmet") (rules "Running")))
+  (assert (null (rules "Failed")))
+  (assert (null (rules "Succeeded"))))
+
 ;; An API server may send an empty list as null; it is still an empty list.
 (let ((deployment (thing "Deployment" "api" :spec (object "replicas" 1)
                          :status (object "replicas" 1 "readyReplicas" 1 "updatedReplicas" 1 "availableReplicas" 1

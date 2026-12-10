@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A finished Pod's `gr8s.io/NetworkReady` readiness gate keeps the value it last had once its sandbox is stopped. Since v1.37.2-gr8s.32 it turned False with reason `NetworkPolicyPending` when the stopped sandbox freed the Pod's address; on the lab cluster 16 finished Pods did. `gr8s doctor diagnose` no longer reports a Pod that has finished for being not ready or for an unmet readiness gate: it is never Ready again.
+
 ## [v1.37.2-gr8s.32] — 2026-12-09
 
 ### Changed
