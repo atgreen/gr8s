@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.33] — 2026-12-10
+
 ### Fixed
 
 - A finished Pod's `gr8s.io/NetworkReady` readiness gate keeps the value it last had once its sandbox is stopped. Since v1.37.2-gr8s.32 it turned False with reason `NetworkPolicyPending` when the stopped sandbox freed the Pod's address; on the lab cluster 16 finished Pods did. `gr8s doctor diagnose` no longer reports a Pod that has finished for being not ready or for an unmet readiness gate: it is never Ready again.
@@ -2930,7 +2932,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.32...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.33...HEAD
+[v1.37.2-gr8s.33]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.32...v1.37.2-gr8s.33
 [v1.37.2-gr8s.32]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.31...v1.37.2-gr8s.32
 [v1.37.2-gr8s.31]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.30...v1.37.2-gr8s.31
 [v1.37.2-gr8s.30]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.29...v1.37.2-gr8s.30
