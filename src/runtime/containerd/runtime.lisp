@@ -576,6 +576,20 @@ A container running as any user can write here, and a user mount at the path tak
   (if (or (native-container-progress-required-p pod observed)
           (container-probe-restart-required-p runtime pod observed))
       (runtime-ensure runtime pod)
+      (stop-finished-sandbox runtime pod observed)))
+
+(defun stop-finished-sandbox (runtime pod observed)
+  "Stop the sandbox of a Pod whose containers will not run again, as the kubelet does:
+its network goes and its address is freed, while its containers and their logs stay
+until the Pod is deleted (podster-cxbc). Returns what is observed after."
+  (if (and (member (runtime-pod-phase observed) '("Succeeded" "Failed") :test #'equal)
+           (find-if (lambda (condition) (and (equal "PodReadyToStartContainers" (gethash "type" condition))
+                                             (equal "True" (gethash "status" condition))))
+                    (gethash "conditions" (runtime-pod-status observed) #())))
+      (let ((sandbox (containerd-owned-sandbox runtime (pod-uid pod))))
+        (when sandbox
+          (cri-stop-pod-sandbox (containerd-runtime-socket-path runtime) (cri-pod-sandbox-info-id sandbox)))
+        (or (runtime-observe runtime (pod-uid pod)) observed))
       observed))
 
 (defun directory-disk-bytes (path &optional (mount-table (read-mount-table)))

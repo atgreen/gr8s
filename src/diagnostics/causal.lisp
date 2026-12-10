@@ -67,6 +67,19 @@ with most of it. A different value is a different workload, not a missing label.
                selector)
       (when (and missing (>= matched (length missing))) (sort missing #'string<)))))
 
+(defun selector-role (labels selector)
+  "When LABELS agree with all of SELECTOR but one key, which they hold with another
+value, that key and their value: SELECTOR picks Pods by a role these don't hold."
+  (when (and (hash-table-p labels) (hash-table-p selector) (> (hash-table-count selector) 1))
+    (let ((differs nil))
+      (maphash (lambda (key value)
+                 (multiple-value-bind (actual present) (gethash key labels)
+                   (cond ((equal value actual))
+                         ((and present (null differs)) (setf differs (list key actual)))
+                         (t (return-from selector-role nil)))))
+               selector)
+      differs)))
+
 (defun selector-valid-p (selector)
   (and (hash-table-p selector)
        (or (null (field selector "matchLabels")) (hash-table-p (field selector "matchLabels")))
@@ -156,7 +169,23 @@ return the application's name, the ConfigMap read and its observation."
                                               (subseq near 0 (min 3 (length near))))
                                          (when (> (length near) 3) (- (length near) 3)))
                                  (format nil "~{~A~^, ~}" labels) proof)))
-              (causal-fact context 'selection_count name (length selected) proof)))
+              (let* ((roles (and (zerop (length selected))
+                                 (loop for pod across pods
+                                       for role = (and (active-pod-p pod)
+                                                       (selector-role (field pod "metadata" "labels") selector))
+                                       when role collect (cons (field pod "metadata" "name") role))))
+                     (key (second (first roles))))
+                ;; A Service for an application's standbys is empty while every Pod it
+                ;; would select leads, as the one Pod of a single replica does.
+                (if (and roles (every (lambda (role) (equal key (second role))) roles)
+                         (known `(standby_role ?name ,key ,(gethash key selector)) t))
+                    (causal-fact context 'no_standby name key (gethash key selector)
+                                 (format nil "~{Pod ~A has ~S~^, ~}~@[ and ~D more~]"
+                                         (loop for (pod nil value) in (subseq roles 0 (min 3 (length roles)))
+                                               collect pod collect value)
+                                         (when (> (length roles) 3) (- (length roles) 3)))
+                                 proof)
+                    (causal-fact context 'selection_count name (length selected) proof)))))
         (when (plusp (length selected)) (causal-fact context 'selected_any name proof))
         (loop for port across (or (field service "spec" "ports") #())
               for target = (field port "targetPort")

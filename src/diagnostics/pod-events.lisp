@@ -3,8 +3,8 @@
 
 ;; What the cluster said in the last hour about an unhealthy Pod. The Event message is
 ;; the only place the API keeps a probe's output or a mount or pull error, so
-;; it is shown, bounded, with the finding it explains. A crashed run's last log
-;; lines are read the same way.
+;; it is shown, bounded, with the finding it explains. The last log lines
+;; of a run that crashed or failed are read the same way.
 (defparameter *event-text-limit* 800)
 
 (defun pod-troubled-p (pod)
@@ -123,9 +123,9 @@ the log of a run that crashed. Attach each to the finding it explains."
                         (push (event-finding pod event id) findings))))
                 ;; A crash explains itself only in what the program wrote before it died.
                 (let ((crashes (loop for finding across (gethash "findings" report)
-                                     for lines = (and (member (gethash "code" finding) '("restarts-crash" "restarted-earlier")
-                                                              :test #'equal)
-                                                      (previous-log getter pod ns (gethash "container" finding)))
+                                     for log = (first (known `(reads_log ,(gethash "code" finding) ?log) '?log))
+                                     for lines = (and log (gethash "container" finding)
+                                                      (run-log getter pod ns (gethash "container" finding) log))
                                      for step = (and lines (first (known `(quoted_step ,(gethash "code" finding) ?step) '?step)))
                                      when step do (setf (gethash "nextStep" finding) step)
                                      when lines

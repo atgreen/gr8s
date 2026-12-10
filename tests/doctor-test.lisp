@@ -740,6 +740,7 @@
     (is (search (format nil "127.0.0.1:~D" closed) (first gr8s-diagnose::*read-failures*)))
     ;; A previous log or a member that can't be reached is expected, not a failure.
     (funcall getter "PreviousLog" "default" "web/app")
+    (funcall getter "Log" "default" "web/app")
     (funcall getter "MemberView" nil (format nil "127.0.0.1:~D" closed))
     (is (= 1 (length gr8s-diagnose::*read-failures*)))
     (is (search "Could not read from the cluster: "

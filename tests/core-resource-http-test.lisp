@@ -221,6 +221,38 @@
         (check-core-status 422 item :method :patch :content-type "application/json-patch+json"
                            :object (vector patch))))))
 
+(test null-metadata-fields-are-omitted-as-upstream-decodes-them
+  ;; podster-q2f3: an operator dropped its owner with a JSON patch replacing
+  ;; /metadata/ownerReferences with null; an upstream API server decodes that into
+  ;; ObjectMeta and never serves the null, which clients that expect a list break on.
+  (with-core-api (store path)
+    (values path)
+    (gr8s.resources::create-core-resource store "configmaps"
+      (core-fixture "ConfigMap" "ca" "data" (gr8s.resources::core-object)) "default")
+    (let* ((item "/api/v1/namespaces/default/configmaps/ca")
+           (owner (gr8s.resources::core-object "apiVersion" "v1" "kind" "ConfigMap" "name" "owner" "uid" "u-1"))
+           (owned (check-core-status 200 item :method :patch :content-type "application/json-patch+json"
+                    :object (vector (gr8s.resources::core-object "op" "add" "path" "/metadata/ownerReferences"
+                                                                 "value" (vector owner)))))
+           (patched (check-core-status 200 item :method :patch :content-type "application/json-patch+json"
+                      :object (vector (gr8s.resources::core-object "op" "replace" "path" "/metadata/ownerReferences"
+                                                                   "value" 'null)))))
+      (is (= 1 (length (gethash "ownerReferences" (gethash "metadata" owned)))))
+      (dolist (object (list patched (check-core-status 200 item)))
+        (is (not (nth-value 1 (gethash "ownerReferences" (gethash "metadata" object)))))))
+    (let ((created (check-core-status 201 "/api/v1/namespaces/default/configmaps" :method :post
+                     :object (gr8s.resources::core-object
+                              "apiVersion" "v1" "kind" "ConfigMap"
+                              "metadata" (gr8s.resources::core-object "name" "bare" "labels" 'null
+                                                                      "ownerReferences" 'null)))))
+      (is (not (nth-value 1 (gethash "labels" (gethash "metadata" created)))))
+      (is (not (nth-value 1 (gethash "ownerReferences" (gethash "metadata" created)))))
+      ;; A replacement that sends the null is decoded the same way.
+      (setf (gethash "ownerReferences" (gethash "metadata" created)) 'null)
+      (let ((replaced (check-core-status 200 "/api/v1/namespaces/default/configmaps/bare" :method :put
+                                         :object created)))
+        (is (not (nth-value 1 (gethash "ownerReferences" (gethash "metadata" replaced)))))))))
+
 (test core-resource-json-patch-tests-values-case-sensitively-and-atomically
   (with-core-api (store path)
     (values path)

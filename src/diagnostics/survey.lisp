@@ -140,8 +140,9 @@ See urgency/2 in rules/explanation.pl."
   (or (gethash rule *rule-urgency*)
       (setf (gethash rule *rule-urgency*) (first (known `(urgency ,rule ?rank) '?rank)))))
 
-(defun problem-title (summary)
-  "The first clause of SUMMARY: what is wrong, without how the doctor knows."
+(defun problem-title (summary &key whole)
+  "The first clause of SUMMARY: what is wrong, without how the doctor knows. Unless
+WHOLE, a long one is shortened."
   (let* ((colon (search ": " summary))
          ;; "Pod web-a:" and "Container \"api\" in Pod web-a:" name the resource;
          ;; anything longer before a colon is the clause itself.
@@ -154,10 +155,19 @@ See urgency/2 in rules/explanation.pl."
                                   for found = (search mark summary :start2 start)
                                   when found collect found)
                       :initial-value (length summary)))
-         (title (string-right-trim "." (subseq summary 0 end))))
-    (if (> (length title) 110)
-        (concatenate 'string (subseq title 0 (or (position #\Space title :end 108 :from-end t) 108)) " ...")
-        title)))
+         (title (string-right-trim "." (subseq summary 0 end)))
+         (excess (- (length title) 110))
+         ;; A long name gives up its middle before the clause gives up its end.
+         (name (and (plusp excess) (plusp start)
+                    (reduce (lambda (a b) (if (> (length b) (length a)) b a))
+                            (uiop:split-string (subseq title 0 start) :separator " "))))
+         (kept (and name (- (length name) excess 3))))
+    (cond ((or whole (<= excess 0)) title)
+          ((and kept (>= kept 16))
+           (let ((at (search name title)) (head (ceiling kept 2)))
+             (concatenate 'string (subseq title 0 at) (subseq name 0 head) "..."
+                          (subseq name (- (length name) (- kept head))) (subseq title (+ at (length name))))))
+          (t (concatenate 'string (subseq title 0 (or (position #\Space title :end 108 :from-end t) 108)) " ...")))))
 
 (defun problem-detail (summary title)
   "What SUMMARY says beyond TITLE, when TITLE is how it opens; else all of it."
@@ -279,7 +289,11 @@ that needs a looser link is recorded as possible, not certain."
               with past-rules = (mapcar (lambda (finding) (gethash "code" finding)) (remove-if-not past findings))
               for finding in findings
               for entry = (cons target finding)
-              do (cond ((equal "advisory" (gethash "severity" finding)) (incf notes))
+              do (cond ((equal "advisory" (gethash "severity" finding))
+                        (incf notes)
+                        ;; A note that the resource is as meant explains what follows from that.
+                        (when (known `(expected ,(gethash "code" finding)) t)
+                          (push entry causes)))
                        ;; What has stopped, and what only restates it, is not trouble now.
                        ((or (funcall past finding)
                             (and past-rules (refined-p (gethash "code" finding) past-rules)
@@ -340,6 +354,7 @@ that needs a looser link is recorded as possible, not certain."
                                        "detail" (gethash "detail" finding)
                                        "detailRead" (gethash "detailRead" finding)
                                        "since" (gethash "since" finding)
+                                       "weight" (gethash "weight" finding 0)
                                        "owner" (and (null (gethash "subject" finding)) owner)
                                        "resources" nil "impact" nil)))))))
         (dolist (cause causes)
@@ -401,7 +416,7 @@ that needs a looser link is recorded as possible, not certain."
                       ;; Name other resources first; a Pod's own conditions add least.
                       for impact = (stable-sort (remove-duplicates (reverse (gethash "impact" problem)) :test #'equal)
                                                 #'> :key (lambda (entry) (if (member (car entry) members :test #'equal) 0 1)))
-                      when members
+                      when (and members (not (known `(expected ,(gethash "rule" problem)) t)))
                         do (setf (gethash "resources" problem) (coerce members 'vector)
                                  (gethash "reach" problem)
                                  (length (remove-duplicates
@@ -417,6 +432,9 @@ that needs a looser link is recorded as possible, not certain."
                         and collect problem)))
           ;; Among causes of equal reach, the one that changed first comes first.
           (setf result (stable-sort result #'string< :key (lambda (problem) (or (gethash "since" problem) "~"))))
+          ;; Among those, what a program fails without, such as its database, comes first.
+          (setf result (stable-sort result #'> :key (lambda (problem) (gethash "weight" problem))))
+          (dolist (problem result) (remhash "weight" problem))
           (setf result (stable-sort result #'>
                                     :key (lambda (problem) (+ (if (gethash "causeFound" problem) 1000000 0)
                                                               (gethash "reach" problem)))))
@@ -448,7 +466,8 @@ of RECOVERED is on FOCUS or beneath it."
 
 (defun survey-report (target origins warnings coverage &optional (resources (make-hash-table :test #'equal)) focus)
   "FOCUS, a resource key, narrows a survey to one diagnosed resource. Why reads failed leads the warnings."
-  (setf warnings (append (read-failure-warnings) warnings))
+  ;; Several roots reach the same owner, and each says so.
+  (setf warnings (remove-duplicates (append (read-failure-warnings) warnings) :test #'equal :from-end t))
   (let ((reports (remove-duplicates (loop for origin in origins append (cdr origin)) :test #'eq)))
     (progress "Working out what causes what")
     (multiple-value-bind (problems notes recovered) (explain-findings reports resources)
@@ -594,7 +613,8 @@ it was written, which tell a reader nothing about why the program stopped."
                                 (when (gethash "since" problem)
                                   (format nil "Since: ~A" (report-text (gethash "since" problem))))
                                 (format nil "Rule: ~A" (report-text (gethash "rule" problem))))))
-      (let ((detail (problem-detail summary title)))
+      ;; What the summary says beyond its clause, however the title shortened it.
+      (let ((detail (problem-detail summary (problem-title summary :whole t))))
         (when (plusp (length detail)) (format out "~A~%~%" (report-text detail))))
       (cond ((and owner (rest members) (uiop:string-suffix-p owner "-*"))
              (format out "The same on ~D Pods named ~A, which name no owner: ~{~A~^, ~}~%~%" (length members)

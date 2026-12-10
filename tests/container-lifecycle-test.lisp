@@ -109,6 +109,12 @@
                     (declare (ignore socket options))
                     (push (list :delete-sandbox id) (lifecycle-cri-fixture-calls ,fixture))
                     (setf (lifecycle-cri-fixture-sandbox ,fixture) nil)))
+                (replace-function 'gr8s.runtime.containerd::cri-stop-pod-sandbox
+                  (lambda (socket id &rest options)
+                    (declare (ignore socket options))
+                    (push (list :stop-sandbox id) (lifecycle-cri-fixture-calls ,fixture))
+                    (setf (gr8s.runtime.containerd::cri-pod-sandbox-info-state (lifecycle-cri-fixture-sandbox ,fixture))
+                          gr8s.cri.v1::+podsandboxstate-sandbox_notready+)))
                 (replace-function 'gr8s.kubelet::containerd-start-sandbox
                   (lambda (runtime desired)
                     (declare (ignore runtime))
@@ -251,7 +257,37 @@
         (let ((observed (runtime-observe runtime (pod-uid pod))))
           (is (equal "Failed" (gr8s.runtime::runtime-pod-phase observed)))
           (gr8s.runtime::runtime-reconcile-containers runtime pod observed)
-          (is (null (lifecycle-cri-fixture-calls fixture))))))))
+          ;; Nothing runs again: only the finished Pod's sandbox is stopped.
+          (is (equal '((:stop-sandbox "same-sandbox")) (lifecycle-cri-fixture-calls fixture))))))))
+
+;; podster-cxbc: a finished Pod's sandbox is stopped once, as the kubelet stops it, so its
+;; network goes and its address is freed; its containers stay, and it is never remade.
+(test finished-pod-sandbox-is-stopped-and-kept
+  (with-temporary-store (store directory)
+    (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+           (pod (lifecycle-pod store "Never"))
+           (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root directory)))
+      (with-lifecycle-cri (fixture pod (list (lifecycle-info "main" 0 gr8s.cri.v1::+containerstate-container_exited+ now 1)
+                                             (lifecycle-info "side" 0 gr8s.cri.v1::+containerstate-container_exited+ now)))
+        (let ((after (gr8s.runtime::runtime-reconcile-containers runtime pod (runtime-observe runtime (pod-uid pod)))))
+          (is (equal "Failed" (gr8s.runtime::runtime-pod-phase after)))
+          (is (equal '((:stop-sandbox "same-sandbox")) (lifecycle-cri-fixture-calls fixture)))
+          (is (= 2 (length (lifecycle-cri-fixture-infos fixture))))
+          (setf (lifecycle-cri-fixture-calls fixture) nil)
+          (let ((again (gr8s.runtime::runtime-reconcile-containers runtime pod after)))
+            (is (equal "Failed" (gr8s.runtime::runtime-pod-phase again)))
+            (is (null (lifecycle-cri-fixture-calls fixture)))))))))
+
+;; A Pod whose containers will run again keeps its sandbox.
+(test running-pod-sandbox-is-not-stopped
+  (with-temporary-store (store directory)
+    (let* ((now 4000000000) (gr8s.kubelet::*container-lifecycle-clock* (lambda () now))
+           (pod (lifecycle-pod store "Never"))
+           (runtime (gr8s.runtime.containerd::make-containerd-runtime :log-root directory)))
+      (with-lifecycle-cri (fixture pod (list (lifecycle-info "main" 0 gr8s.cri.v1::+containerstate-container_running+ now)
+                                             (lifecycle-info "side" 0 gr8s.cri.v1::+containerstate-container_exited+ now)))
+        (gr8s.runtime::runtime-reconcile-containers runtime pod (runtime-observe runtime (pod-uid pod)))
+        (is (null (find :stop-sandbox (lifecycle-cri-fixture-calls fixture) :key #'first)))))))
 
 (test native-restarts-only-the-failed-sibling-while-pod-is-running
   (with-temporary-store (store directory)

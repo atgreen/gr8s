@@ -15,8 +15,10 @@
     result))
 
 (defun field (object &rest path)
-  (reduce (lambda (value key) (and (hash-table-p value) (gethash key value)))
-          path :initial-value object))
+  "The value at PATH in OBJECT, or NIL. A JSON null is no value."
+  (let ((value (reduce (lambda (value key) (and (hash-table-p value) (gethash key value)))
+                       path :initial-value object)))
+    (if (eq value 'null) nil value)))
 
 (defun timestamp ()
   (multiple-value-bind (second minute hour day month year)
@@ -223,16 +225,17 @@ ConfigMap's binaryData can be a string over jzon's default 1 MiB.")
 (defun kubectl-getter (kubeconfig context)
   "Read through kubectl. A NIL KUBECONFIG leaves kubectl its own default configuration.
 Kind PreviousLog with name POD/CONTAINER reads the last lines of that
-container's previous run, as an object with a text field. Kind MemberView with
+container's previous run, as an object with a text field; kind Log reads those
+of its current run, which may have ended. Kind MemberView with
 name HOST:PORT reads Namespace default through that one API server. Kind Flows
 reads a gr8s cluster's recent flow events, as a list of them."
   (lambda (kind namespace name)
-    (cond ((equal kind "PreviousLog")
+    (cond ((member kind '("PreviousLog" "Log") :test #'equal)
            (progress "Reading the last log of Pod ~A" (subseq name 0 (position #\/ name))))
           ((equal kind "MemberView") (progress "Asking control-plane member ~A" name))
           ((null name) (progress "Listing ~A resources" kind)))
     (handler-case
-        (let* ((log (equal kind "PreviousLog"))
+        (let* ((log (member kind '("PreviousLog" "Log") :test #'equal))
                (member (equal kind "MemberView"))
                (flows (equal kind "Flows"))
                (slash (and log (position #\/ name)))
@@ -242,8 +245,9 @@ reads a gr8s cluster's recent flow events, as a list of them."
                           (when kubeconfig (list "--kubeconfig" kubeconfig))
                           (when context (list "--context" context))
                           (cond
-                            (log (list "logs" (subseq name 0 slash) "-c" (subseq name (1+ slash))
-                                       "--previous" "--tail=40" "--namespace" namespace))
+                            (log (append (list "logs" (subseq name 0 slash) "-c" (subseq name (1+ slash)))
+                                         (when (equal kind "PreviousLog") (list "--previous"))
+                                         (list "--tail=40" "--namespace" namespace)))
                             (member (list "--server" (format nil "https://~A" name)
                                           "get" "namespace" "default" "-o" "json"))
                             (flows (list "get" "--raw" (flows-raw-path namespace)))

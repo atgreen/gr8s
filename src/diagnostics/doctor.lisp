@@ -35,7 +35,9 @@ Checkup is an alias for diagnose without a target. Host retains the local host c
             for owner-kind = (field owner "kind")
             when (member owner-kind '("ReplicaSet" "Deployment" "StatefulSet" "DaemonSet" "Job" "CronJob") :test #'equal)
               do (link owner-kind (field owner "name") (field owner "uid")))
-      (when (equal kind "Pod")
+      ;; A finished Pod needs nothing more, and what it named may since be gone (podster-saal).
+      (when (and (equal kind "Pod")
+                 (not (member (field resource "status" "phase") '("Succeeded" "Failed") :test #'equal)))
         (link "Node" (field resource "spec" "nodeName"))
         (link "ServiceAccount" (field resource "spec" "serviceAccountName"))
         (link "RuntimeClass" (field resource "spec" "runtimeClassName"))

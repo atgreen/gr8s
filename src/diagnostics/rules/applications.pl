@@ -20,6 +20,11 @@ known_application("valkey", "valkey-cli", "", "Redis").
 labels_itself("OpenBao", "service_registration").
 labels_itself("Vault", "service_registration").
 
+%% standby_role(?Name, ?Label, ?Value): the application's Pods that do not lead
+%% carry Label with Value, so a Service for them is empty while one Pod runs.
+standby_role("OpenBao", "openbao-active", "false").
+standby_role("Vault", "vault-active", "false").
+
 :- dynamic runs/3.                       % runs(Container, Name, Command)
 :- dynamic reports/3.                    % reports(Container, Key, Value), from a status listing
 

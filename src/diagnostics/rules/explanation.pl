@@ -17,13 +17,19 @@ symptom("endpointslice-all-unready").
 symptom("endpointslice-empty").
 symptom(Rule) :- string_concat(_, "-deficit", Rule).
 
+%% expected(?Rule): a note that says a resource is as it is meant to be. What it
+%% explains, such as the empty EndpointSlice of a Service for standbys of one Pod,
+%% is no problem either.
+expected("service-no-standby").
+
 %% refines(?Why, ?What): on one resource, a finding of rule Why says why and
 %% a finding of rule What only says what, so What is listed beneath Why.
 refines(Why, What) :- restart_cause(Why), restart_effect(What).
 %% What a program wrote before it died says more than that it died.
 refines(Why, What) :-
     ( log_explanation(Why, _, _) ; access_explanation(Why, _, _) ),
-    ( What = "restarts-crash" ; What = "restarted-earlier" ; restart_effect(What) ).
+    ( What = "restarts-crash" ; What = "restarted-earlier" ; restart_effect(What) ;
+      What = "terminated-Error" ; What = "pod-no-restart-after-error" ).
 refines("restarts-liveness-kill", "restarts-crash").
 %% What a pull error names says more than that the pull failed.
 refines(Why, What) :- pull_explanation(Why, _, _), pull_symptom(What).

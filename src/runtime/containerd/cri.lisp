@@ -349,6 +349,20 @@ supplementalGroupsPolicy, as the kubelet reads them for its Node's status."
            (cri-pod-sandbox-ips-from-response response))
       (ag-grpc:channel-close channel))))
 
+(defun cri-stop-pod-sandbox (socket-path sandbox-id &key (timeout 30))
+  "Stop SANDBOX-ID through the CRI runtime service, tearing down its network but
+keeping its containers and their logs."
+  (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))
+    (unwind-protect
+         (multiple-value-bind (response status)
+             (gr8s.cri.v1::runtime-service-stop-pod-sandbox
+              (gr8s.cri.v1::make-runtime-service-stub channel)
+              (make-instance 'gr8s.cri.v1::stop-pod-sandbox-request :pod-sandbox-id sandbox-id)
+              :timeout timeout)
+           (declare (ignore response))
+           (ensure-cri-deletion-status "StopPodSandbox" status))
+      (ag-grpc:channel-close channel))))
+
 (defun cri-delete-pod-sandbox (socket-path sandbox-id &key (timeout 30))
   "Stop and remove SANDBOX-ID through the CRI runtime service."
   (let ((channel (make-unix-grpc-channel socket-path :timeout timeout :cri t)))

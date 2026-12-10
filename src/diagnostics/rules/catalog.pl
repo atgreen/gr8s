@@ -427,7 +427,10 @@ check("statefulset-ready-deficit", "StatefulSet", [below("status.readyReplicas",
 check("statefulset-updated-deficit", "StatefulSet", [below("status.updatedReplicas", "spec.replicas")],
       "Not all Pods run the latest version yet.",
       "Check whether the rollout is still moving; if it is stuck, diagnose one of the new Pods.").
-check("statefulset-current-deficit", "StatefulSet", [below("status.currentReplicas", "spec.replicas")],
+%% The controller advances currentRevision only for RollingUpdate; with OnDelete
+%% it stays behind after every update, so the count says nothing.
+check("statefulset-current-deficit", "StatefulSet",
+      [below("status.currentReplicas", "spec.replicas"), unless(has("spec.updateStrategy.type", "OnDelete"))],
       "Fewer Pods of the current revision exist than the replica count asks for.",
       "Check whether a rollout is still moving; if it is stuck, diagnose the next Pod it is waiting for.").
 

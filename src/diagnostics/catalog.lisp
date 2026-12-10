@@ -72,20 +72,43 @@ messages and Secret values are never asserted."
   "When the first condition a check tests last changed, if the API says."
   (loop for premise in (third (assoc id (catalog-entries) :test #'equal))
         for path = (svref premise 1)
-        when (uiop:string-prefix-p "condition." path)
+        when (and (stringp path) (uiop:string-prefix-p "condition." path))
           return (field (find (subseq path (length "condition.")) (or (field resource "status" "conditions") #())
                               :test #'equal :key (lambda (c) (field c "type")))
                         "lastTransitionTime")))
+
+(defun ended-run (finding pod location)
+  "FINDING, about the container at LOCATION whose run has ended, with when it
+ended, its exit code and how to read what it wrote."
+  (let* ((slash (position #\/ location)) (name (subseq location (1+ slash)))
+         (ended (field (find name (or (field pod "status" (subseq location 0 slash)) #())
+                             :test #'equal :key (lambda (status) (field status "name")))
+                       "state" "terminated"))
+         (code (field ended "exitCode")) (summary (gethash "summary" finding)))
+    (when (hash-table-p ended)
+      (setf (gethash "container" finding) name
+            (gethash "since" finding) (field ended "finishedAt")
+            (gethash "commands" finding)
+            (vector (format nil "kubectl -n ~A logs ~A -c ~A --tail=50"
+                            (field pod "metadata" "namespace") (field pod "metadata" "name") name)))
+      ;; Runs that failed alike exited alike, so the code is part of what failed.
+      (when (and (integerp code) (equal "terminated-Error" (gethash "code" finding)))
+        (setf (gethash "summary" finding)
+              (format nil "~A: The container exited with code ~D." (subseq summary 0 (search ": " summary)) code))))
+    finding))
 
 (defun catalog-findings (resource kind evidence)
   (let ((target (or (field resource "metadata" "name") "unnamed")))
     (loop for (id location summary step)
             in (prove (resource-observations resource kind)
                       '((finding ?id ?location ?summary ?step)) '(?id ?location ?summary ?step))
-          collect (object "code" id "rule" id "severity" (catalog-severity id)
-                          "since" (condition-since resource id)
-                          "summary" (format nil "~A: ~A" (plain-location kind target location) summary)
-                          "nextStep" step "evidence" (vector evidence)))))
+          for finding = (object "code" id "rule" id "severity" (catalog-severity id)
+                                "since" (condition-since resource id)
+                                "summary" (format nil "~A: ~A" (plain-location kind target location) summary)
+                                "nextStep" step "evidence" (vector evidence))
+          collect (if (and (equal kind "Pod") (uiop:string-prefix-p "terminated-" id) (position #\/ location))
+                      (ended-run finding resource location)
+                      finding))))
 
 (defun namespaced-kind-p (kind)
   (not (member kind '("Node" "Namespace" "PersistentVolume" "CertificateSigningRequest" "StorageClass" "RuntimeClass"
