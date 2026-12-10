@@ -114,16 +114,53 @@ compiled, as the real thing (podster-ox5r). The connection is closed after."
       (setf (slot-value stream 'chunga::output-chunking-p) nil)))
   (setf hunchentoot::*close-hunchentoot-stream* t))
 
+(defparameter +pod-proxy-stream-idle-timeout-seconds+ (* 5 60)
+  "How long a response body may stay quiet once its head has arrived, as Envoy's stream
+idle timeout. The backend's socket was opened with a connect timeout that SBCL also
+applies to its reads, so an event stream quiet for 10 s was cut (podster-6npt).")
+
+(defun proxy-stream-fd-stream (stream)
+  "The socket's fd-stream under STREAM, through drakma's flexi and chunga wrappers."
+  (loop (typecase stream
+          (sb-sys:fd-stream (return stream))
+          (flexi-streams:flexi-stream (setf stream (flexi-streams:flexi-stream-stream stream)))
+          (chunga:chunked-stream (setf stream (chunga:chunked-stream-stream stream)))
+          (t (return nil)))))
+
+(defun read-available (buffer stream)
+  "Fill BUFFER with what STREAM has now, waiting only for its first octet; 0 at end.
+READ-SEQUENCE would wait for a full buffer, holding an event stream's events back
+until 16 KiB of them piled up (podster-4pd9)."
+  (let ((first (read-byte stream nil nil)))
+    (if (null first)
+        0
+        (progn (setf (aref buffer 0) first)
+               (loop with count = 1
+                     while (and (< count (length buffer)) (listen stream))
+                     do (let ((octet (read-byte stream nil nil)))
+                          (unless octet (return count))
+                          (setf (aref buffer count) octet)
+                          (incf count))
+                     finally (return count))))))
+
 (defun pod-proxy-copy-body (upstream client headers)
-  "Forward real framed bytes, detecting truncated Content-Length responses."
+  "Forward real framed bytes, detecting truncated Content-Length responses. A body
+without a length (chunked, or ended by the close) may be a stream of events, so it is
+forwarded as it arrives and may stay quiet up to the stream idle timeout."
   (let* ((length-text (unless (assoc :transfer-encoding headers) (cdr (assoc :content-length headers))))
          (remaining (and length-text (parse-integer length-text)))
          (wrapped (and (typep upstream 'flexi-streams:flexi-stream) (flexi-streams:flexi-stream-stream upstream)))
+         (socket (proxy-stream-fd-stream upstream))
          (buffer (make-array 16384 :element-type '(unsigned-byte 8))))
     (when (typep wrapped 'chunga:chunked-input-stream)
       (setf (chunga:chunked-input-stream-eof-after-last-chunk wrapped) t))
+    (when socket
+      (setf (sb-impl::fd-stream-timeout socket)
+            (coerce +pod-proxy-stream-idle-timeout-seconds+ 'single-float)))
     (loop while (or (null remaining) (plusp remaining))
-          for count = (read-sequence buffer upstream :end (if remaining (min remaining (length buffer)) (length buffer)))
+          for count = (if remaining
+                          (read-sequence buffer upstream :end (min remaining (length buffer)))
+                          (read-available buffer upstream))
           do (when (zerop count)
                (when (and remaining (plusp remaining)) (error "Truncated Pod HTTP response"))
                (return))
