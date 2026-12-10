@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- The Gateway and the API server's Pod and Service proxies forward a response body that has no length, chunked or ended by the close, as it arrives. Before, they waited for 16 KiB of it, so a server-sent event stream reached the browser in 16 KiB lumps: multigr8's page opens with a 26 KiB burst of events, got the first 16 KiB, and showed its sessions as deleted until more piled up. Such a body may also stay quiet for five minutes, as Envoy's stream idle timeout, where a backend silent for 10 s was cut, the connect timeout SBCL also applies to reads. Bodies with a Content-Length are copied as before.
+
 ## [v1.37.2-gr8s.33] — 2026-12-10
 
 ### Fixed

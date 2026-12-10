@@ -368,3 +368,70 @@
         (setf gr8s.apiserver::*pod-network-dialer* nil)
         (when frontend (stop-server frontend))
         (hunchentoot:stop upstream)))))
+
+(defmacro with-proxy-test-socket-pair ((near far) &body body)
+  "Bind NEAR and FAR to the two ends of a real loopback TCP connection, as octet usockets."
+  (let ((listener (gensym "LISTENER")))
+    `(let* ((,listener (usocket:socket-listen "127.0.0.1" 0 :reuse-address t :element-type '(unsigned-byte 8)))
+            (,near (usocket:socket-connect "127.0.0.1" (usocket:get-local-port ,listener)
+                                           :element-type '(unsigned-byte 8)))
+            (,far (usocket:socket-accept ,listener)))
+       (unwind-protect (progn ,@body)
+         (ignore-errors (usocket:socket-close ,near))
+         (ignore-errors (usocket:socket-close ,far))
+         (usocket:socket-close ,listener)))))
+
+(defun proxy-test-read-bytes (socket count seconds)
+  "COUNT octets read from SOCKET within SECONDS, or NIL when they don't come."
+  (let ((buffer (make-array count :element-type '(unsigned-byte 8))))
+    (handler-case (sb-sys:with-deadline (:seconds seconds)
+                    (and (= count (read-sequence buffer (usocket:socket-stream socket))) buffer))
+      (sb-sys:deadline-timeout () nil))))
+
+(test pod-proxy-forwards-a-streamed-body-as-it-arrives
+  ;; An event stream's first events reach the client while the backend still has
+  ;; more to send, not once 16 KiB have piled up (podster-4pd9).
+  (with-proxy-test-socket-pair (backend upstream)
+    (with-proxy-test-socket-pair (client downstream)
+      (let ((copier (bt:make-thread
+                     (lambda () (handler-case
+                                    (progn (gr8s.apiserver::pod-proxy-copy-body
+                                            (usocket:socket-stream upstream) (usocket:socket-stream client)
+                                            '((:transfer-encoding . "chunked")))
+                                           :done)
+                                  (error (e) e)))
+                     :name "pod-proxy-copy-body test")))
+        (unwind-protect
+             (let ((out (usocket:socket-stream backend)))
+               (write-sequence #(1 2 3 4 5) out) (finish-output out)
+               (is (equalp #(1 2 3 4 5) (proxy-test-read-bytes downstream 5 2)))
+               (write-sequence #(6 7) out) (finish-output out)
+               (is (equalp #(6 7) (proxy-test-read-bytes downstream 2 2)))
+               (usocket:socket-close backend)
+               (is (eq :done (bt:join-thread copier))))
+          (when (bt:thread-alive-p copier) (bt:destroy-thread copier)))))))
+
+(test pod-proxy-lets-a-streamed-body-stay-quiet-past-the-connect-timeout
+  ;; The backend's socket reads with the timeout it was connected with (10 s);
+  ;; a stream quiet for longer goes on (podster-6npt).
+  (with-proxy-test-socket-pair (backend upstream)
+    (with-proxy-test-socket-pair (client downstream)
+      (setf (sb-impl::fd-stream-timeout (usocket:socket-stream upstream)) 1.0)
+      (let ((copier (bt:make-thread
+                     (lambda () (handler-case
+                                    (progn (gr8s.apiserver::pod-proxy-copy-body
+                                            (usocket:socket-stream upstream) (usocket:socket-stream client)
+                                            '((:transfer-encoding . "chunked")))
+                                           :done)
+                                  (error (e) e)))
+                     :name "pod-proxy-copy-body test")))
+        (unwind-protect
+             (let ((out (usocket:socket-stream backend)))
+               (write-sequence #(1) out) (finish-output out)
+               (is (equalp #(1) (proxy-test-read-bytes downstream 1 2)))
+               (sleep 2)
+               (write-sequence #(2) out) (finish-output out)
+               (is (equalp #(2) (proxy-test-read-bytes downstream 1 2)))
+               (usocket:socket-close backend)
+               (is (eq :done (bt:join-thread copier))))
+          (when (bt:thread-alive-p copier) (bt:destroy-thread copier)))))))
