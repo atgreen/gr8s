@@ -453,6 +453,14 @@ Return (values result final-contents events)."
              (gr8s.agent::cache-node-observation runtime pod (gr8s.resources::core-object "phase" "Running" "podIP" "10.88.0.7"
                                                                         "message" "again"))
              (is (equal "False" (network-ready)))
+             ;; A finished Pod's stopped sandbox frees its address; the gate it passed
+             ;; stays as it was rather than waiting for a policy it no longer needs.
+             (setf (gethash "10.88.0.7" (first (gr8s.agent::node-runtime-egress-view runtime)))
+                   (gr8s.network::make-np-pod :name "gated" :namespace "default"))
+             (gr8s.agent::cache-node-observation runtime pod (gr8s.resources::core-object "phase" "Running" "podIP" "10.88.0.7"))
+             (is (equal "True" (network-ready)))
+             (gr8s.agent::cache-node-observation runtime pod (gr8s.resources::core-object "phase" "Failed"))
+             (is (equal "True" (network-ready)))
              ;; A Pod without the gate is left as it was.
              (let ((plain (create-pod store (parse-pod *valid-pod-json*))))
                (gr8s.agent::cache-node-observation runtime plain (gr8s.resources::core-object "phase" "Running" "podIP" "10.88.0.7"))

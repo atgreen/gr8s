@@ -55,7 +55,9 @@
             ((and (equal "Killing" (field event "reason")) (search "liveness" (field event "message")))
              (fact 'liveness_kill_reported (event-container event)))))
     (let ((conditions (or (field pod "status" "conditions") #())))
-      (when (find-if (lambda (c) (and (equal "Ready" (field c "type")) (equal "False" (field c "status")))) conditions)
+      ;; A Pod that has finished is never Ready again, and waits for nothing.
+      (when (and (find-if (lambda (c) (and (equal "Ready" (field c "type")) (equal "False" (field c "status")))) conditions)
+                 (not (member (field pod "status" "phase") '("Succeeded" "Failed") :test #'equal)))
         (fact 'pod_not_ready))
       (loop for gate across (or (field pod "spec" "readinessGates") #())
             for type = (field gate "conditionType")

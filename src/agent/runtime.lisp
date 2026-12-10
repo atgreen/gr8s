@@ -2258,6 +2258,21 @@ POD's address to POD (podster-ae08), and, for a gr8 run labelled to expect its o
 SandboxProfile, once this node has it (podster-1npq), and for one with a namespace of
 its own, once this node has its cluster credential (podster-u7g7). Returns whether it
 is True."
+  (when (and (member +network-ready-condition+ (gr8s.kubelet::pod-readiness-gate-types pod) :test #'equal)
+             (member (gethash "phase" status) '("Succeeded" "Failed") :test #'equal))
+    ;; A finished Pod's stopped sandbox has freed its address (podster-cxbc); its gate
+    ;; keeps what it last was instead of waiting for a policy nothing needs now.
+    (let ((last (gr8s.kubelet::find-pod-condition
+                 (gethash "conditions" (or (pod-observed-status (node-runtime-store node-runtime) pod)
+                                           (make-hash-table :test #'equal))
+                          #())
+                 +network-ready-condition+)))
+      (when last
+        (setf (gethash "conditions" status)
+              (concatenate 'vector (remove +network-ready-condition+ (gethash "conditions" status #())
+                                           :test #'equal :key (lambda (condition) (gethash "type" condition)))
+                           (vector last)))
+        (return-from set-network-ready-condition (equal "True" (gethash "status" last))))))
   (when (member +network-ready-condition+ (gr8s.kubelet::pod-readiness-gate-types pod) :test #'equal)
     (let* ((address (gethash "podIP" status))
            (view (node-runtime-egress-view node-runtime))
