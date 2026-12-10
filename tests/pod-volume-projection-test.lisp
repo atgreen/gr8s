@@ -215,6 +215,8 @@ land in the (unmounted) directory, so the content checks hold."
       (stub 'gr8s.kubelet::reconcile-container-updates nil)
       (sb-int:encapsulate 'gr8s.kubelet::reconcile-container-probes 'stub
                           (lambda (f r p observed) (declare (ignore f r p)) observed))
+      (sb-int:encapsulate 'gr8s.runtime.containerd::stop-finished-sandbox 'stub
+                          (lambda (f r p observed) (declare (ignore f r p)) observed))
       (sb-int:encapsulate 'gr8s.kubelet::refresh-pod-projected-volumes 'stub
                           (lambda (f &rest arguments) (declare (ignore f arguments)) (setf refreshed t))))
     (unwind-protect
@@ -223,7 +225,7 @@ land in the (unmounted) directory, so the content checks hold."
            (is-true refreshed))
       (dolist (name '(gr8s.kubelet::checkpoint-container-lifecycle-observation gr8s.kubelet::native-container-progress-required-p
                       gr8s.kubelet::container-probe-restart-required-p gr8s.kubelet::reconcile-container-probes
-                      gr8s.kubelet::reconcile-container-updates
+                      gr8s.kubelet::reconcile-container-updates gr8s.runtime.containerd::stop-finished-sandbox
                       gr8s.kubelet::refresh-pod-projected-volumes))
         (sb-int:unencapsulate name 'stub)))))
 
