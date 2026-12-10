@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.37.2-gr8s.32] — 2026-12-09
+
 ### Changed
 
 - `gr8s doctor diagnose` reports a Pod's dropped link-local discovery traffic -- IPv6 neighbour discovery, and mDNS, WS-Discovery, LLMNR or SSDP from an `fe80::` address -- as one note, shown with `--notes`, instead of a problem for every neighbour and port that advised allowing a link-local address. Drops from other link-local ports and from Pods are still problems. The failed Pods of a deleted controller are one problem again, grouped by the controller their `ownerReferences` name, and a Pod that won't be restarted is reported under the container failure that caused it. On the lab cluster the report went from 62 problems to 18.
@@ -2924,7 +2926,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.31...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.32...HEAD
+[v1.37.2-gr8s.32]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.31...v1.37.2-gr8s.32
 [v1.37.2-gr8s.31]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.30...v1.37.2-gr8s.31
 [v1.37.2-gr8s.30]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.29...v1.37.2-gr8s.30
 [v1.37.2-gr8s.29]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.28...v1.37.2-gr8s.29
