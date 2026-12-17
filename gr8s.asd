@@ -30,9 +30,9 @@
   :author "gr8s contributors"
   :license "Apache-2.0"
   ;; The Kubernetes API version gr8s implements. The gr8s release itself is this
-  ;; base plus a "-gr8s.N" suffix carried in a git tag (e.g. v1.37.2-gr8s.0),
+  ;; base plus a "-gr8s.N" suffix carried in a git tag (e.g. v1.38.0-gr8s.0),
   ;; surfaced through VERSION-STRING as +GR8S-VERSION+ (see src/version.lisp).
-  :version "1.37.2"
+  :version "1.38.0"
   :depends-on ("0conf" "ag-grpc" "ag-prolog/syntax" "bordeaux-threads" "cffi" "chipz" "cl-cancel"
                "cl-cel" "cl-commonmark" "cl-dns-proxy" "cl-raft/wal" "cl-re2" "cl-rtnetlink"
                "cl-torrent" "cl-wireguard-overlay"

@@ -145,7 +145,7 @@
              (setf health 2)
              (is-false (gr8s.kubelet::execute-container-probe (gr8s.runtime.containerd::make-containerd-runtime) (gr8s.resources::core-object "name" "app") "id" "127.0.0.1" probe))
              (is (equal '("application" "application") services))
-             (is (every (lambda (agent) (equal "kube-probe/1.37" agent)) agents))))
+             (is (every (lambda (agent) (equal "kube-probe/1.38" agent)) agents))))
       (ag-grpc:server-stop server)
       (when thread (bt:join-thread thread)))))
 

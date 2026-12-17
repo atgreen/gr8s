@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Anthony Green
 # SPDX-License-Identifier: Apache-2.0
-"""Vendor the OpenAPI schemas Kubernetes v1.37.2 publishes for the versions gr8s serves.
+"""Vendor the OpenAPI schemas Kubernetes v1.38.0 publishes for the versions gr8s serves.
 
 Writes schema/openapi-v1.json: every component schema of upstream's published
 api/openapi-spec/v3 documents for those versions, and the schema names each
@@ -17,35 +17,35 @@ from pathlib import Path
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "v1.37.2"
+VERSION = "v1.38.0"
 BASE = f"https://raw.githubusercontent.com/kubernetes/kubernetes/{VERSION}/api/openapi-spec/"
-SWAGGER = ("swagger.json", "465276aedf437726de5a6ed23a41b86d78bb0d347edf251a755ae26a93cdd8a6")
+SWAGGER = ("swagger.json", "a5ffd0509edb2be823776fd0432bd480de8d0783038331a8087435c8ac1de66f")
 # Document name -> sha256. These are the group versions gr8s serves.
 DOCUMENTS = {
-    "api__v1": "d09ab224a98fb9c0e7fd128b6f395f66b23d43b6635272109dcaaafc4a3dd9c9",
-    "apis__admissionregistration.k8s.io__v1": "4a54b50b7562d3b220cd2e7fd9547bac9585982968f692bc96e99fdcca42dbc3",
-    "apis__apiextensions.k8s.io__v1": "41d85b9f6f2757d35b6645086d5bcadf4904a8f0133b00d77e2576b3feb47d56",
-    "apis__apiregistration.k8s.io__v1": "a8e1310237c1b7a484ab98cd594f1d98e46e6d4c6ae7d7c9fd2c86f4cd91a19c",
-    "apis__apps__v1": "e1326db2904fd6356d2f16e6179f8ad8e4800c0112cb74ab3b21da7286df4dbe",
+    "api__v1": "ce6d013164ff142312b1bb1117d4671c18ce66b87be7940abcd636f4a165603c",
+    "apis__admissionregistration.k8s.io__v1": "d7d940cd73473b669a2e84238f200958f7fb56374aea7895e474b62d4b986fda",
+    "apis__apiextensions.k8s.io__v1": "d12a971f7d1da940f80b21e1450d610189c3888ec3f1bb39a3e50d54920e62d2",
+    "apis__apiregistration.k8s.io__v1": "d1ef47f663c699b5ce974746737741168e674008e41e30f5c46559b6e1da1e0a",
+    "apis__apps__v1": "5eee593af88e1a712290902258432861e27d009a7f36fc3033ac5b121d3ec55f",
     "apis__authentication.k8s.io__v1": "443427d822f77db77202c96df06d453845abc5cc67390180129a67e6c74d421e",
-    "apis__authorization.k8s.io__v1": "520953628cb42765e372fe5d616421e3743f42bd236bf0b12cfd37781aa37b0f",
-    "apis__autoscaling__v1": "424e756aa03460e09e39ead79c767dcb0450d0647dd1a4302598d3961c159898",
-    "apis__autoscaling__v2": "9c0e4bd6cb82e135feddc7c36459d6bebcdd166409e1df64782582420d2db062",
-    "apis__batch__v1": "39e41a47689d58ed0ba29c7e576fd88a47917b5c00dd2efaab71c9cf90a6b5f7",
-    "apis__certificates.k8s.io__v1": "ec9984a600f4e8116faa04e64980bfda39ae4ec30333324900c59e0a8b43b4f8",
-    "apis__certificates.k8s.io__v1beta1": "862c93b791e05332c611c53d6e5ad9aca897e948f268053d0a92d608160567dd",
-    "apis__coordination.k8s.io__v1": "7799819c8dcc9d851cf8ba6150a8e5d4769299391bf7c04b61fe434533b0a2b3",
-    "apis__discovery.k8s.io__v1": "ec495888f7179b410d365dca5491d3d928028330ace1337c507c29e800303155",
-    "apis__events.k8s.io__v1": "d987e47b95996c84d6bd05a30e7064e377793641a442d28f884324d6e2e71693",
-    "apis__flowcontrol.apiserver.k8s.io__v1": "39016db91b91e617f59cd40e8e8c96b657b583e142c92843f0b603fc99661e27",
-    "apis__networking.k8s.io__v1": "253b343c3cae24b9c42df30842b55f54d0aed3b30d91c35aa25bf0511f6c7848",
-    "apis__node.k8s.io__v1": "d36da40a20d350140016227fe371b3b87dcb8493cd0e56ee3b6e5c14680f0d24",
-    "apis__policy__v1": "21d1bc36490cee723d1785f265de69d98228f1c51522b10f5c6e4c7d213ebb0b",
-    "apis__rbac.authorization.k8s.io__v1": "58efa60097c0c4bfbde12e27bc14c00bbfd86e927feea109e5e368baee5c6fc0",
-    "apis__resource.k8s.io__v1": "743996fbedf996cea03b243e83e23b2d254b80d4a0cdcbf8ed8e9874bc449ab6",
-    "apis__scheduling.k8s.io__v1": "c95d06aaea2dbf186b67bd7d1854ee7d06b0be37a8441eb264c6d5db05c33259",
-    "apis__storage.k8s.io__v1": "96c4f09112d51adc3d64c73f782927e88956ba6db4fa74b12fff2cf23ea7e5fe",
-    "apis__storagemigration.k8s.io__v1": "65b0af315e396248fc1b88ac7b9c852f8e4c60350acb95ca1e2eaec4b04d19c7",
+    "apis__authorization.k8s.io__v1": "4af5e18876ba51d4dffbc4bd020237c4e9d07a1a1059a16f1d2fd43ef4f8bd13",
+    "apis__autoscaling__v1": "2963eb89763887b131ebc53072f5dcaae6bb0b8495be9b2af0d876292305bcad",
+    "apis__autoscaling__v2": "7ceb86ecf5b070634996f39f9870c1cc4e4aa3eb9cbc85be8e509a498a7fb53d",
+    "apis__batch__v1": "718989488dda4f4cf0c7bbe9e7357eec5667f97e9a10e004f0e49b13d5205467",
+    "apis__certificates.k8s.io__v1": "dd837a5ee218827bda06f351d4a656dd504575992955277370bcfa149d1b8131",
+    "apis__certificates.k8s.io__v1beta1": "f0d0d819777d7b9fab60c9d12ef0be2f556ffbc49475bd0940c1c3bbe8fc45b2",
+    "apis__coordination.k8s.io__v1": "f3b59bb548c4a8bc2170c1f3380713aefec173758369492df24c978d34ddbe8b",
+    "apis__discovery.k8s.io__v1": "5d39fbf2d8c3994f8f76b304326258050171833e2df9fa6cfaf9c97837e7090b",
+    "apis__events.k8s.io__v1": "81200d3afcd34b28bcfc65d853f2aab1530b04af29a0ed93b4e5d6aa1ef1cb37",
+    "apis__flowcontrol.apiserver.k8s.io__v1": "6593ab7e97e88c5d57c39a469fd4db8df708cb3316e01654b86e44d0ba8c14eb",
+    "apis__networking.k8s.io__v1": "82d5bfec502e731609fc00439124ac952870efd578b08224b7d4d2c7491799e9",
+    "apis__node.k8s.io__v1": "fba690a3f84da0f0cef31985ea392dc3c6709b96e46897e3c0e05c0363d3adbd",
+    "apis__policy__v1": "6b67440bb23a9f2bf41dcef1f2ea6aebd44e3a079b9e8dc9ea7269bf2a0695f7",
+    "apis__rbac.authorization.k8s.io__v1": "8610bf4724fed5077f7915c6e90b684da7d00eb987813ee1402ed660b98330d7",
+    "apis__resource.k8s.io__v1": "3782d71bac318e6cf77b5532a5f4e07c9b65e0b562c9bd2fb526a968a1ef1875",
+    "apis__scheduling.k8s.io__v1": "b38cd29fcb1209e23deed993f97c61709bd76744fb3b542dd948789a659008fa",
+    "apis__storage.k8s.io__v1": "0d0a46d415289a22dee155fc8dc4190c20a17e3234a0ed2c99f2f0ecb307bad8",
+    "apis__storagemigration.k8s.io__v1": "da23b20b25d95d261b62bdaccb28f5acea512a59b1541269089a6e8a7f856922",
 }
 # Their GVK lists name every group version, so each document carries its own.
 SHARED = ("io.k8s.apimachinery.pkg.apis.meta.v1.DeleteOptions", "io.k8s.apimachinery.pkg.apis.meta.v1.WatchEvent")
