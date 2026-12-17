@@ -29,8 +29,8 @@ FOCUS = "PodTemplates|Servers with support for API chunking"
 # Specs the certified-conformance mode (focus \[Conformance\], no skip) selects, by
 # the server's Kubernetes minor version. Counted with a ginkgo dry run of each
 # release's registry.k8s.io/conformance image: v1.36.0 runs 446 of 7579 specs and
-# v1.37.2 runs 462 of 3206. Sonobuoy picks the image from the server version.
-CERTIFIED_SPECS = {"1.36": 446, "1.37": 462}
+# v1.37.2 runs 462 of 3206, and v1.38.0 runs 467 of 3303. Sonobuoy picks the image from the server version.
+CERTIFIED_SPECS = {"1.36": 446, "1.37": 462, "1.38": 467}
 
 
 def official_e2e_log(archive):

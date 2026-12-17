@@ -81,7 +81,9 @@
              (signals gr8s.model::kubernetes-error
                (gr8s.resources::create-core-resource store "statefulsets" (apply #'stateful-fixture "bad" arguments) "alpha"))))
       (refused :policy "Sometimes")
-      (refused :update-type "Recreate")
+      ;; Recreate is refused only before v1.38 (StatefulSetRecreateStrategy).
+      (with-replaced-functions ((gr8s.foundation::kubernetes-minor-at-least-p (lambda (minor) (<= minor 37))))
+        (refused :update-type "Recreate"))
       (refused :partition -1)
       (refused :start -1)
       (refused :retention (gr8s.resources::core-object "whenDeleted" "Maybe"))
@@ -334,9 +336,10 @@
         (signals gr8s.model:kubernetes-error
           (gr8s.resources::create-core-resource store "statefulsets" fixture "alpha")))))
   ;; Before v1.38 the strategy doesn't exist.
-  (with-budget-cluster (store runtime reconciler)
-    (signals gr8s.model:kubernetes-error
-      (gr8s.resources::create-core-resource store "statefulsets" (stateful-fixture "web" :update-type "Recreate") "alpha"))))
+  (with-replaced-functions ((gr8s.foundation::kubernetes-minor-at-least-p (lambda (minor) (<= minor 37))))
+    (with-budget-cluster (store runtime reconciler)
+      (signals gr8s.model:kubernetes-error
+        (gr8s.resources::create-core-resource store "statefulsets" (stateful-fixture "web" :update-type "Recreate") "alpha")))))
 
 (test statefulset-adopts-orphans-and-releases-mismatches
   (with-budget-cluster (store runtime reconciler)
