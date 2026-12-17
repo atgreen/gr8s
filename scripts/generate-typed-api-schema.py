@@ -3,9 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generate wire and structural schemas for the API-only and review resources from pinned inputs.
 
-Most groups are pinned at v1.36. Dynamic resource allocation and storage version
-migration are pinned at v1.37, where DeviceTaintRule and StorageVersionMigration
-became GA in resource.k8s.io/v1 and storagemigration.k8s.io/v1."""
+Every group is pinned at Kubernetes v1.38."""
 import argparse
 import importlib.util
 import json
@@ -16,33 +14,31 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("gr8s_schema", ROOT / "scripts/generate-podtemplate-schema.py")
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
-PREFIX = "api/v0.36.0/"
-PREFIX_137 = "api/v0.37.2/"
+PREFIX = "api/v0.38.0/"
 EXTRA_SOURCES = {
-    "coordination.proto": (PREFIX + "coordination/v1/generated.proto", "ff9af484a3fc853e5bcad5c2daad8fb0bcb98f2e0d612fb4c05711c897d27047"),
-    "coordination-types.go": (PREFIX + "coordination/v1/types.go", "bca731e4e1fb343905759f523f9a77ea5e78151f3f08d0e523adc6359ca863eb"),
-    "flowcontrol.proto": (PREFIX + "flowcontrol/v1/generated.proto", "dac873d11fee3bcb2c842d63d818e5c649ee9cde7a71d8d0fa83cdad68762e25"),
-    "flowcontrol-types.go": (PREFIX + "flowcontrol/v1/types.go", "ead33a57f173747a1afb7c5bc0dc8e46434fdb696f8b7edcddc80c3f9e9a894d"),
-    "dra137.proto": (PREFIX_137 + "resource/v1/generated.proto", "08aa3d69d21d1b563067ead173a33fde566aecfff79baebc13e74e2d184380c2"),
-    "dra137-types.go": (PREFIX_137 + "resource/v1/types.go", "18c326763a7ad78c4bdcf75e8a03a940e6668dbea2289aa4f5c999ce35e7efca"),
-    "storagemigration.proto": (PREFIX_137 + "storagemigration/v1/generated.proto", "7a9d3e0b705f77132fcfa6bcf9effcb986baf2c4df90e641ea16234f62547bc3"),
-    "storagemigration-types.go": (PREFIX_137 + "storagemigration/v1/types.go", "96f7cc452c0458edcd851fbc19d37a0cbf4719cf0203a0934cee1b21b0d500e9"),
-    "swagger137.json": ("kubernetes/v1.37.2/api/openapi-spec/swagger.json", "465276aedf437726de5a6ed23a41b86d78bb0d347edf251a755ae26a93cdd8a6"),
-    "authorization.proto": (PREFIX + "authorization/v1/generated.proto", "94d3e85950038b33162c751c6d31ff72cd6b131946dfd70b77166747385cf7c6"),
-    "authorization-types.go": (PREFIX + "authorization/v1/types.go", "64862e32b366bd7fa857d6a41e8ec27f9158e994c1ef9f7949ad12b2ae7f2c5e"),
-    "authentication.proto": (PREFIX + "authentication/v1/generated.proto", "cf5ea7e838b8e0f9813b2de1fb92ca51980b48aaa5ac119cb67a317295b67c8e"),
-    "authentication-types.go": (PREFIX + "authentication/v1/types.go", "f1c306a4db914b0582503120adfd902d1a24d4bff2674c487c90cae461d16b10"),
-    "admission.proto": (PREFIX + "admissionregistration/v1/generated.proto", "b3e61003741775cbbde27473bb52b8b35a6191013bb8dd231a1e7d21d86b6b93"),
-    "autoscaling1.proto": (PREFIX + "autoscaling/v1/generated.proto", "c3db74d68ab413a0413562da6e3951f7cb21198ef2ea2877bce24381bf9c756a"),
-    "autoscaling1-types.go": (PREFIX + "autoscaling/v1/types.go", "ab10da716388987895cb94be11cf776b5632644128de7959cd97bc37b5b874c6"),
-    "autoscaling2.proto": (PREFIX + "autoscaling/v2/generated.proto", "5685de748fa37900a21082f826e93f349a7e3203d4c6bfd2225ba893d5b9a01a"),
-    "autoscaling2-types.go": (PREFIX + "autoscaling/v2/types.go", "68f36b28a6bb91cb0c9ca53591d8e5d52778f7f2ca69cea3120ba7eae95910aa"),
-    "apiregistration.proto": ("kube-aggregator/v0.36.0/pkg/apis/apiregistration/v1/generated.proto", "479631736e800008f0f1231e509f1269fd4d5ccc21b2691a11834fa07ee0f5f6"),
-    "apiregistration-types.go": ("kube-aggregator/v0.36.0/pkg/apis/apiregistration/v1/types.go", "cbcc6f87cb4916a737b32c0b6096da2705463c200b12d9d14b28e1dd5158610e"),
-    "admission-types.go": (PREFIX + "admissionregistration/v1/types.go", "35f58a673ffd825f9bf1ba7ac36795be353978e9d0db507eb7874b8d86bc9b74"),
+    "coordination.proto": (PREFIX + "coordination/v1/generated.proto", "89e281a8a027ff6e50e7b014f62e7650f7bd88a582be244cf187bb4b625d0bb6"),
+    "coordination-types.go": (PREFIX + "coordination/v1/types.go", "c5b0a013450117b3b9de51f3c0821497a3010f00bbb34d9bc6d96615244c250a"),
+    "flowcontrol.proto": (PREFIX + "flowcontrol/v1/generated.proto", "69c624c0a2f489fd69b437022a8b3cec2b4ccf77b3c5acb01778c4702251671c"),
+    "flowcontrol-types.go": (PREFIX + "flowcontrol/v1/types.go", "b1bc12788fd885ca112eea41aa53dbd59568167fd20cc8112df207b8bb3c1540"),
+    "dra.proto": (PREFIX + "resource/v1/generated.proto", "95979f7778a0fa92f8bcbacfc36e76824057d47fa9df23794a343e294d7973e0"),
+    "dra-types.go": (PREFIX + "resource/v1/types.go", "5ccb433effbdf248344556edd3f9f519495af4e96afb036d298850be6d5ed130"),
+    "storagemigration.proto": (PREFIX + "storagemigration/v1/generated.proto", "48cbf23aef71ead9d1b1fa8fee23ea39e6d94cfed36bca5fe348f82aaea268ea"),
+    "storagemigration-types.go": (PREFIX + "storagemigration/v1/types.go", "bd6a786d8859a6ab8939716967e590955014877b6c7fda940bef4c10813f5c5d"),
+    "authorization.proto": (PREFIX + "authorization/v1/generated.proto", "5707e319b92cbcfa66358c640921c5b6cc7845d44a34b2de7f65356b1ed1ce21"),
+    "authorization-types.go": (PREFIX + "authorization/v1/types.go", "3c35971a4d5d36f0506493f38e02ebf35b8029975c425478e7ac68a2db0a3905"),
+    "authentication.proto": (PREFIX + "authentication/v1/generated.proto", "37bf29f2c3930ec8d2e70599562718bccb5665d4567722eda55586523eee2b28"),
+    "authentication-types.go": (PREFIX + "authentication/v1/types.go", "8fbb5f382348ce65b965d8e111af56df003841dd1633fe229506df5078ae6ef1"),
+    "admission.proto": (PREFIX + "admissionregistration/v1/generated.proto", "378cc3a55c800f5f133e2785af19c8be8b57ab783405cb4740c0ace33eaea5fa"),
+    "autoscaling1.proto": (PREFIX + "autoscaling/v1/generated.proto", "ac2e2a073270bc913a064d11257c55d3f46e1560d856f2fff2cf7f7c027c38c3"),
+    "autoscaling1-types.go": (PREFIX + "autoscaling/v1/types.go", "3bfbf8c10aeb03bb223865d3fc366ae47d49cbf6a14fed5936eb62f91c9626f0"),
+    "autoscaling2.proto": (PREFIX + "autoscaling/v2/generated.proto", "cda13649a2bc6bf9a56ffb615b7113bedf167b43d132871a95f2c8311fe59fbe"),
+    "autoscaling2-types.go": (PREFIX + "autoscaling/v2/types.go", "7083789e5a9bffb81ca11691a84a7f73853fb5e240fdcb63fdd132ba1f3ac1f6"),
+    "apiregistration.proto": ("kube-aggregator/v0.38.0/pkg/apis/apiregistration/v1/generated.proto", "479631736e800008f0f1231e509f1269fd4d5ccc21b2691a11834fa07ee0f5f6"),
+    "apiregistration-types.go": ("kube-aggregator/v0.38.0/pkg/apis/apiregistration/v1/types.go", "afe7e3f61040f2f6deb6e879bd544b958445bb7afc9076d5722284fd114e42ef"),
+    "admission-types.go": (PREFIX + "admissionregistration/v1/types.go", "f2bcd11c1713d535a8602f0c0963a69ce1dd193a13eee396936fb1cc8f63fc10"),
 }
 TYPES = [("core-types.go", "k8s.io.api.core.v1."), ("coordination-types.go", "k8s.io.api.coordination.v1."),
-         ("flowcontrol-types.go", "k8s.io.api.flowcontrol.v1."), ("dra137-types.go", "k8s.io.api.resource.v1."),
+         ("flowcontrol-types.go", "k8s.io.api.flowcontrol.v1."), ("dra-types.go", "k8s.io.api.resource.v1."),
          ("storagemigration-types.go", "k8s.io.api.storagemigration.v1."),
          ("authorization-types.go", "k8s.io.api.authorization.v1."), ("authentication-types.go", "k8s.io.api.authentication.v1."),
          ("admission-types.go", "k8s.io.api.admissionregistration.v1."),
@@ -62,7 +58,6 @@ ROOTS = [package + kind for package, kinds in (
     ("k8s.io.api.authentication.v1.", ["TokenRequest", "TokenReview", "SelfSubjectReview"]),
     ("k8s.io.kube_aggregator.pkg.apis.apiregistration.v1.", ["APIService"]),
 ) for kind in kinds]
-V137_DEFINITIONS = ("io.k8s.api.resource.v1.", "io.k8s.api.storagemigration.v1.")
 REVIEWS = {"NamespaceStatus", "Binding", "TokenRequest", "TokenReview", "SelfSubjectReview", "SubjectAccessReview", "LocalSubjectAccessReview",
            "SelfSubjectAccessReview", "SelfSubjectRulesReview"}
 
@@ -127,9 +122,6 @@ def main():
                     if field and not field.get("repeated") and not field.get("mapKey") and field["type"] in {"string", "bool", "int32", "int64"}:
                         field["omitEmpty"] = True
     all_definitions = json.loads(sources["swagger.json"])["definitions"]
-    # The groups pinned at v1.37 take their structural definitions from the same release.
-    all_definitions.update({name: value for name, value in json.loads(sources["swagger137.json"])["definitions"].items()
-                            if name.startswith(V137_DEFINITIONS)})
     # Inline innermost messages first, so an outer inline member sees its child's flattened names.
     for _ in range(3):
         for name, fields in messages.items():
@@ -157,7 +149,7 @@ def main():
             continue
         definitions[name] = shared.structural(all_definitions[name])
         pending.extend(shared.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {key: {"url": shared.BASE + path, "sha256": digest} for key, (path, digest) in EXTRA_SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output.write_text(json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")

@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Anthony Green
 # SPDX-License-Identifier: Apache-2.0
-"""Generate typed storage schemas from checksum-pinned Kubernetes inputs.
-
-Core PersistentVolume and PersistentVolumeClaim types are pinned at v1.36. The
-storage.k8s.io/v1 group is pinned at v1.37, which serves VolumeAttributesClass
-there and adds CSINode status."""
+"""Generate typed storage schemas from checksum-pinned Kubernetes v1.38 inputs."""
 import argparse
 import importlib.util
 import json
@@ -17,11 +13,9 @@ spec = importlib.util.spec_from_file_location("gr8s_schema", ROOT / "scripts/gen
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 EXTRA_SOURCES = {
-    "storage.proto": ("api/v0.37.2/storage/v1/generated.proto", "3021e91e45d8e146823716ca61a712ae68cc48b265c85cca02b921ec2b81b530"),
-    "storage-types.go": ("api/v0.37.2/storage/v1/types.go", "3f2b51840358575fc39583e1412f068bbaaa80d57db5bbb113358908b812c50c"),
-    "swagger137.json": ("kubernetes/v1.37.2/api/openapi-spec/swagger.json", "465276aedf437726de5a6ed23a41b86d78bb0d347edf251a755ae26a93cdd8a6"),
+    "storage.proto": ("api/v0.38.0/storage/v1/generated.proto", "b496f53b578181e88cf5707585dbb53096f4d92030561696aeb8dbe4f13114e8"),
+    "storage-types.go": ("api/v0.38.0/storage/v1/types.go", "614b6a8ff1c947efe011a3fcbcb5b3aa919c44924f281496e7b5ae294277bf22"),
 }
-V137_DEFINITIONS = ("io.k8s.api.storage.v1.",)
 
 
 def main():
@@ -57,9 +51,6 @@ def main():
                     if field and not field.get("repeated") and not field.get("mapKey") and field["type"] in {"string", "bool", "int32", "int64"}:
                         field["omitEmpty"] = True
     all_definitions = json.loads(sources["swagger.json"])["definitions"]
-    # The storage.k8s.io group takes its structural definitions from the release its wire schema comes from.
-    all_definitions.update({name: value for name, value in json.loads(sources["swagger137.json"])["definitions"].items()
-                            if name.startswith(V137_DEFINITIONS)})
     for name, fields in messages.items():
         properties = all_definitions.get(name.replace("k8s.io.", "io.k8s.", 1), {}).get("properties", {})
         for field in fields.values():
@@ -77,7 +68,7 @@ def main():
             continue
         definitions[name] = shared.structural(all_definitions[name])
         pending.extend(shared.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors", "sources": {name: {"url": shared.BASE + relative, "sha256": digest} for name, (relative, digest) in shared.SOURCES.items()}, "messages": messages, "definitions": definitions}
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors", "sources": {name: {"url": shared.BASE + relative, "sha256": digest} for name, (relative, digest) in shared.SOURCES.items()}, "messages": messages, "definitions": definitions}
     output = ROOT / "schema/storage-v1.json"
     output.write_text(json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")
     print(f"Wrote {len(messages)} wire messages and {len(definitions)} storage definitions ({output.stat().st_size} bytes)")

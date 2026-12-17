@@ -13,8 +13,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "batch.proto": ("api/v0.36.0/batch/v1/generated.proto", "8c11bb86e76d4bf0c97a07318ff7b0b9a29f25603e593f09b94662d39973766e"),
-    "batch-types.go": ("api/v0.36.0/batch/v1/types.go", "32d8d632e89ef9c62c536daf7170710dcfd97ba6a4718cd6c808899c298bf217"),
+    "batch.proto": ("api/v0.38.0/batch/v1/generated.proto", "977e6d771123cbfe5b5ad3fb99eaf481a822fdfd932fc522faa16042594f7dfc"),
+    "batch-types.go": ("api/v0.38.0/batch/v1/types.go", "c22973686b069c7f209d3381936a3e3204c1e1de34f5c57308dedda38e8b3014"),
 }
 
 
@@ -70,7 +70,7 @@ def main():
             continue
         definitions[name] = core.structural(all_definitions[name])
         pending.extend(core.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {n: {"url": core.BASE + p, "sha256": d} for n, (p, d) in SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output = ROOT / "schema/batch-v1.json"

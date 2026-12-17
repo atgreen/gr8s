@@ -139,7 +139,7 @@ reads *PODTEMPLATE-SCHEMA* alone, so these change how a patch merges and nothing
                  (when (and (gethash "repeated" definition) (gethash key object))
                    (setf (gethash key object) (coerce (nreverse (gethash key object)) 'vector))))) descriptor)
     (cond
-      ((uiop:string-prefix-p "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1." name)
+      ((uiop:string-prefix-p "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1." name)
        (crd-protobuf-json-value name object))
       ((equal name "k8s.io.apimachinery.pkg.api.resource.Quantity") (gethash "string" object "0"))
       ((equal name "k8s.io.apimachinery.pkg.util.intstr.IntOrString")

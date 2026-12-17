@@ -64,7 +64,7 @@
                      :object (gr8s.resources::core-object "count" 1))))
 
 (test typed-crd-union-and-nonfinite-boundaries-are-not-silently-reinterpreted
-  (let* ((prefix "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.")
+  (let* ((prefix "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.")
          (gr8s.resources::*core-protobuf-field-count* 0))
     (is (equal "https://example.test/ref"
                (gethash "$ref" (gr8s.resources::template-protobuf-message (concatenate 'string prefix "JSONSchemaProps")

@@ -13,8 +13,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "networking.proto": ("api/v0.36.0/networking/v1/generated.proto", "af6aee12496d4978ffff05f9fe9fcfcac1a5c34fc4a0fee4ef05d7c3b65a5a8c"),
-    "networking-types.go": ("api/v0.36.0/networking/v1/types.go", "4ecd933fd7813323c1ba478905fd1df143724317353c7ad25dba1a861c3c3a93"),
+    "networking.proto": ("api/v0.38.0/networking/v1/generated.proto", "a679b4af2b019184c17fe505f7ca7d5bb23195897b4261e27c49effd0d7801f8"),
+    "networking-types.go": ("api/v0.38.0/networking/v1/types.go", "e85473ceca84aba6bfd10d1a3e7e35ea9e1a995a716987e8874b91fc75507072"),
 }
 KINDS = ["Ingress", "IngressClass", "ServiceCIDR", "IPAddress", "NetworkPolicy"]
 ROOTS = ["k8s.io.api.core.v1.Endpoints"] + ["k8s.io.api.networking.v1." + kind for kind in KINDS]
@@ -80,7 +80,7 @@ def main():
             continue
         definitions[name] = core.structural(all_definitions[name])
         pending.extend(core.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {n: {"url": core.BASE + p, "sha256": d} for n, (p, d) in SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output = ROOT / "schema/networking-v1.json"

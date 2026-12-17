@@ -13,10 +13,10 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "node.proto": ("api/v0.36.0/node/v1/generated.proto", "4e0095a321a48d03ec37d839995461939d5b17763ffaca17d12ac12e14434bc8"),
-    "node-types.go": ("api/v0.36.0/node/v1/types.go", "ee9a6247f78d83a07e47c485b4e33bf9a4f464095982649dad23fb25536eb7eb"),
-    "scheduling.proto": ("api/v0.36.0/scheduling/v1/generated.proto", "f064c156931165e197ea385d3f4db497aed0ec1a180cd00b70f6b2fb4ea5e37e"),
-    "scheduling-types.go": ("api/v0.36.0/scheduling/v1/types.go", "3895051203aa464fdeecb6b9d786ef917c7d56187d9c34f7adbed3daa45f7199"),
+    "node.proto": ("api/v0.38.0/node/v1/generated.proto", "c5ae40e83b562d20ea891a1eaa91cfae3c05675054e5efe7bf3b07700c7f7f11"),
+    "node-types.go": ("api/v0.38.0/node/v1/types.go", "f7d4b1727360ac0496369c571ebe0d025bb6c0acca62fc98fa9865632feea811"),
+    "scheduling.proto": ("api/v0.38.0/scheduling/v1/generated.proto", "57d16b7a9a253ae686a7cc8d2fd79d5e26cb3855e96bde19dd511ef022cd42df"),
+    "scheduling-types.go": ("api/v0.38.0/scheduling/v1/types.go", "d0d9e1d9521fad5f79a50dd8c299bd89e73a49ca544d0e1f7c71bbb5cf06871b"),
 }
 ROOTS = ["k8s.io.api.core.v1.ResourceQuota", "k8s.io.api.core.v1.LimitRange",
          "k8s.io.api.node.v1.RuntimeClass", "k8s.io.api.scheduling.v1.PriorityClass",
@@ -76,7 +76,7 @@ def main():
             continue
         definitions[name] = core.structural(all_definitions[name])
         pending.extend(core.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {n: {"url": core.BASE + p, "sha256": d} for n, (p, d) in SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output = ROOT / "schema/policy-v1.json"

@@ -20,21 +20,21 @@
 (defun crd-protobuf-json-value (name object)
   "Restore JSON wrapper/union semantics instead of exposing protobuf scaffolding."
   (cond
-    ((equal name "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSON")
+    ((equal name "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSON")
      (let ((raw (gethash "raw" object)))
        (if (and raw (plusp (length raw))) (com.inuoe.jzon:parse (ag-grpc:base64-decode raw)
                                    :max-string-length (* 2 1024 1024)) 'null)))
-    ((equal name "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSONSchemaPropsOrBool")
+    ((equal name "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSONSchemaPropsOrBool")
      (or (gethash "schema" object) (eq t (gethash "allows" object))))
-    ((equal name "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSONSchemaPropsOrArray")
+    ((equal name "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSONSchemaPropsOrArray")
      (or (gethash "schema" object) (gethash "jSONSchemas" object 'null)))
-    ((equal name "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.JSONSchemaPropsOrStringArray")
+    ((equal name "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.JSONSchemaPropsOrStringArray")
      (or (gethash "schema" object) (gethash "property" object #())))
     (t object)))
 
 (defun decode-crd-protobuf (bytes)
   "Decode a real CRD payload with normal metadata preconditions and finalizers."
-  (let* ((object (template-protobuf-message "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1.CustomResourceDefinition" bytes))
+  (let* ((object (template-protobuf-message "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1.CustomResourceDefinition" bytes))
          (metadata (gethash "metadata" object (core-object))))
     ;; ObjectMeta's non-pointer strings are written as zero values by Go's
     ;; protobuf marshaler although its JSON encoding omits those values.

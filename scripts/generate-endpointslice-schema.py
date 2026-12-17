@@ -13,8 +13,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "discovery.proto": ("api/v0.36.0/discovery/v1/generated.proto", "adec6d465b34c380ee3ec80f71d0b8104b743d8a1767434bacf5646d6607e4c7"),
-    "discovery-types.go": ("api/v0.36.0/discovery/v1/types.go", "1b42067dbd371c28b1d9c1c5b5a25267e991e893d0fc781285409818f86eadd6"),
+    "discovery.proto": ("api/v0.38.0/discovery/v1/generated.proto", "5cd3e3b87c0456054fef1de087967cc1577a70bb3b606f2fb3f329c81246745e"),
+    "discovery-types.go": ("api/v0.38.0/discovery/v1/types.go", "b9cf0c8e8167e804252d749f67ef36dc1340cdfc539cfb1fef8522cde6652625"),
 }
 
 
@@ -70,7 +70,7 @@ def main():
             continue
         definitions[name] = core.structural(all_definitions[name])
         pending.extend(core.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {n: {"url": core.BASE + p, "sha256": d} for n, (p, d) in SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output = ROOT / "schema/endpointslices-v1.json"
