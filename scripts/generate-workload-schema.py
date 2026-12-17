@@ -13,10 +13,10 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "apps.proto": ("api/v0.36.0/apps/v1/generated.proto", "714cb35cbab260608bd08a30d89e26f863642c07ca70b8327fc6567ebd6ce14b"),
-    "apps-types.go": ("api/v0.36.0/apps/v1/types.go", "6622debeef8f814b6d942ca379d07841e70f31d17685e55830e527dba891dc69"),
-    "autoscaling.proto": ("api/v0.36.0/autoscaling/v1/generated.proto", "c3db74d68ab413a0413562da6e3951f7cb21198ef2ea2877bce24381bf9c756a"),
-    "autoscaling-types.go": ("api/v0.36.0/autoscaling/v1/types.go", "ab10da716388987895cb94be11cf776b5632644128de7959cd97bc37b5b874c6"),
+    "apps.proto": ("api/v0.38.0/apps/v1/generated.proto", "d1e7bacb360e93872be10a40fae7bd52431e1599350d526abef8903c78c28475"),
+    "apps-types.go": ("api/v0.38.0/apps/v1/types.go", "631a1f3eda54acb312faf761039d85193cbfb86a1cef395c981be99858a53f10"),
+    "autoscaling.proto": ("api/v0.38.0/autoscaling/v1/generated.proto", "ac2e2a073270bc913a064d11257c55d3f46e1560d856f2fff2cf7f7c027c38c3"),
+    "autoscaling-types.go": ("api/v0.38.0/autoscaling/v1/types.go", "3bfbf8c10aeb03bb223865d3fc366ae47d49cbf6a14fed5936eb62f91c9626f0"),
 }
 
 
@@ -77,7 +77,7 @@ def main():
             continue
         definitions[name] = core.structural(all_definitions[name])
         pending.extend(core.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {n: {"url": core.BASE + p, "sha256": d} for n, (p, d) in SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output = ROOT / "schema/workloads-v1.json"

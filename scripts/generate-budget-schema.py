@@ -13,8 +13,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "policy.proto": ("api/v0.36.0/policy/v1/generated.proto", "1914fbf0fd8915a7996ef49137561e8c4e27839673471b30fba6b47c99c5605a"),
-    "policy-types.go": ("api/v0.36.0/policy/v1/types.go", "74b315b469f29db121b4ec9d3ac529e40c4a99ebc22bf521652357e9565ef856"),
+    "policy.proto": ("api/v0.38.0/policy/v1/generated.proto", "ccfdf68e971443ac94671a5f860bbf1658f341325f1c5ecb32636a1dc69b5197"),
+    "policy-types.go": ("api/v0.38.0/policy/v1/types.go", "710a20d40c2a669f65d4be58e88790019a572b8d3eaccec046e58c79338c7963"),
 }
 
 
@@ -70,7 +70,7 @@ def main():
             continue
         definitions[name] = core.structural(all_definitions[name])
         pending.extend(core.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {n: {"url": core.BASE + p, "sha256": d} for n, (p, d) in SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output = ROOT / "schema/budget-v1.json"

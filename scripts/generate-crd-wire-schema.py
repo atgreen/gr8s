@@ -13,11 +13,11 @@ spec = importlib.util.spec_from_file_location("gr8s_schema", ROOT / "scripts/gen
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 EXTRA = {
-    "crd.proto": ("apiextensions-apiserver/v0.36.0/pkg/apis/apiextensions/v1/generated.proto", "0e9f39d655cdd7587cc71558631b8fc2986248f26f26cf8eccb432f73198aca9"),
-    "crd-types.go": ("apiextensions-apiserver/v0.36.0/pkg/apis/apiextensions/v1/types.go", "feee9541a03e6c0ed869d99c11480b2becf576556d35b8e66a79bb5732c7bf09"),
-    "jsonschema-types.go": ("apiextensions-apiserver/v0.36.0/pkg/apis/apiextensions/v1/types_jsonschema.go", "330c14f80aaa33c5dd0de3f5eb0ecb88fe132069565e5b7b254bee0ca94a63b8"),
+    "crd.proto": ("apiextensions-api/v0.38.0/pkg/apis/apiextensions/v1/generated.proto", "37053e4bda74db444b61729d88b01d1642da7daebee2719f31dfeb45f89378bb"),
+    "crd-types.go": ("apiextensions-api/v0.38.0/pkg/apis/apiextensions/v1/types.go", "3d15c7118fddac0f343f76160e241a6d9cc846014253d7bd69d7e3239d7c7912"),
+    "jsonschema-types.go": ("apiextensions-api/v0.38.0/pkg/apis/apiextensions/v1/types_jsonschema.go", "6272adfd9cc77704025b4d23ca2ebb8b5e48c48f53e1baa4bec203db3ad8cc0a"),
 }
-PACKAGE = "k8s.io.apiextensions_apiserver.pkg.apis.apiextensions.v1."
+PACKAGE = "k8s.io.apiextensions_api.pkg.apis.apiextensions.v1."
 
 
 def main():
@@ -54,7 +54,7 @@ def main():
                         and not field.get("repeated") and not field.get("mapKey")
                         and field["type"] in {"string", "bool", "int32", "int64", "float", "double"}):
                     field["omitEmpty"] = True
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {name: {"url": shared.BASE + relative, "sha256": digest} for name, (relative, digest) in shared.SOURCES.items()},
               "messages": messages}
     output = ROOT / "schema/crd-wire-v1.json"

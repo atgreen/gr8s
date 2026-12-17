@@ -12,8 +12,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "admission.proto": ("api/v0.36.0/admissionregistration/v1/generated.proto", "b3e61003741775cbbde27473bb52b8b35a6191013bb8dd231a1e7d21d86b6b93"),
-    "admission-types.go": ("api/v0.36.0/admissionregistration/v1/types.go", "35f58a673ffd825f9bf1ba7ac36795be353978e9d0db507eb7874b8d86bc9b74"),
+    "admission.proto": ("api/v0.38.0/admissionregistration/v1/generated.proto", "378cc3a55c800f5f133e2785af19c8be8b57ab783405cb4740c0ace33eaea5fa"),
+    "admission-types.go": ("api/v0.38.0/admissionregistration/v1/types.go", "f2bcd11c1713d535a8602f0c0963a69ce1dd193a13eee396936fb1cc8f63fc10"),
 }
 PACKAGE = "k8s.io.api.admissionregistration.v1."
 KINDS = ["MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"]
@@ -61,7 +61,7 @@ def main():
             continue
         definitions[name] = core.structural(all_definitions[name])
         pending.extend(core.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors",
               "sources": {n: {"url": core.BASE + p, "sha256": d} for n, (p, d) in SOURCES.items()},
               "messages": messages, "definitions": definitions}
     output = ROOT / "schema/admissionregistration-v1.json"

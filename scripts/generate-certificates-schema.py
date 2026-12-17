@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Anthony Green
 # SPDX-License-Identifier: Apache-2.0
-"""Generate typed certificate-request schemas from checksum-pinned Kubernetes v1.36 inputs."""
+"""Generate typed certificate-request schemas from checksum-pinned Kubernetes v1.38 inputs."""
 import argparse
 import importlib.util
 import json
@@ -13,8 +13,8 @@ spec = importlib.util.spec_from_file_location("gr8s_schema", ROOT / "scripts/gen
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 EXTRA_SOURCES = {
-    "csr.proto": ("api/v0.36.0/certificates/v1/generated.proto", "fd7aadcb9937a404d731e4f0fe5ce6b604e28361ff7488f6c24851063b444d64"),
-    "csr-types.go": ("api/v0.36.0/certificates/v1/types.go", "3201246234e7519755cd45b3c763bb860af88d1912230c52763b003b83780c47"),
+    "csr.proto": ("api/v0.38.0/certificates/v1/generated.proto", "bb42d942e942025d366ad9fd4ba5b7179744ec3197d54f97ca8b0bc494132732"),
+    "csr-types.go": ("api/v0.38.0/certificates/v1/types.go", "d9d2988046666c448c281e7f93f4301b9ac4c5d5b97d46ea8f8ddbd7c384afbb"),
 }
 
 
@@ -66,7 +66,7 @@ def main():
             continue
         definitions[name] = shared.structural(all_definitions[name])
         pending.extend(shared.references(definitions[name]))
-    result = {"kubernetesVersion": "v1.36.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors", "sources": {name: {"url": shared.BASE + relative, "sha256": digest} for name, (relative, digest) in shared.SOURCES.items()}, "messages": messages, "definitions": definitions}
+    result = {"kubernetesVersion": "v1.38.0", "sourceLicense": "Apache-2.0; Copyright The Kubernetes Authors", "sources": {name: {"url": shared.BASE + relative, "sha256": digest} for name, (relative, digest) in shared.SOURCES.items()}, "messages": messages, "definitions": definitions}
     output = ROOT / "schema/certificates-v1.json"
     output.write_text(json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")
     print(f"Wrote {len(messages)} wire messages and {len(definitions)} certificate-request definitions ({output.stat().st_size} bytes)")
