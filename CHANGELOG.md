@@ -7,6 +7,31 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.38.0-gr8s.0] — 2026-12-17
+
+gr8s moves to Kubernetes 1.38.0, released 2026-12-16. `/version`, each Node's
+`kubeletVersion` and the banner report v1.38.0, and probes send `kube-probe/1.38`.
+The certified-conformance selection for 1.38 is 467 specs. This release hasn't run
+it yet, so the conformance claim stays at v1.37 (462/462) until it has.
+
+### Changed
+
+- StatefulSet `updateStrategy: Recreate` and container `lifecycle.stopSignal` are
+  on, as upstream turns on StatefulSetRecreateStrategy and ContainerStopSignals in 1.38
+  (podster-i18c.4, podster-i18c.5). In 1.37 releases the API refused Recreate and
+  dropped `stopSignal`.
+- The OpenAPI documents (`/openapi/v2`, `/openapi/v3`) are upstream v1.38.0's.
+- The API server stores the fields v1.38 turns on by default: atomic-write volume
+  `user` and `defaultUser`, `emptyDir.mode`, gRPC probe `mode`, HTTP probe `protocol`,
+  Node `spec.podPreemptionPolicy` and `status.nodeInfo.runningInUserNamespace`, HPA
+  condition `observedGeneration`, TokenRequest `attestations`, DeviceTaintSelector
+  `all` and DRA counter requirements (podster-i18c.1). Like an upstream API server, it
+  still drops the fields whose gate 1.38 leaves off, such as Pod `podNetwork`,
+  `hostCgroupNamespace`, `securityContext.cgroupOptions` and `seccompProfile.oci`,
+  Deployment and Job `scheduling`, and `podFailurePolicy` rule `name`. Some of the
+  fields it now stores aren't acted on yet: the emptyDir mode, probe TLS and h2c, and
+  volume users are tracked as podster-i18c.8 to podster-i18c.11.
+
 ## [v1.37.2-gr8s.34] — 2026-12-10
 
 ### Fixed
@@ -2938,7 +2963,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.34...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.0...HEAD
+[v1.38.0-gr8s.0]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.34...v1.38.0-gr8s.0
 [v1.37.2-gr8s.34]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.33...v1.37.2-gr8s.34
 [v1.37.2-gr8s.33]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.32...v1.37.2-gr8s.33
 [v1.37.2-gr8s.32]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.31...v1.37.2-gr8s.32
