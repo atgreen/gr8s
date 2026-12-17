@@ -93,9 +93,11 @@
          (container (aref (gethash "containers" spec) 0)))
     (setf (gethash "lifecycle" container) (gr8s.resources::core-object "stopSignal" "SIGUSR1")
           (gethash "schedulingGroup" spec) (gr8s.resources::core-object "podGroupName" "group"))
-    (let ((parsed (gethash "spec" (gr8s.model::pod-to-object (parse-pod object)))))
-      (is (null (nth-value 1 (gethash "schedulingGroup" parsed))))
-      (is (null (nth-value 1 (gethash "stopSignal" (gethash "lifecycle" (aref (gethash "containers" parsed) 0)))))))))
+    ;; Pinned to v1.37: from v1.38 ContainerStopSignals is on (container-stop-signals-arrive-with-v1-38).
+    (with-replaced-functions ((gr8s.foundation::kubernetes-minor-at-least-p (lambda (minor) (<= minor 37))))
+      (let ((parsed (gethash "spec" (gr8s.model::pod-to-object (parse-pod object)))))
+        (is (null (nth-value 1 (gethash "schedulingGroup" parsed))))
+        (is (null (nth-value 1 (gethash "stopSignal" (gethash "lifecycle" (aref (gethash "containers" parsed) 0))))))))))
 
 (test container-stop-signals-arrive-with-v1-38
   ;; podster-i18c.4: ContainerStopSignals is beta and on by default from v1.38. The API keeps
