@@ -362,13 +362,28 @@ ReferenceGrant authorization must be checked separately on every reconciliation.
    alone only hot-swaps)."
   (list protocol (if (getf tls-paths :snapshot) :sni tls-paths)))
 
-(defun register-gateway-listener (controller port handle stop-fn)
-  "Publish HANDLE only after registration succeeds; close it on failure."
-  (handler-case
-      (progn (funcall (gateway-controller-register-fn controller) port handle) handle)
-    (error (condition)
-      (ignore-errors (funcall stop-fn handle))
-      (error condition))))
+(defun start-recorded-gateway-listener (controller table port start-fn stop-fn entry-fn)
+  "Start a listener with START-FN, record (ENTRY-FN handle) under PORT in TABLE,
+then register it. Return the handle.
+
+Ending a node session unwinds this thread with a THROW at any instruction
+(podster-iafg). A listener started but not yet recorded when that lands would
+keep its port forever: teardown stops only what TABLE holds, so every later pass
+fails with ADDRESS-IN-USE. Starting and recording therefore happen without
+interrupts, and from then on teardown can stop the listener whatever unwinds.
+A registration error stops it and removes it from TABLE."
+  (flet ((start-and-record ()
+           (let ((handle (funcall start-fn)))
+             (setf (gethash port table) (funcall entry-fn handle))
+             handle)))
+    (let ((handle #+sbcl (sb-sys:without-interrupts (start-and-record))
+                  #-sbcl (start-and-record)))
+      (handler-case (funcall (gateway-controller-register-fn controller) port handle)
+        (error (condition)
+          (remhash port table)
+          (ignore-errors (funcall stop-fn handle))
+          (error condition)))
+      handle)))
 
 (defun gateway-controller-observations (controller)
   "Report actual listener state for the installed Gateway UID and generation."
@@ -543,10 +558,10 @@ restart the listener. HTTPS with an unresolved certificate is never plaintext."
                         (funcall unregister-fn port)
                         (funcall stop-fn (car existing))
                         (remhash port running))
-                      (setf (gethash port running)
-                            (cons (register-gateway-listener
-                                   controller port (funcall start-fn port router resolver tls-paths) stop-fn)
-                                  signature))))
+                      (start-recorded-gateway-listener
+                       controller running port
+                       (lambda () (funcall start-fn port router resolver tls-paths))
+                       stop-fn (lambda (handle) (cons handle signature)))))
                 ;; Commit only after publication succeeds, so a failed swap retries.
                 (if snapshot
                     (setf (gethash port (gateway-controller-tls-snapshots controller)) snapshot)
@@ -798,12 +813,11 @@ restart the listener. HTTPS with an unresolved certificate is never plaintext."
                   (funcall (gateway-controller-unregister-fn controller) port)
                   (funcall (gateway-controller-l4-stop-fn controller) (cdr existing))
                   (remhash port running))
-                (setf (gethash port running)
-                      (cons mode
-                            (register-gateway-listener
-                             controller port
-                             (funcall (gateway-controller-l4-start-fn controller) port mode dispatcher resolver)
-                             (gateway-controller-l4-stop-fn controller)))))))))
+                (start-recorded-gateway-listener
+                 controller running port
+                 (lambda () (funcall (gateway-controller-l4-start-fn controller) port mode dispatcher resolver))
+                 (gateway-controller-l4-stop-fn controller)
+                 (lambda (handle) (cons mode handle))))))))
     (dolist (port (loop for p being the hash-keys of running collect p))
       (unless (member port desired)
         (funcall (gateway-controller-unregister-fn controller) port)
