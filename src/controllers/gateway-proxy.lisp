@@ -858,5 +858,13 @@ Named, as OTel's HTTP conventions ask, by the method and the route that matched.
                       :router router :resolver resolver :gateway-name name))))
 
 (defun stop-gateway-listener (acceptor)
-  "Stop the gateway's Hunchentoot ACCEPTOR, ending its listener."
-  (hunchentoot:stop acceptor))
+  "Stop the gateway's Hunchentoot ACCEPTOR, ending its listener.
+   Hunchentoot joins the listener thread before it closes the listening socket,
+   and that join signals when the thread ended abnormally. Close the socket
+   whatever STOP does, or the port stays bound and the listener can never be
+   started again (podster-iafg)."
+  (unwind-protect (hunchentoot:stop acceptor)
+    (let ((socket (hunchentoot::acceptor-listen-socket acceptor)))
+      (when socket
+        (setf (hunchentoot::acceptor-listen-socket acceptor) nil)
+        (ignore-errors (usocket:socket-close socket))))))

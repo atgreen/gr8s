@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A node whose Gateway listener thread had died could never serve that Gateway again (podster-iafg). Stopping the listener left its socket bound, so every later pass failed with `ADDRESS-IN-USE`, and the node's TCP and TLS listeners never started: the node dropped out of the Gateway's addresses and clients that reach it by that node lost the service. Stopping a listener now always releases its port.
+
 ## [v1.38.0-gr8s.0] — 2026-12-17
 
 gr8s moves to Kubernetes 1.38.0, released 2026-12-16. `/version`, each Node's

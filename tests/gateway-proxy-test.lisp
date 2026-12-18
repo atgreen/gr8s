@@ -751,3 +751,20 @@ pass on the comma-joined line its HTTP client makes of several, Expires dates an
       (setf gr8s.controllers::*gateway-flow-sink* nil)
       (gr8s.controllers::stop-gateway-listener gateway)
       (hunchentoot:stop backend))))
+
+(test gateway-listener-stop-releases-the-port-after-its-listener-thread-died
+  ;; podster-iafg: Hunchentoot's STOP joins the listener thread before it closes
+  ;; the listening socket, and joining a thread that ended abnormally signals.
+  ;; The socket then stayed bound, so every later convergence pass failed to
+  ;; start the listener again with ADDRESS-IN-USE.
+  (let* ((gateway (gr8s.controllers::start-gateway-listener
+                   :port 0 :router (constantly nil) :resolver (constantly nil) :name "test"))
+         (port (hunchentoot:acceptor-port gateway))
+         (thread (hunchentoot::acceptor-process (hunchentoot::acceptor-taskmaster gateway))))
+    (bt:destroy-thread thread)
+    (ignore-errors (bt:join-thread thread))
+    (ignore-errors (gr8s.controllers::stop-gateway-listener gateway))
+    (let ((again (handler-case (usocket:socket-listen "127.0.0.1" port :reuse-address t)
+                   (usocket:address-in-use-error () nil))))
+      (is (not (null again)) "port ~D is still bound after STOP-GATEWAY-LISTENER" port)
+      (when again (usocket:socket-close again)))))
