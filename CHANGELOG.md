@@ -7,6 +7,10 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A node could start a Gateway listener and then lose track of it when its control-plane session ended at that moment, as it does several times while the leadership moves during an upgrade (podster-iafg). The orphaned listener kept its port, every later pass failed with `ADDRESS-IN-USE`, and the node's TCP and TLS listeners never started. v1.38.0-gr8s.1 fixed a different way to leak a listener's port, not this one. A node now records each listener as it starts it, so ending the session stops it like any other.
+
 ## [v1.38.0-gr8s.1] — 2026-12-18
 
 ### Fixed

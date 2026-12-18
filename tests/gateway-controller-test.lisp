@@ -1469,3 +1469,52 @@
           (is (not (null backend)))
           (is (equal (unless (equal kind "Service") "InvalidKind")
                      (gr8s.controllers::gw-backend-invalid-reason backend))))))))
+
+(test gateway-listener-unwound-during-registration-is-still-stopped
+  ;; podster-iafg: ending a node session unwinds the snapshot thread with a THROW
+  ;; at any instruction. A listener started but not yet recorded when that throw
+  ;; lands was never stopped: it kept its port, and every later pass failed with
+  ;; ADDRESS-IN-USE. Whatever unwinds, a started listener must stay stoppable.
+  (with-temporary-store (store directory)
+    (values directory)
+    (gwc-seed store)
+    (let* ((started nil) (stopped nil)
+           (controller (gr8s.controllers::make-gateway-controller
+                        store :start-fn (lambda (&rest ignored) (declare (ignore ignored))
+                                          (let ((handle (gensym "LISTENER"))) (push handle started) handle))
+                        :stop-fn (lambda (handle) (push handle stopped))
+                        :register-fn (lambda (&rest ignored) (declare (ignore ignored))
+                                       (throw 'session-ended :interrupted)))))
+      (is (eq :interrupted (catch 'session-ended
+                             (gr8s.controllers::converge-gateway-listeners controller))))
+      (gr8s.controllers::stop-gateway-controller controller)
+      (is (= 1 (length started)))
+      (is (null (set-difference started stopped))
+          "listeners started but never stopped: ~S" (set-difference started stopped)))))
+
+(test gateway-l4-listener-unwound-during-registration-is-still-stopped
+  (with-temporary-store (store directory)
+    (declare (ignore directory))
+    (gwc-seed store)
+    (let* ((objects (make-hash-table :test #'equal))
+           (gateway (gr8s.resources::get-core-resource store "gateways" "default" "web"))
+           (listener (aref (gethash "listeners" (gethash "spec" gateway)) 0))
+           (started nil) (stopped nil))
+      (setf (gethash "protocol" listener) "TCP"
+            (gethash '("gateways" "default" "web") objects) gateway
+            (gethash '("gatewayclasses" nil "gr8s") objects)
+            (gr8s.resources::get-core-resource store "gatewayclasses" nil "gr8s"))
+      (let ((controller (gr8s.controllers::make-gateway-controller
+                         (gr8s.agent::make-gateway-projection-store (gr8s.agent::gateway-resource-index objects))
+                         :l4-start-fn (lambda (&rest args) (declare (ignore args))
+                                        (let ((handle (gensym "SOCKET"))) (push handle started) handle))
+                         :l4-swap-fn (lambda (&rest args) (declare (ignore args)))
+                         :l4-stop-fn (lambda (handle) (push handle stopped))
+                         :register-fn (lambda (&rest ignored) (declare (ignore ignored))
+                                        (throw 'session-ended :interrupted)))))
+        (is (eq :interrupted (catch 'session-ended
+                               (gr8s.controllers::converge-gateway-l4-listeners controller))))
+        (gr8s.controllers::stop-gateway-controller controller)
+        (is (= 1 (length started)))
+        (is (null (set-difference started stopped))
+            "L4 listeners started but never stopped: ~S" (set-difference started stopped))))))
