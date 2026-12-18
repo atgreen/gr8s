@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.38.0-gr8s.1] — 2026-12-18
+
 ### Fixed
 
 - A node whose Gateway listener thread had died could never serve that Gateway again (podster-iafg). Stopping the listener left its socket bound, so every later pass failed with `ADDRESS-IN-USE`, and the node's TCP and TLS listeners never started: the node dropped out of the Gateway's addresses and clients that reach it by that node lost the service. Stopping a listener now always releases its port.
@@ -2967,7 +2969,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.0...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.1...HEAD
+[v1.38.0-gr8s.1]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.0...v1.38.0-gr8s.1
 [v1.38.0-gr8s.0]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.34...v1.38.0-gr8s.0
 [v1.37.2-gr8s.34]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.33...v1.37.2-gr8s.34
 [v1.37.2-gr8s.33]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.32...v1.37.2-gr8s.33
