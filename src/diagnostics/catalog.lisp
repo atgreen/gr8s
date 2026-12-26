@@ -51,6 +51,10 @@ messages and Secret values are never asserted."
                 do (dolist (state '("waiting" "terminated"))
                      (emit location (format nil "container.~A.reason" state)
                            (field container "state" state "reason")))
+                   (when (hash-table-p (field container "state" "running"))
+                     (emit location "container.state" "running"))
+                   ;; A container's state means something different in a Pod that has finished.
+                   (emit location "pod.phase" (field resource "status" "phase"))
                    (emit location "container.terminated.exitCode"
                          (field container "state" "terminated" "exitCode"))
                    (emit location "container.last-terminated.reason"
@@ -106,6 +110,18 @@ ended, its exit code and how to read what it wrote."
                                 "since" (condition-since resource id)
                                 "summary" (format nil "~A: ~A" (plain-location kind target location) summary)
                                 "nextStep" step "evidence" (vector evidence))
+          for node = (and (equal kind "Pod") (field resource "spec" "nodeName"))
+          for fault = (and (stringp node)
+                           (first (known `(node_fault ,id ?summary ?step ?command) '(?summary ?step ?command))))
+          ;; A fault of the node's runtime is one problem for every Pod it shows on.
+          when fault
+            do (destructuring-bind (summary step command) fault
+                 (setf (gethash "subject" finding) (format nil "Node/~A" node)
+                       (gethash "detailKey" finding) id
+                       (gethash "groupSummary" finding) (format nil summary node)
+                       (gethash "nextStep" finding) step
+                       (gethash "commands" finding)
+                       (vector (format nil command (field resource "metadata" "namespace")))))
           collect (if (and (equal kind "Pod") (uiop:string-prefix-p "terminated-" id) (position #\/ location))
                       (ended-run finding resource location)
                       finding))))
