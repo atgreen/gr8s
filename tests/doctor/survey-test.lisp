@@ -799,6 +799,8 @@
                 "verdict" "DROPPED" "reason" "policy" "direction" "ingress" "protocol" "TCP" "podPort" port
                 "policies" #("default-deny") pairs)))
   (let* ((report (survey (pod "api-0") (pod "pg-0")
+                         (thing "NetworkPolicy" "default-deny" :spec (object "podSelector" (object)
+                                                                            "policyTypes" #("Ingress")))
                          (drop "api-0" 8080 "peerAddress" "192.0.2.9")
                          (drop "pg-0" 5432 "peerNamespace" "test" "peerPod" "api-0")))
          (drops (remove "network-policy-drops" (problems report) :test-not #'equal :key (lambda (p) (gethash "rule" p)))))

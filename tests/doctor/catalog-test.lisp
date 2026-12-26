@@ -209,3 +209,24 @@
                   (codes "{\"kind\":\"Pod\",\"metadata\":{\"name\":\"p\"},\"spec\":{\"containers\":[{\"name\":\"a\",\"envFrom\":[{\"secretRef\":{\"name\":\"s\"}}]}]}}")
                   :test #'equal)))
 (format t "Secrets as env vars are flagged; Secret volumes are not.~%")
+
+;; Every rule file is consulted into one database, so a helper that two files define
+;; with the same name and arity is one predicate, the clauses of both answering for
+;; each. policy.pl's selector matching once took scheduling.pl's satisfied/2 that way and
+;; matched every Pod. A predicate meant to be extended in several files is listed here.
+(let ((shared '("asks/1" "evidence/3" "log_explanation/3"))
+      (owners (make-hash-table :test #'equal)))
+  (dolist (name '("catalog" "references" "pods" "scheduling" "applications" "logs" "pulls"
+                  "access" "relations" "policy" "explanation" "impact"))
+    (let ((database (ag-prolog:make-database :unknown :fail))
+          (*package* (find-package '#:gr8s-diagnose)))
+      (ag-prolog/syntax:consult database
+                                 (uiop:read-file-string
+                                  (merge-pathnames (format nil "../../src/diagnostics/rules/~A.pl" name) *load-truename*)))
+      (dolist (indicator (ag-prolog:query database '((current_predicate ?p)) '?p))
+        (push name (gethash (format nil "~(~A~)/~D" (svref indicator 1) (svref indicator 2)) owners)))))
+  (let ((clashes (loop for indicator being the hash-keys of owners using (hash-value files)
+                       when (and (rest files) (not (member indicator shared :test #'equal)))
+                         collect (format nil "~A in ~{~A~^, ~}" indicator (reverse files)))))
+    (assert (null clashes) () "Rule files define the same predicate: ~{~A~^; ~}" clashes)))
+(format t "No two rule files define one predicate unless it is meant to be shared.~%")

@@ -534,6 +534,7 @@
                                            (:static-file "rules/pulls.pl")
                                            (:static-file "rules/access.pl")
                                            (:static-file "rules/relations.pl")
+                                           (:static-file "rules/policy.pl")
                                            (:static-file "rules/explanation.pl")
                                            (:static-file "rules/impact.pl")
                                            (:file "rules") (:file "progress") (:file "live") (:file "markdown")
