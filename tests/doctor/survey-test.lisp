@@ -943,3 +943,34 @@
                  (problem-rules (survey (puller "tls: failed to verify certificate: x509: certificate signed by unknown authority")))))
   ;; An error the rules don't recognise leaves the kubelet's own finding.
   (assert (equal '("waiting-ImagePullBackOff") (problem-rules (survey (puller "something unexpected"))))))
+
+;; An evicted Pod says why in its message. Once the node no longer reports that pressure and
+;; the controller has its replicas, the Pods are leftovers: one recovered line per node and
+;; resource, whatever owns them. While the node still reports it, it is a problem (podster-7y4z).
+(flet ((evicted (name owner message)
+         (thing "Pod" name :owner (list "ReplicaSet" owner) :spec (object "nodeName" "n1")
+                :status (object "phase" "Failed" "reason" "Evicted" "message" message
+                                "conditions" (vector (object "type" "Ready" "status" "False"
+                                                             "lastTransitionTime" "2026-01-01T00:00:00Z")))))
+       (node (pressure)
+         (thing "Node" "n1" :ns nil :status (object "conditions" (vector (object "type" "DiskPressure" "status" pressure)))))
+       (ready (name) (thing "ReplicaSet" name :spec (object "replicas" 1) :status (object "readyReplicas" 1))))
+  (let* ((low "The node was low on resource: ephemeral-storage. Threshold 1073741824 bytes, 962371584 available.")
+         (pods (list (ready "api-1") (ready "ctl-1")
+                     (evicted "api-1-a" "api-1" low) (evicted "api-1-b" "api-1" low) (evicted "ctl-1-a" "ctl-1" low))))
+    (let* ((report (checkup "test" (apply #'world (node "False") pods)))
+           (recovered (coerce (gethash "recovered" report) 'list)))
+      (assert (null (problems report)))
+      (assert (= 1 (length recovered)))
+      (assert (search "Node n1 ran low on ephemeral-storage and evicted these Pods." (gethash "summary" (first recovered))))
+      (assert (= 3 (length (gethash "resources" (first recovered)))))
+      (assert (search "(3 Pods: api-1-a, api-1-b, ctl-1-a) To remove them: `kubectl -n test delete pod --field-selector=status.phase=Failed`"
+                      (text report))))
+    (let ((report (checkup "test" (apply #'world (node "True") pods))))
+      (assert (equal '("pod-evicted-pressure") (problem-rules report)))
+      (assert (= 3 (length (gethash "resources" (first (problems report))))))
+      (assert (search "Node n1 is low on ephemeral-storage" (gethash "summary" (first (problems report)))))))
+  (let ((report (survey (ready "job-1")
+                        (evicted "job-1-a" "job-1" "Pod ephemeral local storage usage exceeds the total limit of containers 1Gi."))))
+    (assert (equal '("pod-evicted-own-limit") (problem-rules report)))))
+(format t "Evictions say what ran low, and leftovers are one line per node.~%")

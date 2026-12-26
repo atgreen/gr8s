@@ -18,7 +18,7 @@ answers out.
 | `applications.pl` | What is known about particular programs: how to recognise them, what their own report or last words mean, what to run. |
 | `logs.pl` | What the last lines of a crashed run say, and `asks/1`: the facts those rules need from the cluster. |
 | `access.pl` | Why the API refused a ServiceAccount: bindings, roles, and which link is missing. |
-| `relations.pl` | Findings that need more than one resource, with their explanations. |
+| `relations.pl` | Findings that need more than one resource, with their explanations, among them why a Pod was evicted and whether that still matters; `grouped/5` makes one such finding seen on many resources one problem. |
 | `explanation.pl` | Which findings are symptoms, which finding says more than another (`refines/2`), which cause brings about another on a linked resource (`leads_to/2`) or anywhere in the cluster (`anywhere/2`), `verdict/2`: which causes explain an unhealthy resource, for certain or possibly, and `urgency/2`: what to fix first. |
 | `impact.pl` | What stops working when a resource goes away, for `gr8s doctor impact`. |
 

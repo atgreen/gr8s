@@ -209,3 +209,12 @@
                   (codes "{\"kind\":\"Pod\",\"metadata\":{\"name\":\"p\"},\"spec\":{\"containers\":[{\"name\":\"a\",\"envFrom\":[{\"secretRef\":{\"name\":\"s\"}}]}]}}")
                   :test #'equal)))
 (format t "Secrets as env vars are flagged; Secret volumes are not.~%")
+
+;; refines/2 and leads_to/2 are asked with the cause unbound, so a clause that picks its
+;; cause with memberchk/2 yields only the first and the rest explain nothing.
+(flet ((causes (predicate what) (known (list predicate '?why what) '?why)))
+  (assert (subsetp '("pod-node-gone" "pod-browser-node-gone") (causes 'refines "pod-Ready-False") :test #'equal))
+  (assert (subsetp '("pod-evicted-leftover" "pod-evicted-pressure") (causes 'refines "pod-Evicted") :test #'equal))
+  (assert (subsetp '("missing-resource" "missing-key") (causes 'leads_to "event-Failed") :test #'equal))
+  (assert (subsetp '("pvc-Pending" "pvc-Lost") (causes 'leads_to "event-FailedMount") :test #'equal)))
+(format t "Explanation rules enumerate every cause.~%")
