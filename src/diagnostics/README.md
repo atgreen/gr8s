@@ -19,11 +19,14 @@ answers out.
 | `logs.pl` | What the last lines of a crashed run say, and `asks/1`: the facts those rules need from the cluster. |
 | `access.pl` | Why the API refused a ServiceAccount: bindings, roles, and which link is missing. |
 | `relations.pl` | Findings that need more than one resource, with their explanations. |
+| `policy.pl` | What a Pod's recent NetworkPolicy drops mean: label selectors, which policies isolate the Pod, whether a rule admits the peer and port now, and so whether a drop is the policy at work, a node that had not yet learned a new Pod, a deleted policy, or a dataplane that disagrees with the API. |
 | `explanation.pl` | Which findings are symptoms, which finding says more than another (`refines/2`), which cause brings about another on a linked resource (`leads_to/2`) or anywhere in the cluster (`anywhere/2`), `verdict/2`: which causes explain an unhealthy resource, for certain or possibly, and `urgency/2`: what to fix first. |
 | `impact.pl` | What stops working when a resource goes away, for `gr8s doctor impact`. |
 
 Each file declares the facts it expects with `:- dynamic`. A fact that was not
-observed is absent, and a call to it fails.
+observed is absent, and a call to it fails. All the files are one database, so a
+helper two files both define is one predicate answering for both;
+`catalog-test.lisp` fails on that unless the predicate is meant to be shared.
 
 ## Lisp
 
@@ -42,8 +45,8 @@ observed is absent, and a call to it fails.
   test. Lisp states what the API holds (a number as itself, a list as `count(N)`) for
   every field the checks of that kind read (`reads/2`); the rules do the comparing.
 - `readiness.lisp`, `applications.lisp`, `causal.lisp`, `scheduling.lisp`, `logs.lisp`,
-  `impact.lisp`: the facts for `pods.pl`, `applications.pl`, `relations.pl`,
-  `scheduling.pl`, `logs.pl` with `access.pl`, and `impact.pl`.
+  `flows.lisp`, `impact.lisp`: the facts for `pods.pl`, `applications.pl`, `relations.pl`,
+  `scheduling.pl`, `logs.pl` with `access.pl`, `policy.pl`, and `impact.pl`.
 - `pod-events.lisp`: facts read on demand for a troubled Pod: its recent Events and
   the log of a run that crashed, attached to the finding they explain, bounded.
 - `doctor.lisp`: command parsing, dependency traversal, grouping and request budgets.
