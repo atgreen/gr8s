@@ -78,6 +78,19 @@ advisory("container-never-pull").
 advisory("service-publishes-unready").
 advisory("service-local-external-traffic").
 
+%% node_fault(?Id, ?Summary): the check shows a fault of the node that runs the
+%% Pod, not of the Pod, so every Pod that shows it on one node is one problem.
+%% Summary is a format string that takes the node's name, Step the problem's step
+%% and Command what to run, a format string that takes the Pod's namespace.
+node_fault("pod-Failed-container-running",
+           "Node ~A keeps running containers of Pods whose phase is Failed, which is final. Their controllers count them as gone and have replaced them, so these copies run beside the replacements uncounted.",
+           "Delete these Pods to stop their containers. The node's kubelet should have stopped them, so this is a fault in its runtime.",
+           "kubectl -n ~A delete pod --field-selector=status.phase=Failed").
+node_fault("pod-Succeeded-container-running",
+           "Node ~A keeps running containers of Pods whose phase is Succeeded, which is final.",
+           "Delete these Pods to stop their containers. The node's kubelet should have stopped them, so this is a fault in its runtime.",
+           "kubectl -n ~A delete pod --field-selector=status.phase=Succeeded").
+
 %% check(?Id, ?Kind, ?Premises, ?Summary, ?Step)
 % Event
 check("event-FailedScheduling", "Event", [has("reason", "FailedScheduling"), has("type", "Warning")],
@@ -269,6 +282,14 @@ check("pod-PodReadyToStartContainers-False", "Pod", [has("condition.PodReadyToSt
 check("pod-DisruptionTarget-True", "Pod", [has("condition.DisruptionTarget", "True")],
       "The Pod is about to be removed by an eviction, a preemption or a node shutdown.",
       "Inspect the disruption reason and replacement capacity.").
+%% A Failed or Succeeded Pod is finished for good: the kubelet stops its containers
+%% and starts none again, and its controller counts it as gone (podster-o9vx).
+check("pod-Failed-container-running", "Pod", [has("pod.phase", "Failed"), has("container.state", "running")],
+      "The Pod's phase is Failed, which is final, yet this container is running. Its controller counts the Pod as gone and has made a replacement, so this copy runs beside it uncounted.",
+      "Delete the Pod to stop the container. The node's kubelet should have stopped it, so this is a fault in the node's runtime.").
+check("pod-Succeeded-container-running", "Pod", [has("pod.phase", "Succeeded"), has("container.state", "running")],
+      "The Pod's phase is Succeeded, which is final, yet this container is running.",
+      "Delete the Pod to stop the container. The node's kubelet should have stopped it, so this is a fault in the node's runtime.").
 check("pod-Evicted", "Pod", [has("status.reason", "Evicted")],
       "The Pod was evicted from its node.",
       "Inspect eviction reason and resource requests.").

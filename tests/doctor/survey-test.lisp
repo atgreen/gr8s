@@ -799,6 +799,8 @@
                 "verdict" "DROPPED" "reason" "policy" "direction" "ingress" "protocol" "TCP" "podPort" port
                 "policies" #("default-deny") pairs)))
   (let* ((report (survey (pod "api-0") (pod "pg-0")
+                         (thing "NetworkPolicy" "default-deny" :spec (object "podSelector" (object)
+                                                                            "policyTypes" #("Ingress")))
                          (drop "api-0" 8080 "peerAddress" "192.0.2.9")
                          (drop "pg-0" 5432 "peerNamespace" "test" "peerPod" "api-0")))
          (drops (remove "network-policy-drops" (problems report) :test-not #'equal :key (lambda (p) (gethash "rule" p)))))
@@ -974,3 +976,26 @@
                         (evicted "job-1-a" "job-1" "Pod ephemeral local storage usage exceeds the total limit of containers 1Gi."))))
     (assert (equal '("pod-evicted-own-limit") (problem-rules report)))))
 (format t "Evictions say what ran low, and leftovers are one line per node.~%")
+
+;; A Failed Pod is final, so a container of one that runs is the node's fault, not a restart
+;; loop that has settled down. Each such Pod on one node is one problem, whatever owns it,
+;; and its restarts are listed beneath (podster-1wxq).
+(flet ((zombie (name owner)
+         (let ((pod (restarter name :started "2026-01-01T00:05:00Z" :restarts 800)))
+           (setf (gethash "phase" (gethash "status" pod)) "Failed"
+                 (gethash "ownerReferences" (gethash "metadata" pod))
+                 (vector (object "kind" "ReplicaSet" "name" owner "uid" owner "controller" t)))
+           pod)))
+  (let* ((report (survey (thing "ReplicaSet" "api-1" :spec (object "replicas" 1) :status (object "readyReplicas" 1))
+                         (thing "ReplicaSet" "ctl-1" :spec (object "replicas" 1) :status (object "readyReplicas" 1))
+                         (zombie "api-1-a" "api-1") (zombie "api-1-b" "api-1") (zombie "ctl-1-a" "ctl-1")))
+         (found (problems report)))
+    (assert (equal '("pod-Failed-container-running") (problem-rules report)))
+    (assert (equal "Node n1 keeps running containers of Pods whose phase is Failed" (gethash "title" (first found))))
+    (assert (search "whose phase is Failed, which is final" (gethash "summary" (first found))))
+    (assert (= 3 (length (gethash "resources" (first found)))))
+    (assert (zerop (length (gethash "recovered" report))))
+    (assert (member "restarted-earlier" (impact-rules (first found)) :test #'equal))))
+(format t "A finished Pod whose container runs is the node's fault, one problem per node.~%")
+(assert (subsetp '("pod-Failed-container-running" "pod-Succeeded-container-running")
+                 (known '(refines ?why "restarted-earlier") '?why) :test #'equal))

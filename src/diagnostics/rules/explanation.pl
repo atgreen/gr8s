@@ -45,6 +45,12 @@ refines("pod-unschedulable", "event-FailedScheduling").
 refines(Why, What) :-
     member(Why, ["pod-evicted-own-limit", "pod-evicted-pressure", "pod-evicted-leftover", "pod-evicted-earlier"]),
     member(What, ["pod-Evicted", "terminated-Evicted", "pod-DisruptionTarget-True"]).
+%% A finished Pod whose container still runs: its restarts, its crashes and that
+%% it is not ready all follow from a runtime that has not stopped it.
+refines(Why, What) :-
+    member(Why, ["pod-Failed-container-running", "pod-Succeeded-container-running"]),
+    ( restart_cause(What) ; restart_effect(What) ;
+      member(What, ["pod-Ready-False", "pod-ContainersReady-False", "pod-PodReadyToStartContainers-False"]) ).
 refines("openbao-uninitialized", "readiness-probe-failing").
 refines("openbao-sealed", "readiness-probe-failing").
 

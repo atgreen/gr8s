@@ -397,7 +397,11 @@ that needs a looser link is recorded as possible, not certain."
                           (whys (known `(anywhere ?why ,(gethash "code" finding)) '?why))
                           (behind (loop for id in order for problem = (gethash id problems)
                                         when (and (gethash "causeFound" problem) (gethash "resources" problem)
-                                                  (member (gethash "rule" problem) whys :test #'equal))
+                                                  (or (member (gethash "rule" problem) whys :test #'equal)
+                                                      ;; What a cause still present on the resource says more about.
+                                                      (and (member target (gethash "resources" problem) :test #'equal)
+                                                           (refined-p (gethash "code" finding)
+                                                                      (list (gethash "rule" problem))))))
                                           collect problem)))
                      (if behind
                          (dolist (problem behind) (push head (gethash "impact" problem)))
