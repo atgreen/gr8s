@@ -1,7 +1,7 @@
 (require :asdf)
 (load (merge-pathnames "load.lisp" *load-truename*))
 (in-package #:gr8s-diagnose)
-(assert (= 151 (length (catalog-entries))))
+(assert (= 153 (length (catalog-entries))))
 ;; Every check must hold given its full evidence, and fail with any premise missing.
 (dolist (entry (catalog-entries))
   (destructuring-bind (id kind premises summary step) entry
@@ -56,7 +56,7 @@
     (assert (find "waiting-CrashLoopBackOff" findings :test #'equal :key (lambda (f) (gethash "code" f))))))
 (assert (null (catalog-findings (object "kind" "Pod") "Pod" "e1")))
 (assert (null (catalog-findings (object "kind" "Event" "reason" "FailedMount" "type" "Normal") "Event" "e1")))
-(format t "151 catalog rules: positive, missing-premise, wrong-kind and collector checks passed.~%")
+(format t "153 catalog rules: positive, missing-premise, wrong-kind and collector checks passed.~%")
 ;; Exercise every catalog premise through its actual API field projection.
 (defun fixture-for-rule (kind premises)
   (let ((resource (object "kind" kind "metadata" (object "name" "fixture")))
@@ -110,6 +110,11 @@
                     (condition (or (gethash type conditions)
                                    (setf (gethash type conditions) (object "type" type)))))
                (setf (gethash (if reason "reason" "status") condition) value)))
+            ;; Stated at each container, read from the Pod.
+            ((equal path "pod.phase") (put-path '("status" "phase") value))
+            ((equal path "container.state")
+             (setf (gethash value (gethash "state" container)) (object))
+             (put-path '("status" "containerStatuses") (vector container)))
             ((uiop:string-prefix-p "container." path)
              (destructuring-bind (prefix state property) (uiop:split-string path :separator ".")
                (declare (ignore prefix))
@@ -136,8 +141,8 @@
            (findings (catalog-findings roundtrip kind "e42")))
       (assert (find id findings :test #'equal :key (lambda (f) (gethash "code" f))))
       (dolist (finding findings) (assert (equalp #("e42") (gethash "evidence" finding)))))))
-(assert (= 151 (length (remove-duplicates (mapcar #'first (catalog-entries)) :test #'equal))))
-(format t "All 151 rules also passed JSON-to-English collector fixtures.~%")
+(assert (= 153 (length (remove-duplicates (mapcar #'first (catalog-entries)) :test #'equal))))
+(format t "All 153 rules also passed JSON-to-English collector fixtures.~%")
 ;; A response from another namespace must not be attributed to our target.
 (assert (handler-case
             (progn (diagnose-resource "Deployment" "web" "prod"

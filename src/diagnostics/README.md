@@ -11,7 +11,7 @@ answers out.
 
 | File | Holds |
 | --- | --- |
-| `catalog.pl` | 150 single-resource checks as `check/5` facts, the rule that tests their premises, and which checks are advisories. A premise is a term: `has(Path, Value)`, `below(Lower, Upper)`, `positive(Path)`, `at_least(Path, N)`, `nonempty(Path)` or `empty(Path)`. |
+| `catalog.pl` | 153 single-resource checks as `check/5` facts, the rule that tests their premises, and which checks are advisories. A premise is a term: `has(Path, Value)`, `below(Lower, Upper)`, `positive(Path)`, `at_least(Path, N)`, `nonempty(Path)` or `empty(Path)`. |
 | `references.pl` | Configuration a Pod requires and does not have. |
 | `pods.pl` | Why a running Pod is not ready and why a container keeps restarting, with their explanations, and when a restart loop has stopped (`settled/2`). |
 | `scheduling.pl` | Why no node will take a Pod that waits for one: each node is tried and the first thing that rules it out is named. |
