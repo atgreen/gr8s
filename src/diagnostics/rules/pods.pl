@@ -67,6 +67,14 @@ ended(Container, Finished, How) :-
 ended(Container, Finished, "was killed for running out of memory") :-
     out_of_memory(Container, Finished, _).
 
+%% alike(?Code, +Details, -Key): what replicas of one workload that fail this way
+%% share. When the last run ended and how often it restarted differ between them,
+%% so they are left out, and Pods whose Keys match are one problem.
+alike("restarts-crash", [Container, Code, _, _], [Container, Code]).
+alike("restarts-oom", [Container, _, Limit, _], [Container, Limit]).
+alike("restarted-earlier", [Container, _, How, _, _], [Container, How]).
+alike("restarts-liveness-kill", [Container, Check], [Container, Check]).
+
 %% over(?Code): the finding reports something that has stopped. It is listed
 %% as recovered, not as a problem.
 over("restarted-earlier").

@@ -333,6 +333,9 @@ that needs a looser link is recorded as possible, not certain."
                         (name (and key (third key)))
                         (shape (cond ((gethash "subject" finding)
                                       (list (gethash "subject" finding) (gethash "detailKey" finding)))
+                                     ;; Replicas alike in what the rules say they share.
+                                     ((and owner (gethash "likeness" finding))
+                                      (list (or known (second family)) (gethash "likeness" finding)))
                                      (owner (list (or known (second family))
                                                   (uiop:frob-substrings (gethash "summary" finding)
                                                                         (list name) "{}")))

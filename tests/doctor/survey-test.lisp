@@ -943,3 +943,20 @@
                  (problem-rules (survey (puller "tls: failed to verify certificate: x509: certificate signed by unknown authority")))))
   ;; An error the rules don't recognise leaves the kubelet's own finding.
   (assert (equal '("waiting-ImagePullBackOff") (problem-rules (survey (puller "something unexpected"))))))
+
+;; Replicas that crash alike are one problem though each crashed at its own time and has its
+;; own restart count; a different exit code is a different problem (podster-dgyl).
+(flet ((replica (name restarts finished &optional (code 1))
+         (let ((pod (restarter name :restarts restarts :code code)))
+           (setf (gethash "ownerReferences" (gethash "metadata" pod))
+                 (vector (object "kind" "ReplicaSet" "name" "run-1" "uid" "run-1" "controller" t))
+                 (gethash "finishedAt" (gethash "terminated" (gethash "lastState" (aref (gethash "containerStatuses" (gethash "status" pod)) 0))))
+                 finished)
+           pod)))
+  (let* ((set (thing "ReplicaSet" "run-1" :spec (object "replicas" 3) :status (object "readyReplicas" 1)))
+         (alike (survey set (replica "run-1-a" 469 "2026-01-01T00:00:01Z") (replica "run-1-b" 470 "2026-01-01T00:00:09Z")))
+         (unlike (survey set (replica "run-1-a" 469 "2026-01-01T00:00:01Z") (replica "run-1-b" 470 "2026-01-01T00:00:09Z" 2))))
+    (assert (equal '("restarts-crash") (problem-rules alike)))
+    (assert (= 2 (length (gethash "resources" (first (problems alike))))))
+    (assert (equal '("restarts-crash" "restarts-crash") (problem-rules unlike)))))
+(format t "Replicas that crash alike are one problem.~%")
