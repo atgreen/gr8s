@@ -29,11 +29,28 @@
        (or (null (field resource "kind")) (equal kind (field resource "kind")))
        (or (not (namespaced-kind-p kind)) (equal ns (field resource "metadata" "namespace")))))
 
+(defvar *related-reads* nil
+  "While a survey runs, the related objects its causal rules have read, as (resource state
+observed-at) by (kind namespace name). Many Pods name one Node or one controller; each is
+read once, not once per Pod. Each read is still its own observation in each report.")
+
+(defun shared-related-read (getter kind ns name)
+  (if (null *related-reads*)
+      (funcall getter kind ns name)
+      (let ((key (list kind ns name)))
+        (values-list
+         (or (gethash key *related-reads*)
+             (let ((answer (multiple-value-list (funcall getter kind ns name))))
+               ;; What could not be read may be readable on the next try.
+               (if (member (second answer) '(:present :absent))
+                   (setf (gethash key *related-reads*) answer)
+                   answer)))))))
+
 (defun causal-read (context kind ns &optional name)
   "Memoize one GET/LIST per related source. Lists must be complete, scoped and bounded."
   (let* ((key (list kind ns name)) (cached (gethash key (causal-context-cache context))))
     (when cached (return-from causal-read (values-list cached)))
-    (multiple-value-bind (resource state observed-at) (funcall (causal-context-getter context) kind ns name)
+    (multiple-value-bind (resource state observed-at) (shared-related-read (causal-context-getter context) kind ns name)
       (let* ((items (and (null name) (field resource "items")))
              (valid (and (eq state :present)
                          (if name (related-identity-p resource kind ns name)
@@ -280,6 +297,45 @@ absent Node is the finding's evidence, not something the doctor failed to see."
           (causal-fact context 'pod_on_node (field pod "metadata" "name") node root)
           (causal-fact context 'node_absent node proof))))))
 
+;;; An evicted Pod (podster-7y4z): the kubelet's message says what ran low, the Node says
+;;; whether it still does, and the Pod's controller whether it has replaced the Pod.
+;;; rules/relations.pl reads the message and decides; this states what the API holds.
+
+(defparameter +replica-fields+
+  '(("ReplicaSet" ("spec" "replicas") ("status" "readyReplicas"))
+    ("StatefulSet" ("spec" "replicas") ("status" "readyReplicas"))
+    ("DaemonSet" ("status" "desiredNumberScheduled") ("status" "numberReady")))
+  "For each kind of controller, where it says how many Pods it wants and how many are ready.")
+
+(defun eviction-time (pod)
+  "When POD stopped being ready, which for an evicted Pod is when it was evicted."
+  (field (find "Ready" (or (field pod "status" "conditions") #()) :test #'equal
+               :key (lambda (condition) (field condition "type")))
+         "lastTransitionTime"))
+
+(defun collect-eviction-causes (context pod root)
+  (let ((name (field pod "metadata" "name")) (node (field pod "spec" "nodeName"))
+        (message (field pod "status" "message")))
+    (unless (and (equal "Evicted" (field pod "status" "reason")) (stringp node) (stringp message))
+      (return-from collect-eviction-causes))
+    (causal-fact context 'evicted name node message (or (eviction-time pod) "an unknown time") root)
+    (multiple-value-bind (resource present proof) (causal-read context "Node" nil node)
+      (when present
+        (loop for condition across (or (field resource "status" "conditions") #())
+              when (and (stringp (field condition "type")) (stringp (field condition "status")))
+                do (causal-fact context 'node_condition node (field condition "type") (field condition "status") proof))))
+    (let* ((owner (find t (or (field pod "metadata" "ownerReferences") #()) :key (lambda (o) (field o "controller"))))
+           (fields (and owner (assoc (field owner "kind") +replica-fields+ :test #'equal))))
+      (when (and fields (stringp (field owner "name")))
+        (multiple-value-bind (resource present proof)
+            (causal-read context (field owner "kind") (field pod "metadata" "namespace") (field owner "name"))
+          (let ((wanted (and present (apply #'field resource (second fields))))
+                (ready (and present (or (apply #'field resource (third fields)) 0))))
+            (when (and (integerp wanted) (integerp ready)
+                       (equal (field owner "uid") (field resource "metadata" "uid")))
+              (causal-fact context 'owner_strength name
+                           (format nil "~A ~A" (field owner "kind") (field owner "name")) ready wanted proof))))))))
+
 (defun collect-claim-causes (context claim ns root)
   (let ((name (field claim "metadata" "name")) (class-name (field claim "spec" "storageClassName")))
     (unless (and (equal "Pending" (field claim "status" "phase"))
@@ -467,7 +523,9 @@ absent Node is the finding's evidence, not something the doctor failed to see."
           ((equal kind "HorizontalPodAutoscaler") (collect-hpa-causes context resource namespace root))
           ((equal kind "PodDisruptionBudget") (collect-budget-causes context resource namespace root))
           ((equal kind "Deployment") (collect-rollout-causes context resource namespace root))
-          ((equal kind "Pod") (collect-pod-node-causes context resource root)))
+          ((equal kind "Pod")
+           (collect-pod-node-causes context resource root)
+           (collect-eviction-causes context resource root)))
     (let ((answers (prove (reverse (causal-context-facts context))
                           '((related ?code ?details ?proof)) '(?code ?details ?proof))))
       (multiple-value-bind (after state) (funcall getter kind namespace name)
@@ -483,8 +541,19 @@ absent Node is the finding's evidence, not something the doctor failed to see."
                     for finding = (object "code" code "rule" code "severity" severity
                                           "summary" (apply #'format nil summary details)
                                           "nextStep" step
-                                          "commands" (coerce (known `(relation_command ,code ?command) '?command) 'vector)
+                                          "commands" (coerce (append (known `(relation_command ,code ?command) '?command)
+                                                                     (mapcar (lambda (command) (format nil command namespace))
+                                                                             (known `(relation_namespace_command ,code ?command)
+                                                                                    '?command)))
+                                                             'vector)
                                           "evidence" (coerce proof 'vector))
+                    for group = (first (known `(grouped ,code ,details ?subject ?key ?summary) '(?subject ?key ?summary)))
+                    ;; Findings the rules say are one thing seen on many resources are one problem.
+                    when group
+                      do (destructuring-bind (subject key summary) group
+                           (setf (gethash "subject" finding) subject
+                                 (gethash "detailKey" finding) key
+                                 (gethash "groupSummary" finding) summary))
                     ;; Every Service that one unconfigured application leaves empty is one problem.
                     when (equal code "service-label-never-set")
                       do (destructuring-bind (service label application pod configmap) details

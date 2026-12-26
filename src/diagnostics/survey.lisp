@@ -400,18 +400,35 @@ that needs a looser link is recorded as possible, not certain."
                           (whys (known `(anywhere ?why ,(gethash "code" finding)) '?why))
                           (behind (loop for id in order for problem = (gethash id problems)
                                         when (and (gethash "causeFound" problem) (gethash "resources" problem)
-                                                  (member (gethash "rule" problem) whys :test #'equal))
+                                                  (or (member (gethash "rule" problem) whys :test #'equal)
+                                                      ;; What a cause still present on the resource says more about.
+                                                      (and (member target (gethash "resources" problem) :test #'equal)
+                                                           (refined-p (gethash "code" finding)
+                                                                      (list (gethash "rule" problem))))))
                                           collect problem)))
                      (if behind
                          (dolist (problem behind) (push head (gethash "impact" problem)))
-                         (push (object "rule" (gethash "code" finding) "target" target
-                                       "summary" (gethash "summary" finding)
-                                       "recoveredAt" (gethash "recoveredAt" finding)
-                                       "nextStep" (gethash "nextStep" finding)
-                                       "commands" (or (gethash "commands" finding) #())
-                                       "detailHeading" (gethash "detailHeading" finding)
-                                       "detail" (gethash "detail" finding))
-                               recovered)))))
+                         ;; One thing seen on many resources is one line, as it is one problem.
+                         (let* ((subject (gethash "subject" finding))
+                                (same (and subject
+                                           (find-if (lambda (entry)
+                                                      (and (equal subject (gethash "subject" entry))
+                                                           (equal (gethash "code" finding) (gethash "rule" entry))
+                                                           (equal (gethash "detailKey" finding) (gethash "detailKey" entry))))
+                                                    recovered))))
+                           (if same
+                               (pushnew target (gethash "resources" same) :test #'equal)
+                               (push (object "rule" (gethash "code" finding) "target" target
+                                             "summary" (or (and subject (gethash "groupSummary" finding))
+                                                           (gethash "summary" finding))
+                                             "subject" subject "detailKey" (gethash "detailKey" finding)
+                                             "resources" (list target)
+                                             "recoveredAt" (gethash "recoveredAt" finding)
+                                             "nextStep" (gethash "nextStep" finding)
+                                             "commands" (or (gethash "commands" finding) #())
+                                             "detailHeading" (gethash "detailHeading" finding)
+                                             "detail" (gethash "detail" finding))
+                                     recovered)))))))
         (let ((result
                 (loop for id in (reverse order)
                       for problem = (gethash id problems)
@@ -445,7 +462,12 @@ that needs a looser link is recorded as possible, not certain."
           (values (coerce (stable-sort result #'< :key (lambda (problem) (rule-urgency (gethash "rule" problem))))
                           'vector)
                   notes
-                  (coerce (nreverse recovered) 'vector)))))))
+                  (map 'vector (lambda (entry)
+                                 (setf (gethash "resources" entry) (coerce (reverse (gethash "resources" entry)) 'vector))
+                                 (unless (gethash "subject" entry)
+                                   (remhash "subject" entry) (remhash "detailKey" entry))
+                                 entry)
+                       (nreverse recovered))))))))
 
 (defun focus-on (focus resources reports problems recovered)
   "Keep the problems on FOCUS or beneath it, and drop reports about resources
@@ -494,6 +516,7 @@ of RECOVERED is on FOCUS or beneath it."
 key, report only that resource, what it depends on and what depends on it."
   (let* ((kinds (if namespace (remove-if-not #'namespaced-kind-p kinds) kinds))
          (getter (snapshot-getter getter kinds))
+         (*related-reads* (make-hash-table :test #'equal))
          (listed (make-hash-table :test #'equal)) (roots nil) (warnings nil) (coverage nil)
          (cache (make-hash-table :test #'equal)) (origins nil))
     (dolist (kind kinds)
@@ -593,6 +616,16 @@ it was written, which tell a reader nothing about why the program stopped."
   "TEXT from a finding as Markdown for a reader."
   (markdown-text (with-ages (or text ""))))
 
+(defun resource-count-words (targets)
+  "TARGETS, more than one, said as how many of each kind and the first few names."
+  (let* ((kinds (remove-duplicates (mapcar (lambda (target) (subseq target 0 (position #\/ target))) targets)
+                                   :test #'equal))
+         (names (mapcar (lambda (target) (subseq target (1+ (position #\/ target :from-end t)))) targets)))
+    (format nil "(~D ~A~:[s~;~]: ~{~A~^, ~}~@[ and ~D more~])"
+            (length targets) (if (rest kinds) "resource" (first kinds)) (= 1 (length targets))
+            (subseq names 0 (min 3 (length names)))
+            (and (> (length names) 3) (- (length names) 3)))))
+
 (defun recovery-note (entry)
   "What to add to ENTRY's summary when it does not itself say that the trouble stopped."
   (when (and (gethash "recoveredAt" entry) (not (known `(over ,(gethash "rule" entry)) t)))
@@ -681,8 +714,14 @@ and what has recovered."
       (when recovered
         (format out "## Recovered~%~%These stopped without anyone's help, so there is nothing to do unless they start again.~%~%")
         (dolist (entry recovered)
-          (let ((parts (uiop:split-string (gethash "target" entry) :separator "/")))
-            (format out "- ~A~@[~A~]~@[ *Namespace: ~A*~]~%" (report-text (gethash "summary" entry)) (recovery-note entry)
+          (let ((parts (uiop:split-string (gethash "target" entry) :separator "/"))
+                (resources (coerce (or (gethash "resources" entry) #()) 'list)))
+            ;; Many alike are worth tidying away, so their line says how.
+            (format out "- ~A~@[~A~]~@[ ~A~]~@[ To remove them: `~A`~]~@[ *Namespace: ~A*~]~%"
+                    (report-text (gethash "summary" entry)) (recovery-note entry)
+                    (when (rest resources) (report-text (resource-count-words resources)))
+                    (when (and (rest resources) (plusp (length (gethash "commands" entry))))
+                      (remove #\` (aref (gethash "commands" entry) 0)))
                     (when (and wide (= 3 (length parts))) (report-text (second parts))))))
         (terpri out))
       (cond ((and notes advisories)

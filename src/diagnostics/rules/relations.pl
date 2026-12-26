@@ -17,6 +17,9 @@
 :- dynamic current_zero_disruptions/2, budget_selects/3, healthy_pod/2.
 :- dynamic control_plane/1.              % control_plane(Proof): the kubernetes Service has several members
 :- dynamic pod_on_node/3, node_absent/2. % pod_on_node(Pod, Node, Proof), node_absent(Node, Proof)
+:- dynamic evicted/5.                    % evicted(Pod, Node, Message, At, Proof): the kubelet's own message
+:- dynamic node_condition/4.             % node_condition(Node, Type, Status, Proof), as the Node is now
+:- dynamic owner_strength/5.             % owner_strength(Pod, Owner, Ready, Wanted, Proof): the Pod's controller now
 :- dynamic member_says/3.                % member_says(Member, ResourceVersion, Proof), of Namespace default; the version a number when it is one
 
 %% related(?Code, ?Details, ?Proof)
@@ -65,6 +68,75 @@ related("pdb-blocks-healthy-eviction", [Budget, Pod], [Root, Pods]) :-
     current_zero_disruptions(Budget, Root),
     budget_selects(Budget, Pod, Pods),
     healthy_pod(Pod, Pods).
+
+%% An evicted Pod. The kubelet says why in the Pod's message: the node ran low on a
+%% resource, the node had a condition, or the Pod used more than its own limit.
+%% Whether that is still so is a matter of the Node now, and whether the Pod
+%% matters still of whether its controller has replaced it (podster-7y4z).
+related("pod-evicted-own-limit", [Pod, At, Message], [Root]) :-
+    evicted(Pod, _, Message, At, Root),
+    eviction_cause(Message, own_limit).
+related("pod-evicted-pressure", [Pod, Node, At, What, Type], [Root, Proof]) :-
+    evicted(Pod, Node, Message, At, Root),
+    eviction_cause(Message, Cause),
+    pressure(Cause, What, Type),
+    node_condition(Node, Type, "True", Proof).
+related("pod-evicted-leftover", [Pod, Node, At, What, Owner], [Root, Proof, Owned]) :-
+    evicted(Pod, Node, Message, At, Root),
+    eviction_cause(Message, Cause),
+    pressure(Cause, What, Type),
+    node_condition(Node, Type, "False", Proof),
+    owner_strength(Pod, Owner, Ready, Wanted, Owned),
+    Ready >= Wanted.
+related("pod-evicted-earlier", [Pod, Node, At, What], [Root, Proof]) :-
+    evicted(Pod, Node, Message, At, Root),
+    eviction_cause(Message, Cause),
+    pressure(Cause, What, Type),
+    node_condition(Node, Type, "False", Proof),
+    \+ ( owner_strength(Pod, _, Ready, Wanted, _), Ready >= Wanted ).
+
+%% eviction_cause(+Message, -Cause): low(Resource), condition(Type) or own_limit.
+%% kubelet: The node was low on resource: ephemeral-storage. Threshold quantity: 1Gi, available: 917Mi.
+eviction_cause(Message, low(Resource)) :-
+    after(Message, "low on resource: ", Rest), !,
+    split_string(Rest, ".", " ", [Resource|_]).
+%% Taint-based eviction: The node had condition: [DiskPressure].
+eviction_cause(Message, condition(Type)) :-
+    after(Message, "had condition: [", Rest), !,
+    split_string(Rest, "]", " ", [Type|_]).
+%% Pod ephemeral local storage usage exceeds the total limit of containers 1Gi.
+%% Usage of EmptyDir volume "cache" exceeds the limit "1Gi".
+eviction_cause(Message, own_limit) :-
+    mentions(Message, "exceeds the"), mentions(Message, "limit").
+
+%% pressure(+Cause, -What, -Type): what ran low, in words, and the Node condition that says so.
+pressure(low(Resource), Resource, Type) :- resource_pressure(Resource, Type).
+pressure(condition(Type), Words, Type) :- pressure_words(Type, Words).
+
+resource_pressure("memory", "MemoryPressure").
+resource_pressure("ephemeral-storage", "DiskPressure").
+resource_pressure("nodefs.available", "DiskPressure").
+resource_pressure("nodefs.inodesFree", "DiskPressure").
+resource_pressure("imagefs.available", "DiskPressure").
+resource_pressure("pid", "PIDPressure").
+resource_pressure("pids", "PIDPressure").
+
+pressure_words("MemoryPressure", "memory").
+pressure_words("DiskPressure", "disk space").
+pressure_words("PIDPressure", "process IDs").
+
+%% grouped(?Code, +Details, -Subject, -Key, -Summary): findings of Code that are one
+%% thing seen on many resources, such as one node evicting many Pods, are one
+%% problem about Subject, and Summary says it once.
+grouped("pod-evicted-leftover", [_, Node, _, What, _], Subject, What, Summary) :-
+    format(string(Subject), "Node/~w", [Node]),
+    format(string(Summary), "Node ~w ran low on ~w and evicted these Pods. It no longer does, and their controllers have replaced them, so the Pods are leftovers.", [Node, What]).
+grouped("pod-evicted-earlier", [_, Node, _, What], Subject, What, Summary) :-
+    format(string(Subject), "Node/~w", [Node]),
+    format(string(Summary), "Node ~w ran low on ~w and evicted these Pods. It no longer does, but their controllers do not have all their replicas ready.", [Node, What]).
+grouped("pod-evicted-pressure", [_, Node, _, What, _], Subject, What, Summary) :-
+    format(string(Subject), "Node/~w", [Node]),
+    format(string(Summary), "Node ~w is low on ~w and has evicted these Pods.", [Node, What]).
 
 %% Every API server must give an object the same resourceVersion: a client
 %% reads through one and writes through another. One finding names the member
@@ -129,6 +201,22 @@ relation("pod-browser-node-gone", "warning",
 relation("pdb-blocks-healthy-eviction", "advisory",
          "PDB ~A currently permits zero disruptions and selects healthy Pod ~A; voluntary eviction would be blocked by this budget.",
          "Restore redundancy or review the disruption policy before draining; do not bypass the budget blindly.").
+
+relation("pod-evicted-own-limit", "warning",
+         "Pod ~A was evicted at ~A for using more than its own limit: ~S",
+         "Raise the limit, or make the program write less to its local storage and emptyDir volumes. Its controller makes a replacement, which will be evicted the same way.").
+relation("pod-evicted-pressure", "warning",
+         "Pod ~A was evicted from node ~A at ~A because the node ran low on ~A, and the node still reports ~A.",
+         "Free what the node is short of, or move work off it; the kubelet evicts Pods until the pressure passes.").
+relation("pod-evicted-leftover", "past",
+         "Pod ~A was evicted from node ~A at ~A because the node ran low on ~A. The node no longer reports that pressure, and ~A has all its replicas ready, so this Pod is a leftover.",
+         "Nothing is wrong now. Delete the leftovers when convenient; the kubelet keeps evicted Pods for their record.").
+relation("pod-evicted-earlier", "warning",
+         "Pod ~A was evicted from node ~A at ~A because the node ran low on ~A. The node no longer reports that pressure.",
+         "See why its controller has not replaced it, or whether the Pod has a controller at all.").
+
+%% relation_namespace_command(?Code, ?Command): a command that takes the namespace.
+relation_namespace_command("pod-evicted-leftover", "kubectl -n ~A delete pod --field-selector=status.phase=Failed").
 
 %% relation_command(?Code, ?Command): what to run for the step.
 relation_command("members-disagree", "gr8s member list").

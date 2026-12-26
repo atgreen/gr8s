@@ -11,19 +11,22 @@ answers out.
 
 | File | Holds |
 | --- | --- |
-| `catalog.pl` | 150 single-resource checks as `check/5` facts, the rule that tests their premises, and which checks are advisories. A premise is a term: `has(Path, Value)`, `below(Lower, Upper)`, `positive(Path)`, `at_least(Path, N)`, `nonempty(Path)` or `empty(Path)`. |
+| `catalog.pl` | 153 single-resource checks as `check/5` facts, the rule that tests their premises, and which checks are advisories. A premise is a term: `has(Path, Value)`, `below(Lower, Upper)`, `positive(Path)`, `at_least(Path, N)`, `nonempty(Path)` or `empty(Path)`. |
 | `references.pl` | Configuration a Pod requires and does not have. |
 | `pods.pl` | Why a running Pod is not ready and why a container keeps restarting, with their explanations, and when a restart loop has stopped (`settled/2`). |
 | `scheduling.pl` | Why no node will take a Pod that waits for one: each node is tried and the first thing that rules it out is named. |
 | `applications.pl` | What is known about particular programs: how to recognise them, what their own report or last words mean, what to run. |
 | `logs.pl` | What the last lines of a crashed run say, and `asks/1`: the facts those rules need from the cluster. |
 | `access.pl` | Why the API refused a ServiceAccount: bindings, roles, and which link is missing. |
-| `relations.pl` | Findings that need more than one resource, with their explanations. |
+| `relations.pl` | Findings that need more than one resource, with their explanations, among them why a Pod was evicted and whether that still matters; `grouped/5` makes one such finding seen on many resources one problem. |
+| `policy.pl` | What a Pod's recent NetworkPolicy drops mean: label selectors, which policies isolate the Pod, whether a rule admits the peer and port now, and so whether a drop is the policy at work, a node that had not yet learned a new Pod, a deleted policy, or a dataplane that disagrees with the API. |
 | `explanation.pl` | Which findings are symptoms, which finding says more than another (`refines/2`), which cause brings about another on a linked resource (`leads_to/2`) or anywhere in the cluster (`anywhere/2`), `verdict/2`: which causes explain an unhealthy resource, for certain or possibly, and `urgency/2`: what to fix first. |
 | `impact.pl` | What stops working when a resource goes away, for `gr8s doctor impact`. |
 
 Each file declares the facts it expects with `:- dynamic`. A fact that was not
-observed is absent, and a call to it fails.
+observed is absent, and a call to it fails. All the files are one database, so a
+helper two files both define is one predicate answering for both;
+`catalog-test.lisp` fails on that unless the predicate is meant to be shared.
 
 ## Lisp
 
@@ -42,8 +45,8 @@ observed is absent, and a call to it fails.
   test. Lisp states what the API holds (a number as itself, a list as `count(N)`) for
   every field the checks of that kind read (`reads/2`); the rules do the comparing.
 - `readiness.lisp`, `applications.lisp`, `causal.lisp`, `scheduling.lisp`, `logs.lisp`,
-  `impact.lisp`: the facts for `pods.pl`, `applications.pl`, `relations.pl`,
-  `scheduling.pl`, `logs.pl` with `access.pl`, and `impact.pl`.
+  `flows.lisp`, `impact.lisp`: the facts for `pods.pl`, `applications.pl`, `relations.pl`,
+  `scheduling.pl`, `logs.pl` with `access.pl`, `policy.pl`, and `impact.pl`.
 - `pod-events.lisp`: facts read on demand for a troubled Pod: its recent Events and
   the log of a run that crashed, attached to the finding they explain, bounded.
 - `doctor.lisp`: command parsing, dependency traversal, grouping and request budgets.
