@@ -38,15 +38,19 @@ refines("pod-unschedulable", "pod-PodScheduled-False").
 refines("terminated-Error", "pod-no-restart-after-error").
 %% A Pod whose Node is gone is not ready, and nothing will make it so (podster-k988).
 refines(Why, What) :-
-    memberchk(Why, ["pod-node-gone", "pod-browser-node-gone"]),
-    memberchk(What, ["pod-Ready-False", "pod-Ready-Unknown", "pod-ContainersReady-False"]).
+    member(Why, ["pod-node-gone", "pod-browser-node-gone"]),
+    member(What, ["pod-Ready-False", "pod-Ready-Unknown", "pod-ContainersReady-False"]).
 refines("pod-unschedulable", "event-FailedScheduling").
+%% Why a Pod was evicted says more than that it was.
+refines(Why, What) :-
+    member(Why, ["pod-evicted-own-limit", "pod-evicted-pressure", "pod-evicted-leftover", "pod-evicted-earlier"]),
+    member(What, ["pod-Evicted", "terminated-Evicted", "pod-DisruptionTarget-True"]).
 %% A finished Pod whose container still runs: its restarts, its crashes and that
 %% it is not ready all follow from a runtime that has not stopped it.
 refines(Why, What) :-
     member(Why, ["pod-Failed-container-running", "pod-Succeeded-container-running"]),
     ( restart_cause(What) ; restart_effect(What) ;
-      memberchk(What, ["pod-Ready-False", "pod-ContainersReady-False", "pod-PodReadyToStartContainers-False"]) ).
+      member(What, ["pod-Ready-False", "pod-ContainersReady-False", "pod-PodReadyToStartContainers-False"]) ).
 refines("openbao-uninitialized", "readiness-probe-failing").
 refines("openbao-sealed", "readiness-probe-failing").
 
@@ -126,21 +130,21 @@ link(loose, Resource, Next) :- hint(Resource, Next).
 %% another, so only pairs that are reliably so belong here.
 leads_to(Why, What) :- node_down(Why), on_a_node_that_is_down(What).
 leads_to("node-NetworkUnavailable-True", What) :-
-    memberchk(What, ["event-NetworkNotReady", "event-FailedCreatePodSandBox", "readiness-probe-failing"]).
-leads_to(Why, What) :- node_pressure(Why), memberchk(What, ["pod-Evicted", "terminated-Evicted"]).
+    member(What, ["event-NetworkNotReady", "event-FailedCreatePodSandBox", "readiness-probe-failing"]).
+leads_to(Why, What) :- node_pressure(Why), member(What, ["pod-Evicted", "terminated-Evicted", "pod-evicted-pressure"]).
 leads_to(Why, What) :-
-    memberchk(Why, ["missing-resource", "missing-key"]),
-    memberchk(What, ["waiting-CreateContainerConfigError", "event-Failed", "event-FailedMount"]).
+    member(Why, ["missing-resource", "missing-key"]),
+    member(What, ["waiting-CreateContainerConfigError", "event-Failed", "event-FailedMount"]).
 leads_to(Why, What) :-
-    memberchk(Why, ["pvc-Pending", "pvc-Lost"]),
-    memberchk(What, ["pod-PodScheduled-False", "event-FailedScheduling", "event-FailedMount", "pod-unschedulable"]).
-leads_to("pv-Failed", What) :- memberchk(What, ["pvc-Pending", "pvc-Lost"]).
+    member(Why, ["pvc-Pending", "pvc-Lost"]),
+    member(What, ["pod-PodScheduled-False", "event-FailedScheduling", "event-FailedMount", "pod-unschedulable"]).
+leads_to("pv-Failed", What) :- member(What, ["pvc-Pending", "pvc-Lost"]).
 
 node_down("node-Ready-False").
 node_down("node-Ready-Unknown").
 
 on_a_node_that_is_down(What) :-
-    memberchk(What, ["readiness-probe-failing", "startup-probe-pending", "pod-NodeLost",
+    member(What, ["readiness-probe-failing", "startup-probe-pending", "pod-NodeLost",
                      "event-NetworkNotReady", "event-FailedCreatePodSandBox", "event-Unhealthy"]).
 
 node_pressure("node-DiskPressure-True").
