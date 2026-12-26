@@ -130,6 +130,7 @@
                           ;; What is over says last when the run it is in now began.
                           "recoveredAt" (when over (car (last details)))
                           "summary" (apply #'format nil summary (field pod "metadata" "name") details)
+                          "likeness" (first (known `(alike ,code ,details ?key) '?key))
                           "nextStep" step
                           "commands" (coerce (readiness-commands pod namespace code details) 'vector)
                           "evidence" (vector evidence)))))
