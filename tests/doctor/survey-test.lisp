@@ -964,3 +964,5 @@
     (assert (zerop (length (gethash "recovered" report))))
     (assert (member "restarted-earlier" (impact-rules (first found)) :test #'equal))))
 (format t "A finished Pod whose container runs is the node's fault, one problem per node.~%")
+(assert (subsetp '("pod-Failed-container-running" "pod-Succeeded-container-running")
+                 (known '(refines ?why "restarted-earlier") '?why) :test #'equal))
