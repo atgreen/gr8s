@@ -586,3 +586,29 @@
       (is (eq :written (gr8s.store:call-waiting-out-store-checkpoints
                         store (store-gate-test-step store attempts))))
       (is (= 1 (car attempts))))))
+
+(test an-exec-looks-its-pod-up-past-a-checkpoint
+  ;; An exec gives its lease up, then finds its Pod's node. A checkpoint between
+  ;; refused it at once with "Application restore is blocking store access", and a
+  ;; terminal attach failed (podster-n12r).
+  (with-temporary-store (store path)
+    (values path)
+    (let* ((server (gr8s.apiserver::%make-node-grpc-server :store store))
+           (runtime (gr8s.controllers::make-control-plane-runtime store server))
+           (pod (create-pod store (parse-pod *valid-pod-json*)))
+           (found :none))
+      (gr8s.store::quiesce-store-access store :timeout 0 :brief t)
+      (let ((lookup (bt:make-thread
+                     (lambda ()
+                       (setf found (handler-case (gr8s.controllers::control-plane-pod-by-uid runtime (pod-uid pod))
+                                     (gr8s.model::kubernetes-error (condition)
+                                       (gr8s.model::kubernetes-error-status-code condition))))))))
+        (sleep 0.2)
+        (is (eq :none found) "the lookup waits while the checkpoint has the store")
+        (gr8s.store::resume-store-access store)
+        (bt:join-thread lookup)
+        (is (and (typep found 'gr8s.model::pod) (string= (pod-uid pod) (pod-uid found)))))
+      ;; A restore is not waited on.
+      (gr8s.store::quiesce-store-access store :timeout 0)
+      (assert-store-access-503 (lambda () (gr8s.controllers::control-plane-pod-by-uid runtime (pod-uid pod))))
+      (gr8s.store::resume-store-access store))))
