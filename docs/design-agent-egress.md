@@ -439,8 +439,10 @@ The sandbox's stand-in file keeps the real expiry, so the client refreshes on ti
   node's egress CA, which the sandbox trusts as an `@cert-authority`; it asks the
   sandbox for no authentication, since the Pod is already known by its address, as for
   an HTTP credential. It connects to the host with the real key once the host's key
-  matches a known one, and bridges the command. Only `exec` is bridged, which is what
-  git uses; a shell is refused saying why. An SSH rule doesn't make the proxy terminate
+  matches a known one, and bridges the command. It bridges an `exec`, which is what git
+  uses, or a shell, with a terminal when the client asks for one (`pty-req`), and passes
+  on the terminal's size changes and signals while it runs (podster-vwqy). Nothing is
+  forwarded: no ports, agent or X11. An SSH rule doesn't make the proxy terminate
   the host's TLS, and on a port it lists, the connection is the bastion's even where
   another rule would inject into HTTPS (`ssh.github.com` on 443 is SSH). The host's
   key is looked up for that port, so a port other than 22 needs a `[host]:port` entry

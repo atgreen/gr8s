@@ -4838,8 +4838,8 @@ upstream CRDs.
   Secret the proxy presents on the upstream TLS handshake) and `SSHKey` (a
   `kubernetes.io/ssh-auth` Secret with `ssh-privatekey` and `known_hosts`; the
   `gr8s-ssh` bastion answers the Pod's SSH with an egress-CA host certificate
-  and runs its command on the host with the key; `sshKey.user`, `sshKey.ports`,
-  22 by default; no interactive shell). One more is for no host and takes no
+  and runs its command, or a shell with a terminal, on the host with the key;
+  `sshKey.user`, `sshKey.ports`, 22 by default). One more is for no host and takes no
   match: `SigningKey` (a Secret with `ssh-privatekey`; the node's agent at
   /run/gr8s/ssh-agent.sock, which `gr8s-ssh agent` answers, signs SSHSIG blobs
   in `signingKey.namespaces`, git by default, for the Pods the rule selects,

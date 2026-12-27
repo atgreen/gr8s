@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- The egress SSH bastion gives a shell, not only a command (podster-vwqy). `ssh HOST`
+  from a sandbox now gets an interactive shell on the host, with a terminal of the
+  client's type and size when it asks for one; `ssh -t HOST COMMAND` gets a terminal
+  too. Size changes and signals reach the host while it runs. The key still never
+  enters the sandbox, and nothing is forwarded: no ports, agent or X11.
+
 ## [v1.38.0-gr8s.1] — 2026-12-18
 
 ### Fixed
