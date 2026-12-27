@@ -6,8 +6,10 @@
 // which hands the connection here with what the run's SecurityProfile says: the real
 // key, the host's known keys and the node's host CA. The bastion answers as HOST with
 // a host certificate the sandbox trusts, connects to HOST with the real key, checks
-// HOST's key against the known ones, and bridges the command. The sandbox never holds
-// the key. Only commands are bridged: no shell, PTY or forwarding.
+// HOST's key against the known ones, and bridges the session: a command, as git runs
+// it, or a shell, each with a terminal when the sandbox asks for one, its size changes
+// and signals passed on. The sandbox never holds the key. Nothing is forwarded: no
+// ports, agent or X11.
 //
 // The Pod is already known by its address, as for an HTTP credential, so the sandbox's
 // own authentication is not asked for.
@@ -90,7 +92,7 @@ func Serve(conn net.Conn, config Config, dial func(address string) (net.Conn, er
 	var sessions sync.WaitGroup
 	for newChannel := range channels {
 		if newChannel.ChannelType() != "session" {
-			_ = newChannel.Reject(ssh.Prohibited, "the gr8s bastion bridges commands only")
+			_ = newChannel.Reject(ssh.Prohibited, "the gr8s bastion bridges sessions only, not forwarding")
 			continue
 		}
 		channel, channelRequests, err := newChannel.Accept()
@@ -144,13 +146,39 @@ func newHostKey() (ssh.Signer, error) {
 	return ssh.NewSignerFromKey(private)
 }
 
-// session serves one session channel: its exec, bridged upstream; env is ignored, and
-// anything else refused, a shell with why.
+// terminal is what a pty-req asks for (RFC 4254 6.2), to ask the host for the same.
+type terminal struct {
+	Term                         string
+	Columns, Rows, Width, Height uint32
+	Modes                        string
+}
+
+// terminalModes decodes RFC 4254 8's encoded modes: opcode and uint32 pairs up to
+// TTY_OP_END. What can't be read ends them; the host's defaults stand for the rest.
+func terminalModes(encoded string) ssh.TerminalModes {
+	modes := ssh.TerminalModes{}
+	for rest := []byte(encoded); len(rest) >= 5 && rest[0] != 0 && rest[0] < 160; rest = rest[5:] {
+		modes[rest[0]] = binary.BigEndian.Uint32(rest[1:5])
+	}
+	return modes
+}
+
+// session serves one session channel: a terminal when asked for, then its exec or
+// shell, bridged upstream; env is ignored, and anything else refused.
 func session(channel ssh.Channel, requests <-chan *ssh.Request, config Config, user string,
 	dial func(string) (net.Conn, error)) {
 	defer channel.Close()
+	var pty *terminal
 	for request := range requests {
 		switch request.Type {
+		case "pty-req":
+			var asked terminal
+			if err := ssh.Unmarshal(request.Payload, &asked); err != nil {
+				_ = request.Reply(false, nil)
+				continue
+			}
+			pty = &asked
+			_ = request.Reply(true, nil)
 		case "exec":
 			var payload struct{ Command string }
 			if err := ssh.Unmarshal(request.Payload, &payload); err != nil {
@@ -158,21 +186,18 @@ func session(channel ssh.Channel, requests <-chan *ssh.Request, config Config, u
 				continue
 			}
 			_ = request.Reply(true, nil)
-			exitStatus(channel, bridge(channel, payload.Command, config, user, dial))
+			exitStatus(channel, bridge(channel, requests, &payload.Command, pty, config, user, dial))
+			return
+		case "shell":
+			if request.WantReply {
+				_ = request.Reply(true, nil)
+			}
+			exitStatus(channel, bridge(channel, requests, nil, pty, config, user, dial))
 			return
 		case "env":
 			if request.WantReply {
 				_ = request.Reply(true, nil)
 			}
-		case "shell":
-			// Accepted so the reason is seen: a client drops a refused request's output.
-			if request.WantReply {
-				_ = request.Reply(true, nil)
-			}
-			fmt.Fprint(channel.Stderr(), "gr8s bridges a command to "+config.Host+", not an interactive shell.\r\n"+
-				"Use: ssh "+config.Host+" COMMAND -- which is what git does.\r\n")
-			exitStatus(channel, 1)
-			return
 		default:
 			if request.WantReply {
 				_ = request.Reply(false, nil)
@@ -181,10 +206,34 @@ func session(channel ssh.Channel, requests <-chan *ssh.Request, config Config, u
 	}
 }
 
-// bridge runs command on config.Host with the real key, copying the channel's
-// input there and the output back, and returns the command's exit status.
-func bridge(channel ssh.Channel, command string, config Config, user string,
-	dial func(string) (net.Conn, error)) int {
+// passOn gives the host what the sandbox asks while its command or shell runs: a
+// terminal's new size, and signals, as Ctrl-C in a terminal isn't. Nothing else is.
+func passOn(requests <-chan *ssh.Request, remote *ssh.Session) {
+	for request := range requests {
+		ok := false
+		switch request.Type {
+		case "window-change":
+			var size struct{ Columns, Rows, Width, Height uint32 }
+			if ssh.Unmarshal(request.Payload, &size) == nil {
+				ok = remote.WindowChange(int(size.Rows), int(size.Columns)) == nil
+			}
+		case "signal":
+			var signal struct{ Signal string }
+			if ssh.Unmarshal(request.Payload, &signal) == nil {
+				ok = remote.Signal(ssh.Signal(signal.Signal)) == nil
+			}
+		}
+		if request.WantReply {
+			_ = request.Reply(ok, nil)
+		}
+	}
+}
+
+// bridge runs command on config.Host with the real key, or a shell when it is nil,
+// in a terminal like pty when there is one. It copies the channel's input there and
+// the output back, passes on the requests that follow, and returns the exit status.
+func bridge(channel ssh.Channel, requests <-chan *ssh.Request, command *string, pty *terminal,
+	config Config, user string, dial func(string) (net.Conn, error)) int {
 	fail := func(format string, arguments ...any) int {
 		fmt.Fprintf(channel.Stderr(), "gr8s: "+format+"\r\n", arguments...)
 		return 255
@@ -236,9 +285,19 @@ func bridge(channel ssh.Channel, command string, config Config, user string,
 	stdin, _ := remote.StdinPipe()
 	stdout, _ := remote.StdoutPipe()
 	stderr, _ := remote.StderrPipe()
-	if err := remote.Start(command); err != nil {
+	if pty != nil {
+		if err := remote.RequestPty(pty.Term, int(pty.Rows), int(pty.Columns), terminalModes(pty.Modes)); err != nil {
+			return fail("a terminal on %s: %v", config.Host, err)
+		}
+	}
+	if command == nil {
+		if err := remote.Shell(); err != nil {
+			return fail("a shell on %s: %v", config.Host, err)
+		}
+	} else if err := remote.Start(*command); err != nil {
 		return fail("running the command on %s: %v", config.Host, err)
 	}
+	go passOn(requests, remote)
 	go func() {
 		_, _ = io.Copy(stdin, channel)
 		_ = stdin.Close()
