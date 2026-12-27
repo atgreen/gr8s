@@ -256,4 +256,49 @@
                  (gethash "summary" (aref findings 0))))
   (assert (search "kubectl -n ci delete pod build-x" (gethash "nextStep" (aref findings 0)))))
 
+;; Packets to an ephemeral port, all from one service port, answer connections the Pod
+;; opened. A NetworkPolicy lets replies through, so these say the node lost track of the
+;; connections: one note for each peer's service port, however many connections, and
+;; history once they stop. A port a container declares is no reply's.
+(let* ((pod (object "metadata" (object "name" "multigr8-0" "namespace" "m8"
+                                      "labels" (object "app" "multigr8"))
+                    "status" (object "phase" "Running")
+                    "spec" (object "containers" (vector (object "ports" (vector (object "containerPort" 40000)))))))
+       (policy (object "metadata" (object "name" "m8-ingress")
+                       "spec" (object "podSelector" (object "matchLabels" (object "app" "multigr8"))
+                                      "policyTypes" #("Ingress")
+                                      "ingress" (vector (object "ports" (vector (object "port" 8080)))))))
+       (drop (lambda (time pod-port peer-port &optional (peer "10.77.77.20"))
+               (object "namespace" "m8" "pod" "multigr8-0" "verdict" "DROPPED" "reason" "policy"
+                       "direction" "ingress" "protocol" "TCP" "peerAddress" peer
+                       "podPort" pod-port "peerPort" peer-port "policies" #("m8-ingress") "time" time)))
+       (findings
+         (lambda (&rest flows)
+           (pod-drop-findings pod "m8" (pod-policy-drops pod "m8" (coerce flows 'vector)) "f3"
+                              (lambda (kind ns name)
+                                (declare (ignore ns name))
+                                (cond ((equal kind "NetworkPolicy") (values (object "items" (vector policy)) :present))
+                                      ((equal kind "Namespace")
+                                       (values (object "metadata" (object "labels" (object))) :present))
+                                      (t (values nil :absent)))))))
+       (now (timestamp)))
+  (let ((found (funcall findings (funcall drop now 56024 6443) (funcall drop now 51658 6443)
+                        (funcall drop now 59318 6443) (funcall drop now 59318 6443)
+                        ;; Real traffic beside them, and a declared port.
+                        (funcall drop now 9090 45000 "10.1.1.1") (funcall drop now 40000 6443))))
+    (assert (equal '("network-policy-drops" "network-policy-drops" "network-policy-drops-replies")
+                   (sort (map 'list (lambda (f) (gethash "code" f)) found) #'string<)))
+    (let ((note (find "network-policy-drops-replies" found :key (lambda (f) (gethash "code" f)) :test #'equal)))
+      (assert (equal "warning" (gethash "severity" note)))
+      (assert (search (format nil "the node dropped 4 packets from 10.77.77.20 TCP port 6443 (the Kubernetes API), ~
+                                   answering 3 connections the Pod opened, at ~A. A NetworkPolicy lets every reply through"
+                              now)
+                      (gethash "summary" note)))
+      (assert (search "fault in gr8s, not in the policies" (gethash "nextStep" note)))))
+  (let ((found (funcall findings (funcall drop "2026-12-26T11:24:51.86Z" 56024 6443)
+                        (funcall drop "2026-12-26T11:24:51.88Z" 51658 6443))))
+    (assert (= 1 (length found)))
+    (assert (equal "network-policy-drops-replies-stopped" (gethash "code" (aref found 0))))
+    (assert (equal "past" (gethash "severity" (aref found 0))))))
+
 (format t "Doctor flow evidence checks passed.~%")

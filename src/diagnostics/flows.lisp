@@ -119,6 +119,14 @@ source ports seen, which tell one connection's retries from several connections.
                        collect (list 'named_port who (field port "name") (or (field port "protocol") "TCP")
                                      (field port "containerPort")))))
 
+(defun container-port-facts (pod)
+  "The ports POD's containers declare, as container_port(self, Protocol, Number)."
+  (loop for container across (or (field pod "spec" "containers") #())
+        append (loop for port across (or (field container "ports") #())
+                     when (integerp (field port "containerPort"))
+                       collect (list 'container_port 'self (or (field port "protocol") "TCP")
+                                     (field port "containerPort")))))
+
 (defun policy-facts (policy peers)
   "One NetworkPolicy as facts: what it isolates, whom it selects, and each rule's peers and
 ports. PEERS, (term . address), are the drops' peers, for the ipBlocks that hold them."
@@ -188,13 +196,15 @@ and their Namespaces goes through GETTER; what can't be read is left unsaid."
     (flet ((fact (&rest fact) (push fact facts)))
       (when finished
         (fact 'pod_finished (field pod "status" "phase")))
-      (setf facts (append (label-facts 'self (field pod "metadata" "labels")) (named-port-facts 'self pod) facts))
+      (setf facts (append (label-facts 'self (field pod "metadata" "labels")) (named-port-facts 'self pod)
+                          (container-port-facts pod) facts))
       (loop for (key packets sources first last) in groups for g from 0
             for (direction peer port protocol policies) = key
             for term = (peer-term peer)
             do (fact 'drop g direction term (if (integerp port) port 'none) (or protocol "unknown"))
                (fact 'recorded g policies)
                (fact 'drop_count g packets (length sources))
+               (fact 'drop_sources g (sort (copy-list sources) #'<))
                (when last
                  (fact 'drop_last g last (or (timestamp-age last) 0))
                  (fact 'drop_first g first)

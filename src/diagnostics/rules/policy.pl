@@ -22,6 +22,8 @@
 :- dynamic drop_first/2.                 % drop_first(G, Time)
 :- dynamic drop_span/2.                  % drop_span(G, Seconds): from the first drop to the last
 :- dynamic peer_started/2.               % peer_started(G, Seconds): the peer Pod started Seconds before the first drop
+:- dynamic drop_sources/2.               % drop_sources(G, Ports): the ports G's packets came from, ascending
+:- dynamic container_port/3.             % container_port(self, Protocol, Number): a port the Pod declares
 
 %% The namespace's NetworkPolicies, read now. With policies_read absent the
 %% list could not be read, and nothing is said of what the policies admit.
@@ -137,6 +139,7 @@ quiet_after(600).
 drop_verdict(G, Code) :-
     drop(G, _, _, _, _),
     \+ discovery(G),
+    \+ reply(G, _, _, _, _),
     once(verdict_of(G, Code)).
 
 %% The policies the node named are all gone: what dropped it has since been deleted.
@@ -159,8 +162,9 @@ verdict_of(G, "network-policy-drops-contradict") :-
 verdict_of(_, "network-policy-drops").
 
 %% pod_drops(?Code, ?Details): the notes that stand for several kinds of drop.
-%% A finished Pod's drops are one note, and so is discovery chatter; each other
-%% kind of drop is a finding of its own, by drop_verdict/2 and drop_text/4.
+%% A finished Pod's drops are one note, and so is discovery chatter, and so are the
+%% replies from each peer's service port; each other kind of drop is a finding of
+%% its own, by drop_verdict/2 and drop_text/4.
 pod_drops("network-policy-drops-finished", [Phase, Packets, Peers]) :-
     pod_finished(Phase),
     findall(N, drop_count(_, N, _), Counts), Counts \== [],
@@ -175,6 +179,75 @@ pod_drops("network-policy-drops-discovery", [Packets, Kinds, Neighbours]) :-
     list_to_set(AllKinds, Kinds),
     findall(P, ( member(G, Groups), drop(G, _, P, _, _) ), AllPeers),
     sort(AllPeers, Distinct), length(Distinct, Neighbours).
+
+%% Each peer's service port is one note, however many connections it answered.
+pod_drops(Code, [Traffic, Window]) :-
+    \+ pod_finished(_),
+    findall(k(D, P, F, Pr), reply(_, D, P, F, Pr), Found), sort(Found, Kinds),
+    member(k(Direction, Peer, From, Protocol), Kinds),
+    findall(G, reply(G, Direction, Peer, From, Protocol), Groups),
+    replies_text(Groups, Direction, Peer, From, Protocol, Traffic),
+    replies_window(Groups, Window, Ago),
+    (   quiet_after(Quiet), Ago >= Quiet
+    ->  Code = "network-policy-drops-replies-stopped"
+    ;   Code = "network-policy-drops-replies"
+    ).
+
+%% replies_text(+Groups, +Direction, +Peer, +From, +Protocol, -Text): "131 packets
+%% from 10.77.77.20 port 6443 (the Kubernetes API), answering 131 connections the
+%% Pod opened". Each group is one of the Pod's ports, so one connection.
+replies_text(Groups, Direction, Peer, From, Protocol, Text) :-
+    findall(N, ( member(G, Groups), drop_count(G, N, _) ), Counts), sum_list(Counts, Packets),
+    length(Groups, Connections),
+    plural(Packets, "packet", Counted),
+    plural(Connections, "connection", Opened),
+    peer_text(Peer, Who),
+    service_text(From, Protocol, Service),
+    (   Direction == "ingress"
+    ->  format(string(Text), "~w from ~w ~w port ~w~w, answering ~w the Pod opened",
+               [Counted, Who, Protocol, From, Service, Opened])
+    ;   format(string(Text), "~w the Pod sent from its ~w port ~w~w, answering ~w ~w opened",
+               [Counted, Protocol, From, Service, Opened, Who])
+    ).
+
+service_text(Port, "TCP", Text) :-
+    ( service_port(Port, Name) ; database_port(Port, Name) ), !,
+    format(string(Text), " (~w)", [Name]).
+service_text(53, "UDP", " (DNS)") :- !.
+service_text(_, _, "").
+
+service_port(6443, "the Kubernetes API").
+service_port(443, "HTTPS").
+service_port(80, "HTTP").
+service_port(53, "DNS").
+service_port(22, "SSH").
+
+%% replies_window(+Groups, -Text, -SecondsAgo): when the drops were, and how long
+%% ago the last was; 0 when the times are unknown.
+replies_window(Groups, Text, Ago) :-
+    findall(F, ( member(G, Groups), drop_first(G, F) ), Firsts),
+    findall(L, ( member(G, Groups), drop_last(G, L, _) ), Lasts),
+    findall(A, ( member(G, Groups), drop_last(G, _, A) ), Agos),
+    (   sort(Firsts, [First|_]), sort(Lasts, Sorted), append(_, [Last], Sorted), sort(Agos, [Ago|_])
+    ->  (   First == Last
+        ->  format(string(Text), "at ~w", [First])
+        ;   format(string(Text), "between ~w and ~w", [First, Last])
+        )
+    ;   Text = "recently", Ago = 0
+    ).
+
+%% reply(?G, ?Direction, ?Peer, ?From, ?Protocol): G's packets answer connections
+%% the receiving side opened. They go to an ephemeral port that no container
+%% declares, and all come from one service port, From. A NetworkPolicy lets
+%% every reply through, so dropping one means the node had lost track of the
+%% connection, whatever the policies say.
+ephemeral_from(32768).
+reply(G, Direction, Peer, From, Protocol) :-
+    drop(G, Direction, Peer, Port, Protocol),
+    ( Protocol == "TCP" ; Protocol == "UDP" ),
+    integer(Port), ephemeral_from(Low), Port >= Low,
+    drop_sources(G, [From]), From < Low,
+    \+ ( Direction == "ingress", container_port(self, Protocol, Port) ).
 
 discovery_kind(G, Kind) :- drop(G, _, _, Port, "UDP"), discovery_port(Port, Kind), !.
 discovery_kind(G, Protocol) :- drop(G, _, _, _, Protocol).
@@ -276,6 +349,12 @@ drop_explanation("network-policy-drops-stopped", "past",
 drop_explanation("network-policy-drops-policy-gone", "past",
     "Pod ~A: NetworkPolicy dropped ~A ~A, and ~A, which dropped it, no longer ~A.",
     "Nothing, unless it recurs. ~A").
+drop_explanation("network-policy-drops-replies", "warning",
+    "Pod ~A: the node dropped ~A, ~A. A NetworkPolicy lets every reply through, so the node had no record of these connections.",
+    "The connections stall until they time out and are opened again. If it goes on, the node's connection tracking is losing entries, which is a fault in gr8s, not in the policies. ~A").
+drop_explanation("network-policy-drops-replies-stopped", "past",
+    "Pod ~A: the node dropped ~A, ~A. A NetworkPolicy lets every reply through, so the node had no record of these connections.",
+    "Nothing, unless it recurs: the program has had to open those connections again. If it does recur, the node's connection tracking is losing entries, which is a fault in gr8s, not in the policies. ~A").
 drop_explanation("network-policy-drops-finished", "advisory",
     "Pod ~A has finished (~A), yet NetworkPolicy dropped ~D packet~:P at its address from ~D peer~:P: its network is still in place.",
     "Nothing for the Pod itself. Deleting it frees its address: kubectl -n ~A delete pod ~A.").
