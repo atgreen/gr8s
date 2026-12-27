@@ -7,6 +7,14 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- An exec, attach or port-forward that arrives while a checkpoint has the store
+  closed now waits the checkpoint out (podster-n12r). It gave its request lease up
+  before it looked its Pod up, so the lookup was refused at once, with the
+  misleading "Application restore is blocking store access". A restore still
+  refuses it.
+
 ## [v1.38.0-gr8s.2] — 2026-12-27
 
 ### Added

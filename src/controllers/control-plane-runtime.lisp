@@ -35,9 +35,13 @@
   (resource-metrics-lock (bt:make-lock "control-plane resource metrics")))
 
 (defun control-plane-pod-by-uid (runtime uid)
-  "Return the Pod with UID from RUNTIME's store, or NIL when none matches."
-  (find uid (list-pods (control-plane-runtime-store runtime))
-        :key #'pod-uid :test #'string=))
+  "Return the Pod with UID from RUNTIME's store, or NIL when none matches. A
+checkpoint that has the store closed is waited out: an exec, attach or
+port-forward gives its request lease up before it looks its Pod up here, and was
+refused with a 503 when a checkpoint came between (podster-n12r)."
+  (let ((store (control-plane-runtime-store runtime)))
+    (gr8s.store:call-waiting-out-store-checkpoints
+     store (lambda () (find uid (list-pods store) :key #'pod-uid :test #'string=)))))
 
 (defparameter +node-visible-controller-status-fields+ '("resourceClaimStatuses" "extendedResourceClaimStatus")
   "Controller-owned Pod status fields the node needs: which ResourceClaims its Pod uses.")
