@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.38.0-gr8s.2] — 2026-12-27
+
 ### Added
 
 - The egress SSH bastion gives a shell, not only a command (podster-vwqy). `ssh HOST`
@@ -14,6 +16,18 @@ the Kubernetes API version with a gr8s release suffix (see
   client's type and size when it asks for one; `ssh -t HOST COMMAND` gets a terminal
   too. Size changes and signals reach the host while it runs. The key still never
   enters the sandbox, and nothing is forwarded: no ports, agent or X11.
+
+### Changed
+
+- `gr8s doctor` judges a NetworkPolicy drop by rules that read the policies, so a
+  connection the policy admits, retried before its peer's address was known, is no
+  longer reported as one to allow (podster-omyn).
+- `gr8s doctor` reports a finished Pod whose container still runs as its node's
+  fault, not a recovery (podster-1wxq).
+- `gr8s doctor` says what ran low for an eviction, and gives one line for the
+  leftovers of one node (podster-7y4z).
+- `gr8s doctor` reports replicas that crash the same way as one problem
+  (podster-dgyl).
 
 ## [v1.38.0-gr8s.1] — 2026-12-18
 
@@ -2977,7 +2991,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.1...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.2...HEAD
+[v1.38.0-gr8s.2]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.1...v1.38.0-gr8s.2
 [v1.38.0-gr8s.1]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.0...v1.38.0-gr8s.1
 [v1.38.0-gr8s.0]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.34...v1.38.0-gr8s.0
 [v1.37.2-gr8s.34]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.33...v1.37.2-gr8s.34
