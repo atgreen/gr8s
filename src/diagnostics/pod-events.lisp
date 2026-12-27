@@ -124,10 +124,21 @@ the log of a run that crashed. Attach each to the finding it explains."
                 ;; A crash explains itself only in what the program wrote before it died.
                 (let ((crashes (loop for finding across (gethash "findings" report)
                                      for log = (first (known `(reads_log ,(gethash "code" finding) ?log) '?log))
-                                     for lines = (and log (gethash "container" finding)
-                                                      (run-log getter pod ns (gethash "container" finding) log))
+                                     for container = (gethash "container" finding)
+                                     for (lines read) = (and log container
+                                                             (multiple-value-list (run-log getter pod ns container log)))
                                      for step = (and lines (first (known `(quoted_step ,(gethash "code" finding) ?step) '?step)))
+                                     for silent = (and (eq read :empty)
+                                                       (first (known `(silent_step ,(gethash "code" finding)
+                                                                                   ,(or (run-seconds pod container log) 'unknown)
+                                                                                   ?step ?command)
+                                                                     '(?step ?command))))
                                      when step do (setf (gethash "nextStep" finding) step)
+                                     ;; A run that wrote nothing leaves no log to read.
+                                     when silent
+                                       do (setf (gethash "nextStep" finding) (first silent)
+                                                (gethash "commands" finding)
+                                                (vector (format nil (second silent) ns (field pod "metadata" "name"))))
                                      when lines
                                        do (setf (gethash "detailHeading" finding) "The last lines it wrote before exiting:"
                                                 (gethash "detail" finding)

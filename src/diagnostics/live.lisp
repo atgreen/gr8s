@@ -273,9 +273,10 @@ reads a gr8s cluster's recent flow events, as a list of them."
                               (note-read-failure "kubectl get ~(~A~)~@[: ~A~]" kind
                                                  (and said (string-trim '(#\Space #\Return) said)))))
                           (values nil :unknown))
+                         ;; A run that wrote nothing has a log all the same: an empty one.
+                         (log (values (object "text" text) :present))
                          ((and (not flows) (zerop (length (string-trim '(#\Space #\Tab #\Newline #\Return) text))))
                           (values nil :absent))
-                         (log (values (object "text" text) :present))
                          (flows (values (flows-list-from-text text) :present))
                          (t (values (com.inuoe.jzon:parse text :max-string-length +read-limit+) :present)))))
             (when (uiop:process-alive-p process) (uiop:terminate-process process :urgent t))

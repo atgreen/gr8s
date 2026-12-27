@@ -112,6 +112,20 @@ reads_log("restarts-crash", "PreviousLog").
 reads_log("restarted-earlier", "PreviousLog").
 reads_log("terminated-Error", "Log").
 
+%% silent_step(+Code, +Ran, -Step, -Command): the step, and a command taking the
+%% namespace and the Pod, when the run wrote nothing. Ran is how many seconds it
+%% lasted, or unknown. A program that dies before it can write a line failed at
+%% its start: what runs, or what it needs, is wrong.
+silent_step(Code, Ran, Step, Command) :-
+    reads_log(Code, _),
+    integer(Ran), Ran =< 1, !,
+    Step = "It wrote nothing and exited within a second of starting, so it failed before its program could say why. Check the container's command and arguments, its image, and what it reads at start, such as its mounts and environment:",
+    Command = "kubectl -n ~A describe pod ~A".
+silent_step(Code, _, Step, Command) :-
+    reads_log(Code, _),
+    Step = "It wrote nothing to its log, so its exit code is all it says. Check its command and what it reads at start, or run its image by hand:",
+    Command = "kubectl -n ~A describe pod ~A".
+
 %% quoted_step(?Code, ?Step): the step when the report already quotes the end
 %% of the log, so that it does not send the reader to what is in front of them.
 quoted_step("restarts-crash", "Those lines usually say why. The rest of that run's log:").

@@ -6,14 +6,26 @@
 
 (defun run-log (getter pod ns container kind)
   "The last lines a container's run wrote, each bounded, or NIL: of its previous run
-for KIND PreviousLog, and of its current one, which may have ended, for Log."
+for KIND PreviousLog, and of its current one, which may have ended, for Log. A second
+value of :EMPTY says the log was read and the run wrote nothing."
   (multiple-value-bind (log state)
       (funcall getter kind ns (format nil "~A/~A" (field pod "metadata" "name") container))
     (let ((text (and (eq state :present) (field log "text"))))
-      (when (and (stringp text) (plusp (length (string-trim '(#\Space #\Newline) text))))
-        (mapcar (lambda (line) (if (> (length line) 400) (concatenate 'string (subseq line 0 400) " ...") line))
-                (last (uiop:split-string (string-right-trim '(#\Newline) text) :separator '(#\Newline))
-                      40))))))
+      (cond ((and (stringp text) (plusp (length (string-trim '(#\Space #\Newline) text))))
+             (mapcar (lambda (line) (if (> (length line) 400) (concatenate 'string (subseq line 0 400) " ...") line))
+                     (last (uiop:split-string (string-right-trim '(#\Newline) text) :separator '(#\Newline))
+                           40)))
+            ((and (eq state :present) (or (null text) (stringp text))) (values nil :empty))))))
+
+(defun run-seconds (pod container kind)
+  "How many seconds CONTAINER's run in POD lasted, the run run-log reads for KIND; NIL
+while it runs or when its times are unknown."
+  (let* ((status (find container (or (field pod "status" "containerStatuses") #())
+                       :key (lambda (s) (field s "name")) :test #'equal))
+         (ended (field status (if (equal kind "PreviousLog") "lastState" "state") "terminated"))
+         (from (timestamp-age (field ended "startedAt")))
+         (to (timestamp-age (field ended "finishedAt"))))
+    (and from to (max 0 (- from to)))))
 
 (defun access-facts (getter scope)
   "The bindings and roles that can give access in SCOPE, the atom cluster or
