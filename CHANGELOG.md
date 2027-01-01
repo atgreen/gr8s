@@ -7,6 +7,8 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+## [v1.38.0-gr8s.3] — 2027-01-01
+
 ### Added
 
 - The cert-manager `acme` issuer validates by DNS-01 through Route 53, so it can issue
@@ -3010,7 +3012,8 @@ OpenSSL. Release artifacts cover Linux amd64 and arm64: binaries with
 checksums, tarballs carrying the installer and lifecycle scripts, and
 CycloneDX and SPDX SBOMs for the Lisp dependencies.
 
-[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.2...HEAD
+[Unreleased]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.3...HEAD
+[v1.38.0-gr8s.3]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.2...v1.38.0-gr8s.3
 [v1.38.0-gr8s.2]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.1...v1.38.0-gr8s.2
 [v1.38.0-gr8s.1]: https://github.com/atgreen/gr8s/compare/v1.38.0-gr8s.0...v1.38.0-gr8s.1
 [v1.38.0-gr8s.0]: https://github.com/atgreen/gr8s/compare/v1.37.2-gr8s.34...v1.38.0-gr8s.0
