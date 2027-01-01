@@ -2,11 +2,15 @@
 ;;;; SPDX-License-Identifier: Apache-2.0
 ;;;;
 ;;;; Purpose:
-;;;; The cert-manager acme issuer: RFC 8555 issuance with HTTP-01 validation,
-;;;; driven through the pure-tls ACME client. Each reconcile pass moves a
-;;;; Certificate's order at most one step, so no pass waits on the ACME server:
+;;;; The cert-manager acme issuer: RFC 8555 issuance with HTTP-01 validation
+;;;; (answered by a Gateway listener) or DNS-01 (a TXT record; see
+;;;; cert-manager-dns01.lisp), driven through the pure-tls ACME client. Each
+;;;; reconcile pass moves a Certificate's order at most one step, so no pass
+;;;; waits on the ACME server:
 ;;;;
 ;;;;   :new        create the order; write a Challenge per pending authorization
+;;;;               and publish the TXT records of the DNS-01 ones
+;;;;   :propagating  (DNS-01 only) poll until every authoritative server has them
 ;;;;   :presented  after a short delay for nodes to receive the Challenges,
 ;;;;               tell the server to validate them
 ;;;;   :validating poll the authorizations until they are valid
@@ -392,8 +396,20 @@
            (gethash "solvers" (gethash "acme" (gethash "spec" issuer)) #())))
 
 (defparameter +cm-acme-no-solver-message+
-  "No http01.gatewayHTTPRoute solver names parentRefs, so no Gateway listener would answer its challenges"
+  "No http01.gatewayHTTPRoute solver names parentRefs, so no Gateway listener would answer its challenges, and there is no dns01.route53 solver"
   "Why an acme issuer places no orders.")
+
+(defun cm-acme-usable-solver-p (issuer)
+  (or (cm-acme-http01-solver issuer) (cm-dns01-solver issuer)))
+
+(defun cm-acme-wildcard-p (domain) (uiop:string-prefix-p "*." domain))
+
+(defun cm-acme-solver-kind (issuer domain)
+  "How DOMAIN is validated: :HTTP01 through the issuer's Gateway solver when it
+   has one and DOMAIN is not a wildcard, which only DNS can prove; otherwise
+   :DNS01 through its dns01 solver; NIL when the issuer has neither to offer."
+  (cond ((and (not (cm-acme-wildcard-p domain)) (cm-acme-http01-solver issuer)) :http01)
+        ((cm-dns01-solver issuer) :dns01)))
 
 (defun cm-acme-report-unusable-issuer (store issuer certificate)
   "Say on ISSUER and CERTIFICATE, once, why no order is placed for it."
@@ -418,9 +434,11 @@
       (lambda (status)
         (cm-acme-set-condition status "Ready" "False" "NoUsableSolver" +cm-acme-no-solver-message+)))))
 
-(defun cm-acme-write-challenge (store certificate issuer authorization-url dns-name challenge key)
-  "Create the Challenge the Gateway answers for DNS-NAME's pending authorization;
-   return its name."
+(defun cm-acme-write-challenge (store certificate issuer authorization-url dns-name challenge key
+                                &optional (kind :http01))
+  "Create the Challenge for DNS-NAME's pending authorization: the one a Gateway
+   answers with KEY (HTTP-01), or the record of a TXT value KEY (DNS-01), which
+   no listener answers. Returns its name."
   (let* ((metadata (gethash "metadata" certificate))
          (namespace (gethash "namespace" metadata))
          (token (cm-acme-field challenge :token))
@@ -437,12 +455,15 @@
                   "spec" (core-object
                           "url" (cm-acme-field challenge :url)
                           "authorizationURL" authorization-url
-                          "dnsName" dns-name
-                          "wildcard" nil
-                          "type" "HTTP-01"
+                          "dnsName" (if (cm-acme-wildcard-p dns-name) (subseq dns-name 2) dns-name)
+                          "wildcard" (cm-acme-wildcard-p dns-name)
+                          "type" (if (eq kind :dns01) "DNS-01" "HTTP-01")
                           "token" token
                           "key" key
-                          "solver" (copy-core-object (cm-acme-http01-solver issuer))
+                          ;; A dns01 solver names its credentials' Secret, and never holds them.
+                          "solver" (copy-core-object (if (eq kind :dns01)
+                                                         (cm-dns01-solver issuer)
+                                                         (cm-acme-http01-solver issuer)))
                           "issuerRef" (copy-core-object (gethash "issuerRef" (gethash "spec" certificate))))
                   "status" (core-object "processing" t "presented" t "state" "pending"))))
     (unless (ignore-errors (get-core-resource store "challenges" namespace name))
@@ -521,7 +542,9 @@
 
 (defstruct cm-acme-order
   identity phase (next 0) started running order-url finalize-url authorizations challenges
-  leaf-private-key leaf-public-key)
+  leaf-private-key leaf-public-key
+  ;; DNS-01: the resolved solver, and (record-name values change) per TXT record set.
+  dns-solver dns-records)
 
 (defvar *cm-acme-orders* (make-hash-table :test 'equal)
   "In-progress orders by Certificate UID.")
@@ -543,8 +566,8 @@
                (cm-string-list spec "emailAddresses"))
            (error "the ACME issuer supports only dnsNames"))
           ((null names) (error "the ACME issuer needs at least one dnsName"))
-          ((some (lambda (name) (find #\* name)) names)
-           (error "wildcard dnsNames need DNS-01, which is not implemented"))
+          ((some (lambda (name) (find #\* name :start (if (cm-acme-wildcard-p name) 1 0))) names)
+           (error "a wildcard dnsName must be *.<name>"))
           ((and (stringp common-name) (plusp (length common-name)) (not (member common-name names :test #'equal)))
            (error "commonName ~A must also be one of the dnsNames" common-name))
           ((stringp common-name) (cons common-name (remove common-name names :test #'equal)))
@@ -552,22 +575,67 @@
 
 (defun cm-acme-authorization-domain (authorization domains)
   "AUTHORIZATION's DNS identifier, which must be one of the Certificate's DOMAINS:
-   whatever the server says, a Challenge never names any other host."
-  (let ((type (cm-acme-field authorization :identifier :type))
-        (value (cm-acme-field authorization :identifier :value)))
-    (unless (and (equal type "dns") (stringp value) (member value domains :test #'string-equal))
-      (error "the ACME server sent an authorization for ~S, which the Certificate does not name" value))
-    (find value domains :test #'string-equal)))
+   whatever the server says, a Challenge never names any other host. A wildcard's
+   authorization names its base domain and says it is a wildcard (RFC 8555 7.1.4)."
+  (let* ((type (cm-acme-field authorization :identifier :type))
+         (value (cm-acme-field authorization :identifier :value))
+         (name (if (and (stringp value) (cm-acme-field authorization :wildcard))
+                   (concatenate 'string "*." value)
+                   value)))
+    (unless (and (equal type "dns") (stringp name) (member name domains :test #'string-equal))
+      (error "the ACME server sent an authorization for ~S, which the Certificate does not name" name))
+    (find name domains :test #'string-equal)))
+
+(defun cm-acme-present-dns-records (order values)
+  "Publish VALUES, an alist of (record-name . txt-values), for ORDER's DNS-01
+   challenges. A deferral part way through resumes with what is not yet out."
+  (when values
+    (loop for (record . txt-values) in values
+          unless (find record (cm-acme-order-dns-records order) :test #'equal :key #'first)
+            do (cm-acme-check-fence)
+               (push (list record txt-values
+                           (cm-dns01-present *cm-acme-backend* (cm-acme-order-dns-solver order)
+                                             record txt-values))
+                     (cm-acme-order-dns-records order)))))
+
+(defun cm-acme-clean-dns-records (order)
+  "Delete the TXT records ORDER published. They hold nothing secret and the next
+   order replaces them, so a failure here is only reported."
+  (let ((solver (cm-acme-order-dns-solver order))
+        (records (shiftf (cm-acme-order-dns-records order) nil))
+        (backend *cm-acme-backend*))
+    (when records
+      ;; Off the reconcile thread, as every other request to a provider is.
+      (funcall *cm-acme-run-step*
+               (lambda ()
+                 (dolist (record records)
+                   (handler-case
+                       (sb-sys:with-deadline (:seconds *cm-acme-step-deadline*)
+                         (cm-dns01-cleanup backend solver (first record) (second record)))
+                     (error (condition)
+                       (format *error-output* "gr8s: ACME DNS-01 record ~A was not deleted: ~A~%"
+                               (first record) condition)))))))))
 
 (defun cm-acme-start-order (store certificate issuer order now)
   "Create the ACME order and present a Challenge for each pending authorization.
    A deferral part way through resumes with the same order."
   (let* ((spec (gethash "spec" certificate))
          (domains (cm-acme-domains spec))
-         (client (cm-acme-client store issuer))
-         (backend *cm-acme-backend*))
-    (unless (cm-acme-http01-solver issuer)
-      (error "~A" +cm-acme-no-solver-message+))
+         (backend *cm-acme-backend*)
+         (dns-values nil)
+         (client (progn
+                   ;; Before anything is asked of the server: a name no solver can prove.
+                   (dolist (domain domains)
+                     (unless (cm-acme-solver-kind issuer domain)
+                       (error (if (cm-acme-wildcard-p domain)
+                                  "~A is a wildcard, which only DNS-01 can validate, and the issuer has no dns01.route53 solver"
+                                  "the issuer has no solver that can validate ~A")
+                              domain)))
+                   ;; Nor an order that could not be answered for want of credentials.
+                   (when (and (some (lambda (domain) (eq :dns01 (cm-acme-solver-kind issuer domain))) domains)
+                              (null (cm-acme-order-dns-solver order)))
+                     (setf (cm-acme-order-dns-solver order) (cm-dns01-resolve-solver store issuer)))
+                   (cm-acme-client store issuer))))
     (unless (cm-acme-order-order-url order)
       ;; The pass may have read the Certificate before another step issued it.
       (let* ((metadata (gethash "metadata" certificate))
@@ -598,25 +666,38 @@
       (let* ((authorization (cm-acme-fetch backend client url))
              (domain (cm-acme-authorization-domain authorization domains)))
         (unless (equal "valid" (cm-acme-field authorization :status))
-          (let ((challenge (find "http-01" (cm-acme-field authorization :challenges)
-                                 :test #'equal :key (lambda (challenge) (cm-acme-field challenge :type)))))
+          (let* ((kind (cm-acme-solver-kind issuer domain))
+                 (type (if (eq kind :dns01) "dns-01" "http-01"))
+                 (challenge (find type (cm-acme-field authorization :challenges)
+                                  :test #'equal :key (lambda (challenge) (cm-acme-field challenge :type)))))
             (unless challenge
-              (error "~A offers no http-01 challenge" domain))
-            (pushnew (list (cm-acme-write-challenge
-                            store certificate issuer url domain challenge
-                            (cm-acme-key-authorization backend client (cm-acme-field challenge :token)))
-                           (cm-acme-field challenge :url))
-                     (cm-acme-order-challenges order)
-                     :test #'equal :key #'first)))))
+              (error "~A offers no ~A challenge" domain type))
+            (let ((key (cm-acme-key-authorization backend client (cm-acme-field challenge :token))))
+              (when (eq kind :dns01)
+                ;; What the Challenge records, and the TXT record carries, is the digest.
+                (setf key (cm-dns01-txt-value key))
+                (let ((record (cm-dns01-record-name domain)))
+                  (pushnew key (cdr (or (assoc record dns-values :test #'equal)
+                                        (first (push (list record) dns-values))))
+                           :test #'equal)))
+              (pushnew (list (cm-acme-write-challenge store certificate issuer url domain challenge key kind)
+                             (cm-acme-field challenge :url))
+                       (cm-acme-order-challenges order)
+                       :test #'equal :key #'first))))))
+    (cm-acme-present-dns-records order dns-values)
     (cm-acme-update-status store certificate
       (lambda (status)
         (cm-acme-set-condition status "Issuing" "True" "Issuing"
-                               (format nil "ACME order created for ~{~A~^, ~}" domains))))
-    (if (cm-acme-order-challenges order)
-        (setf (cm-acme-order-phase order) :presented
-              (cm-acme-order-next order) (+ now *cm-acme-present-delay*))
-        ;; Every authorization is still valid from an earlier order.
-        (setf (cm-acme-order-phase order) :finalize))))
+                               (format nil "ACME order created for ~{~A~^, ~}~:[~;; waiting for its DNS-01 records to reach every name server~]"
+                                       domains (cm-acme-order-dns-records order)))))
+    (cond ((cm-acme-order-dns-records order)
+           (setf (cm-acme-order-phase order) :propagating
+                 (cm-acme-order-next order) (+ now *cm-acme-poll-interval*)))
+          ((cm-acme-order-challenges order)
+           (setf (cm-acme-order-phase order) :presented
+                 (cm-acme-order-next order) (+ now *cm-acme-present-delay*)))
+          ;; Every authorization is still valid from an earlier order.
+          (t (setf (cm-acme-order-phase order) :finalize)))))
 
 (defun cm-acme-issue (store certificate order pem)
   "Write the downloaded chain and the order's key as the TLS Secret, and report
@@ -654,6 +735,16 @@
     (ecase (cm-acme-order-phase order)
       (:new
        (cm-acme-start-order store certificate issuer order now)
+       nil)
+      (:propagating
+       ;; The ACME server asks the zone's own name servers, so it is told to
+       ;; look only once the provider says all of them have the records.
+       (if (every (lambda (record)
+                    (cm-dns01-propagated-p backend (cm-acme-order-dns-solver order) (third record)))
+                  (cm-acme-order-dns-records order))
+           (setf (cm-acme-order-phase order) :presented
+                 (cm-acme-order-next order) (+ now *cm-acme-present-delay*))
+           (setf (cm-acme-order-next order) (+ now *cm-acme-poll-interval*)))
        nil)
       (:presented
        (let ((client (cm-acme-client store issuer)))
@@ -710,6 +801,7 @@
     (bt:with-lock-held (*cm-acme-lock*)
       (when (eq order (gethash (gethash "uid" metadata) *cm-acme-orders*))
         (remhash (gethash "uid" metadata) *cm-acme-orders*)))
+    (cm-acme-clean-dns-records order)
     (cm-acme-delete-challenges store (gethash "namespace" metadata)
                                (mapcar #'first (cm-acme-order-challenges order)))))
 
@@ -781,7 +873,7 @@
          (order nil))
     (push uid *cm-acme-active*)
     ;; An issuer that can't validate anything places no orders and burns no backoff.
-    (unless (cm-acme-http01-solver issuer)
+    (unless (cm-acme-usable-solver-p issuer)
       (cm-acme-report-unusable-issuer store issuer certificate)
       (return-from cm-acme-reconcile nil))
     (bt:with-lock-held (*cm-acme-lock*)
