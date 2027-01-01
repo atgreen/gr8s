@@ -7,6 +7,15 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Fixed
+
+- A proxied reply that can have no body (304, 204, 1xx) is no longer followed by a
+  chunked terminator (podster-j32u). A browser revalidating its cached files through a
+  Gateway got a 304 for each and then read the stray bytes as the start of its next
+  reply, so pages hung on a normal reload. The Pod proxy, API aggregation and the
+  leader relay shared the fault. A 204 from a backend that sends no Content-Length now
+  closes its connection.
+
 ## [v1.38.0-gr8s.2] — 2026-12-27
 
 ### Added

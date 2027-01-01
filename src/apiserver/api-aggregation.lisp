@@ -444,8 +444,9 @@ its child (KEP-647)."
               (remove "traceparent" headers :test #'equal :key #'car))
         headers)))
 
-(defun aggregator-send-response-head (code headers)
-  "Start the client's response with the aggregated server's status and end-to-end headers."
+(defun aggregator-send-response-head (method code headers)
+  "Start the client's response to METHOD with the aggregated server's status and end-to-end
+headers. Returns the stream its body goes to, or NIL when it can have none."
   (setf (hunchentoot:return-code*) code (hunchentoot:content-type*) nil)
   (dolist (header (pod-proxy-end-to-end-headers headers))
     (let ((name (intern (string-upcase (car header)) :keyword)))
@@ -453,7 +454,7 @@ its child (KEP-647)."
         (:content-length (setf (hunchentoot:header-out name) (parse-integer (cdr header))))
         (:content-type (setf (hunchentoot:header-out name) (cdr header)))
         (t (push (cons name (cdr header)) (slot-value hunchentoot:*reply* 'hunchentoot::headers-out))))))
-  (prog1 (hunchentoot:send-headers)
+  (prog1 (proxy-send-response-head method code)
     ;; A proxied watch has initialized once the aggregated server answers.
     (flowcontrol-note-watch-initialized)))
 
@@ -535,9 +536,9 @@ TARGET is the request line's path, the current request's own unless given."
                             (aggregator-forwarded-headers))
                     body))
                  (multiple-value-bind (code headers) (aggregator-read-response-head stream)
-                   (let ((client (aggregator-send-response-head code headers)))
+                   (let ((client (aggregator-send-response-head method code headers)))
                      (setf started t)
-                     (unless (or (eq method :head) (member code '(204 304)))
+                     (when client
                        (aggregator-copy-body stream client headers)))))
              (error (condition)
                (cond ((and stop-watching (funcall stop-watching))

@@ -114,6 +114,31 @@ compiled, as the real thing (podster-ox5r). The connection is closed after."
       (setf (slot-value stream 'chunga::output-chunking-p) nil)))
   (setf hunchentoot::*close-hunchentoot-stream* t))
 
+;;; A reply that can carry no body (podster-j32u). Hunchentoot frames a reply of unknown
+;;; length as chunked, and chunga then ends it with the last chunk. A client takes a 1xx,
+;;; 204 or 304 as over at its blank line, so that "0 CRLF CRLF" was read as the start of
+;;; the next reply on the connection: a browser revalidating its cached files through the
+;;; Gateway got a 304 for each, then waited for ever on whatever it asked for next.
+
+(defvar *reply-carries-no-body* nil
+  "True while the head of a reply that can have no body is sent, so it is not chunked.")
+
+(defmethod hunchentoot:acceptor-output-chunking-p :around ((acceptor hunchentoot:acceptor))
+  (and (not *reply-carries-no-body*) (call-next-method)))
+
+(defun proxy-status-carries-no-body-p (code)
+  "Whether a reply with status CODE ends at its head, whatever its headers say (RFC 9110 6.4.1)."
+  (or (<= 100 code 199) (= code 204) (= code 304)))
+
+(defun proxy-send-response-head (method code)
+  "Send the head of the current reply, which answers METHOD with CODE. Returns the stream
+the body goes to, or NIL when the reply can have none."
+  (cond ((proxy-status-carries-no-body-p code)
+         (let ((*reply-carries-no-body* t)) (hunchentoot:send-headers))
+         nil)
+        (t (let ((client (hunchentoot:send-headers)))
+             (unless (eq method :head) client)))))
+
 (defparameter +pod-proxy-stream-idle-timeout-seconds+ (* 5 60)
   "How long a response body may stay quiet once its head has arrived, as Envoy's stream
 idle timeout. The backend's socket was opened with a connect timeout that SBCL also
@@ -299,11 +324,10 @@ the API prefix of its URL."
                                 (slot-value hunchentoot:*reply* 'hunchentoot::headers-out))))))
                  (when (and page (not (hunchentoot:header-out :content-length)))
                    (setf (hunchentoot:header-out :content-length) (length page)))
-                 (let ((client (hunchentoot:send-headers)))
-                   (if page
-                       (write-sequence page client)
-                       (unless (or (eq method :head) (member code '(204 304)))
-                         (pod-proxy-copy-body upstream client response-headers)))))
+                 (let ((client (proxy-send-response-head method code)))
+                   (cond ((null client))
+                         (page (write-sequence page client))
+                         (t (pod-proxy-copy-body upstream client response-headers)))))
             (when (streamp upstream) (ignore-errors (close upstream)))
             (when dialled (ignore-errors (close dialled)))))
       (error (condition)

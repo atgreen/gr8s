@@ -233,9 +233,9 @@ did nothing with the write."
             (multiple-value-bind (code headers) (leader-relay-read-answer-head stream)
               (if (and (= code 503) (assoc +leader-relay-not-leader+ headers :test #'string=))
                   :not-leader
-                  (let ((client (aggregator-send-response-head code headers)))
+                  (let ((client (aggregator-send-response-head method code headers)))
                     (setf started t)
-                    (unless (or (eq method :head) (member code '(204 304)))
+                    (when client
                       (aggregator-copy-body stream client headers))
                     ;; The answer has been given; this only tells the dispatcher so.
                     ""))))
