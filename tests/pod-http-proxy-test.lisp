@@ -29,6 +29,11 @@
            (setf (hunchentoot:return-code*) 404) "actual missing file")
           ((equal "/redirect" (hunchentoot:script-name request))
            (setf (hunchentoot:return-code*) 302 (hunchentoot:header-out :location) "/target") "actual redirect")
+          ;; As a static file handler answers a conditional GET: a bare status, no length.
+          ((equal "/not-modified" (hunchentoot:script-name request))
+           (setf (hunchentoot:return-code*) 304) (hunchentoot:abort-request-handler))
+          ((equal "/no-content" (hunchentoot:script-name request))
+           (setf (hunchentoot:return-code*) 204) (hunchentoot:abort-request-handler))
           ((equal "/chunks" (hunchentoot:script-name request))
            (let ((stream (hunchentoot:send-headers)))
              (write-sequence #(0 255) stream) (finish-output stream)
@@ -269,6 +274,60 @@
                (is (= 200 code)) (is (zerop (length body))))
              (multiple-value-bind (body code) (proxy-api-request "/" :method :options)
                (is (= 200 code)) (is (equalp #(0 255 1 2 127) body))))
+        (when frontend (stop-server frontend))
+        (hunchentoot:stop upstream)))))
+
+(defun proxy-api-raw-exchange (&rest suffixes)
+  "Send a GET for each of SUFFIXES down one connection to the control-plane listener, the
+last asking for the close, and return every byte that came back as a Latin-1 string."
+  (let ((socket (usocket:socket-connect "127.0.0.1" *http-test-port* :element-type '(unsigned-byte 8))))
+    (unwind-protect
+         (let ((stream (usocket:socket-stream socket)))
+           (loop for (suffix . more) on suffixes
+                 do (write-sequence
+                     (flexi-streams:string-to-octets
+                      (format nil "GET /api/v1/namespaces/default/pods/hello/proxy~A HTTP/1.1~C~CHost: 127.0.0.1~C~C~:[Connection: close~C~C~;~2*~]~C~C"
+                              suffix #\Return #\Linefeed #\Return #\Linefeed more #\Return #\Linefeed
+                              #\Return #\Linefeed)
+                      :external-format :latin-1)
+                     stream))
+           (finish-output stream)
+           (sb-sys:with-deadline (:seconds 10)
+             (flexi-streams:octets-to-string
+              (coerce (loop for byte = (read-byte stream nil) while byte collect byte) '(vector (unsigned-byte 8)))
+              :external-format :latin-1)))
+      (ignore-errors (usocket:socket-close socket)))))
+
+(defun proxy-raw-reply-after-head (reply)
+  "What REPLY, raw HTTP, carries after its first head."
+  (let ((end (search (coerce '(#\Return #\Linefeed #\Return #\Linefeed) 'string) reply)))
+    (and end (subseq reply (+ end 4)))))
+
+(test pod-proxy-sends-nothing-after-the-head-of-a-reply-without-a-body
+  ;; A client takes a 304 or a 204 as over at its blank line. A chunked terminator after
+  ;; it is read as the start of the next reply on the connection (podster-j32u).
+  (with-temporary-store (store path)
+    (let* ((address (pod-proxy-test-address))
+           (object (com.inuoe.jzon:parse *valid-pod-json*))
+           (upstream (make-instance 'pod-proxy-test-upstream :address address :port 0 :access-log-destination nil))
+           (frontend nil))
+      (hunchentoot:start upstream)
+      (setf (gethash "containerPort" (aref (gethash "ports" (aref (gethash "containers" (gethash "spec" object)) 0)) 0))
+            (hunchentoot:acceptor-port upstream))
+      (unwind-protect
+           (progn
+             (setf frontend (start-http-test-server :store store :runtime (make-fake-runtime)))
+             (let ((pod (create-pod store (parse-pod object))))
+               (gr8s.kubelet::save-pod-observation store pod (gr8s.resources::core-object "phase" "Running" "podIP" address)))
+             (let ((reply (proxy-api-raw-exchange "/not-modified" "/")))
+               (is (uiop:string-prefix-p "HTTP/1.1 304" reply))
+               (is (uiop:string-prefix-p "HTTP/1.1 200" (proxy-raw-reply-after-head reply))
+                   "the reply after a 304 starts with ~S" (proxy-raw-reply-after-head reply)))
+             (dolist (suffix '("/not-modified" "/no-content"))
+               (let ((reply (proxy-api-raw-exchange suffix)))
+                 (is (equal "" (proxy-raw-reply-after-head reply)) "~A is followed by ~S" suffix
+                     (proxy-raw-reply-after-head reply))
+                 (is (not (search "transfer-encoding" reply :test #'char-equal))))))
         (when frontend (stop-server frontend))
         (hunchentoot:stop upstream)))))
 

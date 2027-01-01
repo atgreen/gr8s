@@ -404,8 +404,8 @@ Named, as OTel's HTTP conventions ask, by the method and the route that matched.
           (unwind-protect
                (progn
                  (gateway-set-response-head dispatch code response-headers)
-                 (let ((client (hunchentoot:send-headers)))
-                   (unless (or (eq method :head) (member code '(204 304)))
+                 (let ((client (gr8s.apiserver::proxy-send-response-head method code)))
+                   (when client
                      (pod-proxy-copy-body upstream client response-headers))))
             (when (streamp upstream) (ignore-errors (close upstream)))))
       (error (condition)
@@ -484,8 +484,8 @@ Named, as OTel's HTTP conventions ask, by the method and the route that matched.
                (unwind-protect
                     (progn
                       (gateway-set-response-head dispatch code response-headers)
-                      (let ((client (hunchentoot:send-headers)))
-                        (unless (or (eq method :head) (member code '(204 304)))
+                      (let ((client (gr8s.apiserver::proxy-send-response-head method code)))
+                        (when client
                           (pod-proxy-copy-body stream client response-headers))))
                  (ignore-errors (usocket:socket-close socket)))))))
       (error (condition)
