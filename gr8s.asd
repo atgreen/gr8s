@@ -479,6 +479,7 @@
                                            (:file "foreign-gateway-endpoints")
                                            (:file "foreign-service-lb")
                                            (:file "cert-manager")
+                                           (:file "cert-manager-dns01")
                                            (:file "cert-manager-acme")
                                            (:file "garbage-collection")
                                            (:file "crd-garbage-collection")

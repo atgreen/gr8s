@@ -548,7 +548,9 @@ Supported today:
 - **HTTPS termination** on a listener, using the cert/key from a referenced
   `kubernetes.io/tls` Secret through the in-image pure-tls stack.
 - **Public certificates from Let's Encrypt** (or any ACME server), through the
-  built-in cert-manager `acme` issuer with HTTP-01 validation. The issuer's
+  built-in cert-manager `acme` issuer, with HTTP-01 validation answered by a
+  Gateway listener, or DNS-01 validation through Route 53 for wildcard names
+  and for names the ACME server cannot reach (see below). For HTTP-01, the issuer's
   Challenges (`acme.cert-manager.io/v1`) reach every node with the Gateway
   configuration. A Gateway listener answers
   `GET /.well-known/acme-challenge/<token>` for the Challenge's host before any
@@ -613,7 +615,7 @@ of the validity); a `renewBefore` not shorter than the validity the server
 actually issued falls back to the default, and admission rejects one not
 shorter than `duration`. The leaf key is RSA 2048, and the issuer refuses a
 downloaded certificate that does not carry it. HTTP-01 cannot validate wildcard
-names, and dnsNames are the only identifiers the issuer accepts.
+names (DNS-01 can), and dnsNames are the only identifiers the issuer accepts.
 
 Who can get a certificate for a host is who could route it. The issuer refuses
 an authorization for any name the Certificate does not list, whatever its ACME
@@ -627,6 +629,76 @@ ends or is lost (restart, leader change, a changed issuer), and an order's
 background step stops writing as soon as this control plane stops leading. Writing Challenges directly grants
 the same reach as attaching a route, so keep `acme.cert-manager.io` writes with
 cluster administrators.
+
+### A wildcard, or a name only the cluster resolves: DNS-01 with Route 53
+
+DNS-01 proves control of a name with a TXT record at `_acme-challenge.<name>`,
+so the ACME server never connects to the cluster. Use it for a wildcard
+certificate, or when the names resolve only inside the cluster while their zone
+is hosted publicly.
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata: {name: route53, namespace: kube-system}   # a ClusterIssuer's Secrets live here
+stringData: {secret-access-key: "..."}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata: {name: letsencrypt-dns}
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory   # staging first: acme-staging-v02
+    email: ops@example.com
+    privateKeySecretRef: {name: letsencrypt-account}
+    solvers:
+    - dns01:
+        route53:
+          hostedZoneID: Z0123456789ABC
+          accessKeyID: AKIA...                 # or accessKeyIDSecretRef: {name, key}
+          secretAccessKeySecretRef: {name: route53, key: secret-access-key}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: wildcard, namespace: gateway}
+spec:
+  secretName: wildcard-tls
+  dnsNames: ["*.lab.example.com", lab.example.com]
+  issuerRef: {name: letsencrypt-dns, kind: ClusterIssuer}
+```
+
+The issuer publishes one TXT record set per record name (the wildcard and the
+apex above are two values at `_acme-challenge.lab.example.com`), waits until
+Route 53 reports the change `INSYNC` on every name server, and only then asks
+the ACME server to validate. The record set is deleted when the order ends,
+whether it issued or failed. `kubectl get challenges` shows `DNS-01` Challenges
+while an order runs; they are a record of what was published, and no listener
+answers them. An issuer with both kinds of solver validates wildcards by DNS-01
+and other names by HTTP-01; `selector` is not implemented, and neither are
+`role`, ambient credentials or DNS providers other than Route 53. `region` is
+accepted and ignored: Route 53 is one global service. An Issuer reads the
+Secret from its own namespace. The secret access key is never written in a
+spec, a Challenge, a status or a log line.
+
+Give the access key only what the solver needs, for only that record:
+
+```json
+{"Version": "2012-10-17", "Statement": [
+  {"Effect": "Allow", "Action": "route53:GetChange", "Resource": "arn:aws:route53:::change/*"},
+  {"Effect": "Allow", "Action": "route53:ChangeResourceRecordSets",
+   "Resource": "arn:aws:route53:::hostedzone/Z0123456789ABC",
+   "Condition": {"ForAllValues:StringEquals": {
+     "route53:ChangeResourceRecordSetsNormalizedRecordNames": ["_acme-challenge.lab.example.com"],
+     "route53:ChangeResourceRecordSetsRecordTypes": ["TXT"]}}}]}
+```
+
+DNS-01 has no listener to decide who may ask, so what bounds it is that
+policy: any namespace that may create a Certificate naming a dns01
+ClusterIssuer can get a certificate for every name the key can write a
+challenge record for. Scope the key as above, or use a namespaced Issuer. If
+the control plane stops leading part way through an order, its TXT record set
+may be left behind; it holds a digest, nothing secret, and the next order for
+the name replaces it.
 
 ### Gateway tracing (OpenTelemetry)
 

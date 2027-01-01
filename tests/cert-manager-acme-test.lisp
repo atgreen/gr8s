@@ -61,8 +61,13 @@
     ;; Challenge is served, and discovered, in its own group.
     (check-core-status 201 "/apis/acme.cert-manager.io/v1/namespaces/certs/challenges" :method :post
                        :object (acme-challenge-object))
+    ;; A DNS-01 Challenge is a record of a TXT value; no listener answers it.
     (let ((challenge (acme-challenge-object :name "dns")))
       (setf (gethash "type" (gethash "spec" challenge)) "DNS-01")
+      (check-core-status 201 "/apis/acme.cert-manager.io/v1/namespaces/certs/challenges" :method :post
+                         :object challenge))
+    (let ((challenge (acme-challenge-object :name "alpn")))
+      (setf (gethash "type" (gethash "spec" challenge)) "TLS-ALPN-01")
       (check-core-status 422 "/apis/acme.cert-manager.io/v1/namespaces/certs/challenges" :method :post
                          :object challenge))
     (let ((challenge (acme-challenge-object :name "notoken")))
@@ -762,3 +767,273 @@
              (ready (find "Ready" (coerce (gethash "conditions" status) 'list)
                           :test #'equal :key (lambda (condition) (gethash "type" condition)))))
         (is (equal "NoUsableSolver" (gethash "reason" ready)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; DNS-01 through Route 53 (podster-wwmw).
+
+(defparameter *acme-dns-issuer*
+  "{\"apiVersion\":\"cert-manager.io/v1\",\"kind\":\"ClusterIssuer\",\"metadata\":{\"name\":\"letsencrypt\"},
+    \"spec\":{\"acme\":{\"server\":\"https://acme.test/directory\",\"email\":\"ops@example.com\",
+      \"privateKeySecretRef\":{\"name\":\"letsencrypt-account\"},
+      \"solvers\":[{\"dns01\":{\"route53\":{\"region\":\"us-east-1\",\"hostedZoneID\":\"Z0123456789ABC\",
+        \"accessKeyID\":\"AKIDEXAMPLE\",
+        \"secretAccessKeySecretRef\":{\"name\":\"route53\",\"key\":\"secret-access-key\"}}}}]}}}")
+
+(defparameter *acme-wildcard-certificate*
+  "{\"apiVersion\":\"cert-manager.io/v1\",\"kind\":\"Certificate\",\"metadata\":{\"name\":\"demo\",\"namespace\":\"certs\"},
+    \"spec\":{\"secretName\":\"demo-tls\",\"issuerRef\":{\"name\":\"letsencrypt\",\"kind\":\"ClusterIssuer\"},
+      \"dnsNames\":[\"*.example.com\",\"example.com\"]}}")
+
+(test acme-dns01-solver-admission
+  (flet ((issuer (edit)
+           (let ((object (cm-parse *acme-dns-issuer*)))
+             (funcall edit (gethash "route53" (gethash "dns01" (aref (gethash "solvers" (gethash "acme" (gethash "spec" object))) 0))))
+             object)))
+    (finishes (gr8s.resources::validate-cert-manager-resource "clusterissuers" (issuer #'identity)))
+    (finishes (gr8s.resources::validate-cert-manager-resource
+               "clusterissuers"
+               (issuer (lambda (route53)
+                         (remhash "accessKeyID" route53)
+                         (setf (gethash "accessKeyIDSecretRef" route53)
+                               (cm-parse "{\"name\":\"route53\",\"key\":\"access-key-id\"}"))))))
+    (dolist (edit (list (lambda (route53) (remhash "hostedZoneID" route53))
+                        (lambda (route53) (setf (gethash "hostedZoneID" route53) "Z1/../x"))
+                        (lambda (route53) (remhash "secretAccessKeySecretRef" route53))
+                        (lambda (route53) (remhash "key" (gethash "secretAccessKeySecretRef" route53)))
+                        (lambda (route53) (remhash "accessKeyID" route53))
+                        ;; The secret itself never belongs in a spec.
+                        (lambda (route53) (setf (gethash "role" route53) "arn:aws:iam::1:role/x"))))
+      (signals gr8s.resources::kubernetes-error
+        (gr8s.resources::validate-cert-manager-resource "clusterissuers" (issuer edit))))
+    ;; One solver is one way of validating.
+    (let ((object (cm-parse *acme-dns-issuer*)))
+      (setf (gethash "http01" (aref (gethash "solvers" (gethash "acme" (gethash "spec" object))) 0))
+            (cm-parse "{\"gatewayHTTPRoute\":{\"parentRefs\":[{\"name\":\"web\"}]}}"))
+      (signals gr8s.resources::kubernetes-error
+        (gr8s.resources::validate-cert-manager-resource "clusterissuers" object)))))
+
+(test acme-dns01-record-name-and-value
+  (is (equal "_acme-challenge.example.com" (gr8s.controllers::cm-dns01-record-name "example.com")))
+  ;; A wildcard is proved at its base name, in lower case as DNS compares it.
+  (is (equal "_acme-challenge.example.com" (gr8s.controllers::cm-dns01-record-name "*.Example.com")))
+  ;; RFC 8555 8.4: the unpadded base64url SHA-256 of the key authorization.
+  (is (equal "jkbvkiBNLx2ApiAWfM9yykavM7YoZGNO2iKkME8VJUk"
+             (gr8s.controllers::cm-dns01-txt-value "w-token.thumb"))))
+
+(test aws-sigv4-signs-as-the-documented-example
+  ;; The worked example in AWS's Signature Version 4 documentation.
+  (is (equal (concatenate 'string
+                          "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, "
+                          "SignedHeaders=content-type;host;x-amz-date, "
+                          "Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7")
+             (gr8s.controllers::aws-sigv4-authorization
+              :method "GET" :path "/" :query "Action=ListUsers&Version=2010-05-08"
+              :headers '(("Host" . "iam.amazonaws.com")
+                         ("Content-Type" . "application/x-www-form-urlencoded; charset=utf-8")
+                         ("X-Amz-Date" . "20150830T123600Z"))
+              :payload (make-array 0 :element-type '(unsigned-byte 8))
+              :service "iam" :region "us-east-1" :timestamp "20150830T123600Z"
+              :access-key "AKIDEXAMPLE" :secret-key "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"))))
+
+(test route53-solver-upserts-polls-and-deletes-the-record-set
+  (let* ((requests nil)
+         (answers (list (list 200 (format nil "<ChangeResourceRecordSetsResponse><ChangeInfo>~
+                                               <Id>/change/C2682N5HXP0BZ4</Id><Status>PENDING</Status>~
+                                               </ChangeInfo></ChangeResourceRecordSetsResponse>"))
+                        (list 200 "<GetChangeResponse><ChangeInfo><Id>/change/C2682N5HXP0BZ4</Id><Status>PENDING</Status></ChangeInfo></GetChangeResponse>")
+                        (list 200 "<GetChangeResponse><ChangeInfo><Id>/change/C2682N5HXP0BZ4</Id><Status>INSYNC</Status></ChangeInfo></GetChangeResponse>")
+                        (list 200 (format nil "<ChangeResourceRecordSetsResponse><ChangeInfo>~
+                                               <Id>/change/C9</Id><Status>PENDING</Status>~
+                                               </ChangeInfo></ChangeResourceRecordSetsResponse>"))
+                        (list 403 (format nil "<ErrorResponse><Error><Code>AccessDenied</Code>~
+                                               <Message>User is not authorized to perform: ~
+                                               route53:ChangeResourceRecordSets</Message></Error></ErrorResponse>"))))
+         (gr8s.controllers::*cm-dns01-transport*
+           (lambda (url &rest arguments)
+             (push (list* url arguments) requests)
+             (destructuring-bind (status body) (pop answers)
+               (values (trivial-utf-8:string-to-utf-8-bytes body) status))))
+         (solver '(:provider :route53 :zone "Z0123456789ABC" :access-key "AKIDEXAMPLE"
+                   :secret-key "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"))
+         (values '("jkbvkiBNLx2ApiAWfM9yykavM7YoZGNO2iKkME8VJUk" "xLsE4LSv0ToPiMMhrWVRnyJJDmtLn9JSlnIpGZynAh4")))
+    (is (equal "C2682N5HXP0BZ4"
+               (gr8s.controllers::cm-dns01-present :pure-tls solver "_acme-challenge.example.com" values)))
+    (destructuring-bind (url &key method content additional-headers verify &allow-other-keys) (first requests)
+      (let ((body (trivial-utf-8:utf-8-bytes-to-string content))
+            (authorization (cdr (assoc "Authorization" additional-headers :test #'equal))))
+        (is (equal "https://route53.amazonaws.com/2013-04-01/hostedzone/Z0123456789ABC/rrset/" url))
+        (is (eq :post method))
+        (is (eq :required verify))
+        (is (search "<Action>UPSERT</Action>" body))
+        (is (search "<Name>_acme-challenge.example.com.</Name><Type>TXT</Type>" body))
+        ;; Both names' values, in one record set, quoted as TXT data is.
+        (dolist (value values)
+          (is (search (format nil "<Value>\"~A\"</Value>" value) body)))
+        (is (search "Credential=AKIDEXAMPLE/" authorization))
+        (is (search "/us-east-1/route53/aws4_request" authorization))
+        (is (not (search "wJalrXUtnFEMI" authorization)))))
+    (is (null (gr8s.controllers::cm-dns01-propagated-p :pure-tls solver "C2682N5HXP0BZ4")))
+    (is (equal "https://route53.amazonaws.com/2013-04-01/change/C2682N5HXP0BZ4" (first (first requests))))
+    (is (eq t (gr8s.controllers::cm-dns01-propagated-p :pure-tls solver "C2682N5HXP0BZ4")))
+    (gr8s.controllers::cm-dns01-cleanup :pure-tls solver "_acme-challenge.example.com" values)
+    (is (search "<Action>DELETE</Action>"
+                (trivial-utf-8:utf-8-bytes-to-string (getf (rest (first requests)) :content))))
+    ;; A refusal says what AWS said, and nothing of the credentials.
+    (let ((message (handler-case (gr8s.controllers::cm-dns01-present :pure-tls solver "_acme-challenge.example.com" values)
+                     (error (condition) (princ-to-string condition)))))
+      (is (search "403" message))
+      (is (search "not authorized" message))
+      (is (not (search "wJalrXUtnFEMI" message))))
+    ;; Nothing that is not a zone ID, a record name or a digest reaches a URL or the document.
+    (signals error (gr8s.controllers::cm-dns01-present
+                    :pure-tls (list* :zone "Z1/../../change" solver) "_acme-challenge.example.com" values))
+    (signals error (gr8s.controllers::cm-dns01-present
+                    :pure-tls solver "_acme-challenge.example.com" '("a\"</Value><Value>\"b")))
+    (is (= 5 (length requests)))))
+
+(defclass fake-dns-acme (fake-acme)
+  ((responses :initform nil :accessor fake-dns-responses)
+   (presented :initform nil :accessor fake-dns-presented)
+   (polls-until-in-sync :initarg :polls :initform 1 :accessor fake-dns-polls)
+   (cleaned :initform nil :accessor fake-dns-cleaned)))
+
+(defmethod gr8s.controllers::cm-acme-new-order ((acme fake-dns-acme) client domains profile)
+  (declare (ignore client profile))
+  (assert (equal '("*.example.com" "example.com") domains))
+  (incf (fake-acme-orders acme))
+  (values '((:status . "pending") (:finalize . "https://acme.test/finalize/1")
+            (:authorizations "https://acme.test/authz/w" "https://acme.test/authz/a"))
+          "https://acme.test/order/1"))
+
+(defmethod gr8s.controllers::cm-acme-fetch ((acme fake-dns-acme) client url)
+  (if (search "/authz/" url)
+      (let* ((wildcard (search "/authz/w" url))
+             (challenge (if wildcard "https://acme.test/chall/w" "https://acme.test/chall/a")))
+        ;; Both authorizations name the base domain; only one says it is for the wildcard.
+        `((:status . ,(if (member challenge (fake-dns-responses acme) :test #'equal) (fake-acme-outcome acme) "pending"))
+          (:identifier (:type . "dns") (:value . "example.com"))
+          ,@(when wildcard '((:wildcard . t)))
+          (:challenges ((:type . "dns-01") (:url . ,challenge) (:token . ,(if wildcard "w-token" "a-token"))
+                        ,@(when (equal "invalid" (fake-acme-outcome acme))
+                            '((:error (:type . "urn:ietf:params:acme:error:unauthorized")
+                                      (:detail . "Incorrect TXT record"))))))))
+      (call-next-method)))
+
+(defmethod gr8s.controllers::cm-acme-respond ((acme fake-dns-acme) client url)
+  (declare (ignore client))
+  (push url (fake-dns-responses acme)))
+
+(defmethod gr8s.controllers::cm-dns01-present ((acme fake-dns-acme) solver record values)
+  (push (list solver record values) (fake-dns-presented acme))
+  "CHANGE1")
+
+(defmethod gr8s.controllers::cm-dns01-propagated-p ((acme fake-dns-acme) solver change)
+  (declare (ignore solver))
+  (assert (equal "CHANGE1" change))
+  (minusp (decf (fake-dns-polls acme))))
+
+(defmethod gr8s.controllers::cm-dns01-cleanup ((acme fake-dns-acme) solver record values)
+  (declare (ignore solver))
+  (push (list record values) (fake-dns-cleaned acme)))
+
+(defmacro with-fake-dns-acme ((acme clock store &rest initargs) &body body)
+  "As WITH-FAKE-ACME, with a DNS-01 issuer, its Route 53 Secret and a wildcard Certificate in STORE."
+  `(with-fake-acme (,acme ,clock)
+     (setf ,acme (make-instance 'fake-dns-acme ,@initargs)
+           gr8s.controllers::*cm-acme-backend* ,acme)
+     (gr8s.resources::create-core-resource
+      ,store "secrets"
+      (cm-parse (format nil "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",~
+                             \"metadata\":{\"name\":\"route53\",\"namespace\":\"kube-system\"},~
+                             \"data\":{\"secret-access-key\":\"~A\"}}"
+                        (ag-grpc:base64-encode (trivial-utf-8:string-to-utf-8-bytes (format nil "s3cr3t~%")))))
+      "kube-system")
+     (gr8s.resources::create-core-resource ,store "clusterissuers" (cm-parse *acme-dns-issuer*) nil)
+     (gr8s.resources::create-core-resource ,store "certificates" (cm-parse *acme-wildcard-certificate*) "certs")
+     ,@body))
+
+(defparameter +acme-dns-values+
+  '("jkbvkiBNLx2ApiAWfM9yykavM7YoZGNO2iKkME8VJUk" "xLsE4LSv0ToPiMMhrWVRnyJJDmtLn9JSlnIpGZynAh4")
+  "The TXT values for the fake server's wildcard and apex tokens.")
+
+(test acme-issuer-issues-a-wildcard-through-dns01
+  (with-temporary-store (store path)
+    (values path)
+    (with-fake-dns-acme (acme clock store)
+      (flet ((reconcile-after (&optional (seconds 0))
+               (incf (car clock) seconds)
+               (gr8s.controllers::reconcile-certificates store nil))
+             (challenges () (gr8s.resources::list-core-resources store "challenges" "certs")))
+        (reconcile-after)
+        (is (= 1 (fake-acme-orders acme)))
+        ;; The wildcard and the apex are proved at one name: one record set, two values.
+        (is (= 1 (length (fake-dns-presented acme))))
+        (destructuring-bind (solver record values) (first (fake-dns-presented acme))
+          (is (equal "_acme-challenge.example.com" record))
+          (is (null (set-exclusive-or +acme-dns-values+ values :test #'equal)))
+          (is (equal "Z0123456789ABC" (getf solver :zone)))
+          (is (equal "AKIDEXAMPLE" (getf solver :access-key)))
+          (is (equal "s3cr3t" (getf solver :secret-key)) "the Secret's value, less its trailing newline"))
+        ;; Each is recorded as a DNS-01 Challenge, which no Gateway listener answers.
+        (is (= 2 (length (challenges))))
+        (dolist (challenge (challenges))
+          (let ((spec (gethash "spec" challenge)))
+            (is (equal "DNS-01" (gethash "type" spec)))
+            (is (equal "example.com" (gethash "dnsName" spec)))
+            (is (member (gethash "key" spec) +acme-dns-values+ :test #'equal))
+            (is (not (search "s3cr3t" (com.inuoe.jzon:stringify challenge))))))
+        (is (= 1 (count t (challenges) :key (lambda (challenge) (gethash "wildcard" (gethash "spec" challenge))))))
+        (is (search "DNS-01" (gethash "message" (acme-certificate-condition store "Issuing"))))
+        ;; The server is not asked to look until every name server has the records...
+        (reconcile-after 5)
+        (is (null (fake-dns-responses acme)))
+        (reconcile-after 5)                          ; in sync
+        (is (null (fake-dns-responses acme)))
+        ;; ...and then both challenges are answered.
+        (reconcile-after 10)
+        (is (null (set-exclusive-or '("https://acme.test/chall/w" "https://acme.test/chall/a")
+                                    (fake-dns-responses acme) :test #'equal)))
+        (reconcile-after 5)                          ; valid: finalize for both names
+        (is (search (trivial-utf-8:string-to-utf-8-bytes "*.example.com") (fake-acme-csr acme)))
+        (reconcile-after 5)                          ; order valid: download
+        (is (search "BEGIN CERTIFICATE" (cm-secret-pem store "certs" "demo-tls" "tls.crt")))
+        (is (equal "True" (gethash "status" (acme-certificate-condition store "Ready"))))
+        ;; The order is over: its records and Challenges are gone.
+        (is (equal (list (list "_acme-challenge.example.com" (third (first (fake-dns-presented acme)))))
+                   (fake-dns-cleaned acme)))
+        (is (null (challenges)))))))
+
+(test acme-dns01-records-are-deleted-when-validation-fails
+  (with-temporary-store (store path)
+    (values path)
+    (with-fake-dns-acme (acme clock store :outcome "invalid" :polls 0)
+      (flet ((reconcile-after (seconds)
+               (incf (car clock) seconds)
+               (gr8s.controllers::reconcile-certificates store nil)))
+        (reconcile-after 0) (reconcile-after 5) (reconcile-after 10) (reconcile-after 5)
+        (is (search "Incorrect TXT record" (gethash "message" (acme-certificate-condition store "Ready"))))
+        (is (= 1 (length (fake-dns-cleaned acme))))
+        (is (null (gr8s.resources::list-core-resources store "challenges" "certs")))))))
+
+(test acme-dns01-places-no-order-it-has-no-credentials-to-answer
+  (with-temporary-store (store path)
+    (values path)
+    (with-fake-dns-acme (acme clock store)
+      (gr8s.resources::delete-core-resource store "secrets" "kube-system" "route53")
+      (gr8s.controllers::reconcile-certificates store nil)
+      (is (= 0 (fake-acme-orders acme)))
+      (is (null (fake-dns-presented acme)))
+      (let ((message (gethash "message" (acme-certificate-condition store "Ready"))))
+        (is (search "kube-system/route53" message))))))
+
+(test acme-wildcard-needs-a-dns01-solver-and-http01-keeps-plain-names
+  (let ((both (cm-parse *acme-issuer*)))
+    (setf (gethash "solvers" (gethash "acme" (gethash "spec" both)))
+          (concatenate 'vector (gethash "solvers" (gethash "acme" (gethash "spec" both)))
+                       (gethash "solvers" (gethash "acme" (gethash "spec" (cm-parse *acme-dns-issuer*))))))
+    (is (eq :http01 (gr8s.controllers::cm-acme-solver-kind both "demo.example.com")))
+    (is (eq :dns01 (gr8s.controllers::cm-acme-solver-kind both "*.example.com"))))
+  (is (null (gr8s.controllers::cm-acme-solver-kind (cm-parse *acme-issuer*) "*.example.com")))
+  (is (eq :dns01 (gr8s.controllers::cm-acme-solver-kind (cm-parse *acme-dns-issuer*) "demo.example.com")))
+  (signals error (gr8s.controllers::cm-acme-domains (cm-parse "{\"dnsNames\":[\"a.*.example.com\"]}")))
+  (signals error (gr8s.controllers::cm-acme-domains (cm-parse "{\"dnsNames\":[\"*.*.example.com\"]}"))))

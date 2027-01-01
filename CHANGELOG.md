@@ -7,6 +7,16 @@ the Kubernetes API version with a gr8s release suffix (see
 
 ## [Unreleased]
 
+### Added
+
+- The cert-manager `acme` issuer validates by DNS-01 through Route 53, so it can issue
+  wildcard certificates and certificates for names an ACME server cannot reach
+  (podster-wwmw). A solver's `dns01.route53` names the hosted zone and the Secret
+  holding the access key; wildcard names go through it, and other names still use
+  HTTP-01 when the issuer has that solver. See "A wildcard, or a name only the cluster
+  resolves" in docs/networking.md, including the IAM policy that bounds who can get
+  what.
+
 ### Fixed
 
 - A proxied reply that can have no body (304, 204, 1xx) is no longer followed by a

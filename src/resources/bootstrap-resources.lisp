@@ -254,18 +254,44 @@
       (core-resource-error 422 "Invalid" "spec.acme.solvers must be a nonempty array"))
     (loop for solver across solvers
           for http01 = (gethash "http01" (require-object solver "spec.acme.solvers[]"))
-          do (when (gethash "dns01" solver)
-               (core-resource-error 422 "Invalid" "spec.acme.solvers[].dns01 is not implemented"))
-             (unless (and (hash-table-p http01) (hash-table-p (gethash "gatewayHTTPRoute" http01)))
+          for dns01 = (gethash "dns01" solver)
+          do (when (and http01 dns01)
+               (core-resource-error 422 "Invalid" "spec.acme.solvers[] must configure http01 or dns01, not both"))
+             (when dns01
+               (validate-acme-dns01-solver dns01))
+             (unless (or dns01 (and (hash-table-p http01) (hash-table-p (gethash "gatewayHTTPRoute" http01))))
                (core-resource-error 422 "Invalid"
-                                    "spec.acme.solvers[] must configure http01.gatewayHTTPRoute; other solvers are not implemented"))
+                                    "spec.acme.solvers[] must configure http01.gatewayHTTPRoute or dns01.route53; other solvers are not implemented"))
              ;; A solver route with no parents attaches to no listener, so nothing would answer.
-             (let ((refs (gethash "parentRefs" (gethash "gatewayHTTPRoute" http01))))
-               (unless (or (not require-parent-refs)
+             (let ((refs (and (not dns01) (gethash "parentRefs" (gethash "gatewayHTTPRoute" http01)))))
+               (unless (or dns01 (not require-parent-refs)
                            (and (vectorp refs) (not (stringp refs)) (plusp (length refs))
                                 (every (lambda (ref) (and (hash-table-p ref) (stringp (gethash "name" ref)))) refs)))
                  (core-resource-error 422 "Invalid"
                                       "spec.acme.solvers[].http01.gatewayHTTPRoute.parentRefs must name at least one Gateway"))))))
+
+(defun validate-acme-dns01-solver (dns01)
+  "A dns01 solver must be the Route 53 one, with a hosted zone and credentials
+   that come from a Secret: the secret access key is never written in a spec."
+  (let ((route53 (and (hash-table-p dns01) (gethash "route53" dns01))))
+    (unless (and (hash-table-p route53) (= 1 (hash-table-count dns01)))
+      (core-resource-error 422 "Invalid" "spec.acme.solvers[].dns01: only route53 is implemented"))
+    (let ((zone (gethash "hostedZoneID" route53)))
+      (unless (and (stringp zone) (plusp (length zone)) (every #'alphanumericp zone))
+        (core-resource-error 422 "Invalid" "spec.acme.solvers[].dns01.route53.hostedZoneID must name the hosted zone")))
+    (when (gethash "role" route53)
+      (core-resource-error 422 "Invalid" "spec.acme.solvers[].dns01.route53.role is not implemented"))
+    (flet ((require-secret-reference (field)
+             (let ((reference (require-object (gethash field route53)
+                                              (format nil "spec.acme.solvers[].dns01.route53.~A" field))))
+               (dolist (part '("name" "key"))
+                 (require-nonempty-string (gethash part reference)
+                                          (format nil "spec.acme.solvers[].dns01.route53.~A.~A" field part))))))
+      (require-secret-reference "secretAccessKeySecretRef")
+      (if (gethash "accessKeyIDSecretRef" route53)
+          (require-secret-reference "accessKeyIDSecretRef")
+          (require-nonempty-string (gethash "accessKeyID" route53)
+                                   "spec.acme.solvers[].dns01.route53.accessKeyID")))))
 
 (defun validate-cert-manager-resource (resource object &optional old-spec)
   "Validate a cert-manager.io/v1 object against the subset gr8s implements. Fails
@@ -299,8 +325,8 @@
       ((equal resource "challenges")
        (dolist (field '("url" "authorizationURL" "dnsName" "type" "token" "key"))
          (require-nonempty-string (gethash field spec) (format nil "spec.~A" field)))
-       (unless (equal (gethash "type" spec) "HTTP-01")
-         (core-resource-error 422 "Invalid" "spec.type: only HTTP-01 challenges are implemented")))
+       (unless (member (gethash "type" spec) '("HTTP-01" "DNS-01") :test #'equal)
+         (core-resource-error 422 "Invalid" "spec.type: only HTTP-01 and DNS-01 challenges are implemented")))
       ((equal resource "certificates")
        (require-nonempty-string (gethash "secretName" spec) "spec.secretName")
        (let ((ref (require-object (gethash "issuerRef" spec) "spec.issuerRef")))
